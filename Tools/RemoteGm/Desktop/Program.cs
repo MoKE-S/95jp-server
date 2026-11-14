@@ -51,7 +51,8 @@ internal static class Program
                 File.WriteAllText(Path.Combine(args[1],"layout.json"),JsonSerializer.Serialize(new {pages=rows,original_app_started=false,network_requests=OfflineHandler.Requests,game_launched=false},new JsonSerializerOptions {WriteIndented=true}));
                 window.Close();app.Shutdown();return 0;
             }
-            app.Run(new MainWindow());return 0;
+            string? localTest = args.Length == 2 && args[0] == "--local-test" ? Path.GetFullPath(args[1]) : null;
+            app.Run(new MainWindow(localTest));return 0;
         }
         catch(Exception e){File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"startup-error.txt"),e.ToString());return 1;}
     }
@@ -97,16 +98,24 @@ internal sealed class MainWindow:Window
     readonly Button disconnect=new(){Content="断开",Margin=new Thickness(6,0,0,0),Padding=new Thickness(16,5,16,5)};
     readonly CancellationTokenSource windowLifetime=new();
     OwnedTunnel? tunnel;BridgeHandler? handler;MoJieShell? shell;MoJieApi? api;
+    readonly string? localTestConfig;
     bool busy,closing;
-    public MainWindow()
+    public MainWindow(string? localTestConfig = null)
     {
-        Title="95 远程GM";Width=1440;Height=960;MinWidth=1100;MinHeight=720;
+        this.localTestConfig = localTestConfig;
+        Title=localTestConfig is null ? "95 远程GM" : "魔界大战95 GM · 隔离试用（不是现服）";Width=1440;Height=960;MinWidth=1100;MinHeight=720;
         var dock=new DockPanel();var bar=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12)};
         bar.Children.Add(new TextBlock{Text="连接配置",VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(profilePath);
         var browse=new Button{Content="选择…",Margin=new Thickness(0,0,8,0),Padding=new Thickness(10,5,10,5)};
         browse.Click+=(_,_)=>{var dialog=new Microsoft.Win32.OpenFileDialog{Title="选择95远程GM连接配置",Filter="连接配置|*.json"};if(dialog.ShowDialog(this)==true)profilePath.Text=dialog.FileName;};
         bar.Children.Add(browse);bar.Children.Add(connect);bar.Children.Add(disconnect);bar.Children.Add(new TextBlock{Text="异次元基础值",Margin=new Thickness(14,0,0,0),VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(amplifyValue);bar.Children.Add(status);DockPanel.SetDock(bar,Dock.Top);dock.Children.Add(bar);dock.Children.Add(body);Content=dock;
-        string location=Path.Combine(AppContext.BaseDirectory,"profile-location.txt");if(File.Exists(location))profilePath.Text=File.ReadAllText(location).Trim();
+        if (localTestConfig is not null)
+        {
+            profilePath.Text = localTestConfig; profilePath.IsReadOnly = true; browse.IsEnabled = false;
+            bar.Children.Insert(0, new TextBlock { Text = "隔离测试库 · 不修改现服", Foreground = Brushes.Gold, FontWeight = FontWeights.Bold, Margin = new Thickness(0,0,12,0), VerticalAlignment = VerticalAlignment.Center });
+            Loaded += async (_,_) => await ConnectAsync();
+        }
+        string location=Path.Combine(AppContext.BaseDirectory,"profile-location.txt");if(localTestConfig is null&&File.Exists(location))profilePath.Text=File.ReadAllText(location).Trim();
         body.Content=new TextBlock{Text="选择连接配置后连接远端95。管理功能沿用原95整套界面。",Margin=new Thickness(28),FontSize=18};
         connect.Click+=async(_,_)=>await ConnectAsync();disconnect.Click+=async(_,_)=>{if(busy)return;busy=true;try{await DisconnectAsync();status.Text="已断开，可重新连接";}catch{status.Text="连接正在退出，请稍后重试";}finally{busy=false;}};
         Closing+=async(_,e)=>{if(closing)return;e.Cancel=true;if(busy){windowLifetime.Cancel();status.Text="等待当前连接结束后关闭";return;}closing=true;windowLifetime.Cancel();try{await DisconnectAsync();}catch{}Close();Application.Current.Shutdown();};
@@ -117,15 +126,27 @@ internal sealed class MainWindow:Window
         try
         {
             await DisconnectAsync();status.Text="正在连接…";
-            string path=Path.GetFullPath(profilePath.Text);var profile=JsonSerializer.Deserialize<BridgeProfile>(File.ReadAllText(path))??throw new IOException("连接配置为空");
-            tunnel=OwnedTunnel.Start(path);await tunnel.WaitReadyAsync(windowLifetime.Token);
-            handler=new BridgeHandler(tunnel.Url,profile.AccessKey){AmplifyBaseValue=()=>Dispatcher.Invoke(()=>int.TryParse(amplifyValue.Text,out int value)?(int?)value:null)};await handler.ConnectAsync(windowLifetime.Token);
-            api=new MoJieApi(handler,tunnel.Url.ToString());var currentHandler=handler;
+            Uri origin; string accessKey;
+            if (localTestConfig is not null)
+            {
+                var local = JsonSerializer.Deserialize<LocalTestProfile>(File.ReadAllText(localTestConfig)) ?? throw new IOException("试用配置为空");
+                if (!local.TestOnly || local.Host != "127.0.0.1" || local.ListenPort is < 1 or > 65535 || local.AccessKey.Length < 24)
+                    throw new IOException("试用连接必须指向本机独立测试环境");
+                origin = new Uri($"http://127.0.0.1:{local.ListenPort}/"); accessKey = local.AccessKey;
+            }
+            else
+            {
+                string path=Path.GetFullPath(profilePath.Text);var profile=JsonSerializer.Deserialize<BridgeProfile>(File.ReadAllText(path))??throw new IOException("连接配置为空");
+                tunnel=OwnedTunnel.Start(path);await tunnel.WaitReadyAsync(windowLifetime.Token);
+                origin=tunnel.Url;accessKey=profile.AccessKey;
+            }
+            handler=new BridgeHandler(origin,accessKey){AmplifyBaseValue=()=>Dispatcher.Invoke(()=>int.TryParse(amplifyValue.Text,out int value)?(int?)value:null)};await handler.ConnectAsync(windowLifetime.Token);
+            api=new MoJieApi(handler,origin.ToString());var currentHandler=handler;
             currentHandler.UncertainWrite=()=>Dispatcher.InvokeAsync(()=>{if(ReferenceEquals(handler,currentHandler))status.Text="写入结果未确认；请刷新核对，未自动重试";});
             typeof(MoJieApi).GetProperty("SessionCurrent",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.SetValue(api,(Func<bool>)(()=>currentHandler.Current));
             shell=new MoJieShell(api,false);shell.OpenSettings=()=>{profilePath.Focus();status.Text="连接设置在窗口顶部；原本地安装/服务起停由独立部署维护";};
             body.Content=new MoJieShellView{DataContext=shell};await shell.InitializeAsync();
-            status.Text=shell.Offline?"管理后端暂未就绪，可重新连接":"已连接远端95";
+            status.Text=shell.Offline?"管理后端暂未就绪，可重新连接":localTestConfig is null?"已连接远端95":"已连接隔离测试库";
         }
         catch(Exception e)
         {
@@ -141,4 +162,5 @@ internal sealed class MainWindow:Window
         shell=null;api?.Dispose();api=null;handler=null;body.Content=null;
         if(tunnel is not null){await tunnel.DisposeAsync();tunnel=null;}
     }
+    private sealed record LocalTestProfile(bool TestOnly, string Host, int ListenPort, string AccessKey);
 }
