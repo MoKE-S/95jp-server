@@ -1,0 +1,11 @@
+<Project>
+  <PropertyGroup>
+    <RemoteGmVendorRoot Condition="'$(RemoteGmVendorRoot)' == ''">$(MSBuildThisFileDirectory)vendor</RemoteGmVendorRoot>
+    <RemoteGmPatchedVendorRoot Condition="'$(RemoteGmPatchedVendorRoot)' == ''">$(MSBuildThisFileDirectory)vendor-patched</RemoteGmPatchedVendorRoot>
+    <RemoteGmNativeRoot Condition="'$(RemoteGmNativeRoot)' == ''">$(MSBuildThisFileDirectory)native</RemoteGmNativeRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <None Include="$(RemoteGmNativeRoot)/e_sqlite3.dll" Condition="Exists('$(RemoteGmNativeRoot)/e_sqlite3.dll')" Link="e_sqlite3.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+    <None Include="$(RemoteGmNativeRoot)/libe_sqlite3.so" Condition="Exists('$(RemoteGmNativeRoot)/libe_sqlite3.so')" Link="libe_sqlite3.so" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

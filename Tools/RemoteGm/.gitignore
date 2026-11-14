@@ -1,0 +1,8 @@
+vendor/
+vendor-patched/
+native/
+bin/
+obj/
+**/bin/
+**/obj/
+private/

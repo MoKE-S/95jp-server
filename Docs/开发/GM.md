@@ -4,6 +4,8 @@
 
 当前命令行、管理端口及网页均属于开发调试工具。面向用户的独立 GM 工具将在邮件系统实现后另行提供。
 
+荣誉等级使用`account <账号> proficiency <角色名> <角色ID> [等级0–289]`，省略等级只读，带等级设置该级且经验归零。账号owner内核角色ID，提交事务复核revision与原熟练度，只修改熟练度和角色revision；同值不写入。目标角色在游戏中时拒绝，先回选角；缺少副本附属状态时不补造attempt/object key，需先按存档恢复流程核对。HTTP查询为`GET /api/characters/{account}/{name}/proficiency?characterId=...`，写入为`POST /api/proficiency`（Account、Name、CharacterId、Level、Confirm=true，沿原管理来源与确认头边界）。独立GM桥只读解析身份后调用游戏接口，不自行写SQLite。
+
 物品、任务名称和属性索引在管理入口启动时后台预热，查询期间继续显示已有的构建进度，并复用有效的磁盘缓存。索引任务归当前服务实例所有；管理入口停止、启动失败或双入口任一退出时，取消并等待全部已启动任务及管理监听，再释放借用的资源。停机后不能为该实例新建索引任务。
 
 ## Debug 副本秒杀
