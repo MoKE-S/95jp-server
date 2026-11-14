@@ -4,6 +4,8 @@ using System.Security.Cryptography;
 
 namespace DfoServer.Game.Auth;
 
+public enum AccountRegistrationResult { Created, AlreadyExists, InvalidCredentials }
+
 public sealed class AuthenticationService : ILoginAuthenticator
 {
     const int SaltSize = 16, HashSize = 32, DefaultIterations = 120000;
@@ -32,6 +34,16 @@ public sealed class AuthenticationService : ILoginAuthenticator
         if (store.Find(LoginCredentials.DevelopmentAccount) is null)
             // 并发初始化只竞争缺失行，已有密码、禁用状态及 revision 不变。
             store.TryCreate(LoginCredentials.DevelopmentAccount, Derive(LoginCredentials.DevelopmentDigest));
+    }
+
+    public AccountRegistrationResult RegisterNativeAccount(string accountId, string digest)
+    {
+        if (!LoginCredentials.IsAccount(accountId) || !LoginCredentials.IsDigest(digest))
+            return AccountRegistrationResult.InvalidCredentials;
+        // 与原生LOGIN使用相同归一化/派生格式；唯一键竞争不修改已有密码或账号revision。
+        string account = Normalize(accountId);
+        return store.TryCreate(account, Derive(digest.ToLowerInvariant()))
+            ? AccountRegistrationResult.Created : AccountRegistrationResult.AlreadyExists;
     }
 
     public AuthenticationResult VerifyOrCreateLogin(string accountId, string digest, IPAddress peer, string protocol, TimeSpan ttl)
