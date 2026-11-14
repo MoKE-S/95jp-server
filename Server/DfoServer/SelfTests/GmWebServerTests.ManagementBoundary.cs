@@ -63,6 +63,34 @@ internal static partial class GmWebServerTests
         var missingRechargeHeader = ManagementRequest(GmWebServer.RechargeRoot + "api/recharge", "POST", remote, server, clientPort);
         await BoundaryResult(boundary, missingRechargeHeader, 403, false, "公开充值仍需原充值请求头");
 
+        const string advertised = "203.0.113.20";
+        var nat = GmWebServer.CreateRequestBoundary(gmPort, true, clientAddress: IPAddress.Parse(advertised), clientPort: clientPort);
+        foreach (var (path, method) in new[] { ("/client/includeImg.htm", "GET"),
+            (GmWebServer.GeometryVersionRoute, "GET"), (GmWebServer.GeometryBatchRoute, "POST") })
+        {
+            var request = ManagementRequest(path, method, remote, server, clientPort);
+            request.Request.Host = new HostString(advertised, clientPort);
+            request.Request.Headers.Origin = "http://" + request.Request.Host.Value;
+            await BoundaryResult(nat, request, 200, true, "NAT公开请求按固定通告IP与同端口放行：" + path);
+            request.Request.Headers.Origin = "http://evil.invalid";
+            if (method == "POST") await BoundaryResult(nat, request, 403, false, "NAT批次仍拒绝异源请求");
+            request.Request.Headers.Remove("Origin");
+            request.Request.Host = new HostString(advertised, clientPort + 1);
+            await BoundaryResult(nat, request, 403, false, "NAT不接受异Host端口");
+            request.Request.Host = new HostString("203.0.113.21", clientPort);
+            request.Request.Headers["X-Forwarded-Host"] = advertised + ":" + clientPort;
+            await BoundaryResult(nat, request, 403, false, "NAT不接受异Host或转发头冒充");
+            request.Request.Host = new HostString(advertised, clientPort);
+            request.Connection.LocalPort = gmPort;
+            await BoundaryResult(nat, request, 403, false, "NAT例外不扩展到GM监听端口");
+        }
+        foreach (int port in new[] { gmPort, clientPort })
+        {
+            var request = ManagementRequest("/api/accounts", "GET", remote, server, port);
+            request.Request.Host = new HostString(advertised, port);
+            await BoundaryResult(nat, request, 403, false, "通告Host不授予任何管理权限");
+        }
+
         var failures = new List<string>();
         int failedReads = 0;
         var restricted = GmWebServer.CreateRequestBoundary(gmPort, true,
@@ -129,7 +157,7 @@ internal static partial class GmWebServerTests
                 using var stop = new CancellationTokenSource();
                 var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
                 var host = GmWebServer.RunWithRechargeAsync(gmPort, clientPort, data, stop.Token, capture,
-                    new ServerOptions { ListenAddress = "127.0.0.2", GmWebPort = 1 }, started: ready.SetResult,
+                    new ServerOptions { ListenAddress = "127.0.0.2", AdvertisedAddress = "203.0.113.20", GmWebPort = 1 }, started: ready.SetResult,
                     geometry: path => signatures.GetValueOrDefault(path), geometrySnapshot: snapshot);
                 hosts.Add(host);
                 try
@@ -137,6 +165,13 @@ internal static partial class GmWebServerTests
                     await AwaitWebStart(host, ready.Task);
                     That(await ready.Task, "管理边界夹具公开HTTP绑定成功");
                     using var client = WebClient("127.0.0.2", clientPort);
+                    using (var request = new HttpRequestMessage(HttpMethod.Get, GmWebServer.GeometryVersionRoute))
+                    {
+                        request.Headers.Host = "203.0.113.20:" + clientPort;
+                        using var response = await client.SendAsync(request);
+                        That(response.StatusCode == HttpStatusCode.OK && (await response.Content.ReadAsByteArrayAsync()).Length == 32,
+                            "真实Kestrel装配使用实际客户端端口及通告地址接受NAT版本请求");
+                    }
                     foreach (string path in new[] { "/client/includeImg.htm", GmWebServer.RechargeRoot,
                         "/client/displaycompat-world?map=map/boundary.map", GmWebServer.GeometryVersionRoute })
                     {

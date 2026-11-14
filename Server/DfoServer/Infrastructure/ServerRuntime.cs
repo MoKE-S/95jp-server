@@ -1148,7 +1148,14 @@ internal static class ServerRuntime
                 error => log.Write("client_web_failed", new { Address = options.ListenAddress, Port = options.RechargeWebPort,
                     Reason = error.GetType().Name, error.Message, Continuing = "Game listeners remain enabled" }),
                 geometry: path => geometrySignatures.GetValueOrDefault(path),
-                geometrySnapshot: new MapGeometryHttpSnapshot(geometrySignatures));
+                geometrySnapshot: new MapGeometryHttpSnapshot(geometrySignatures),
+                registerAccount: (account, digest) =>
+                {
+                    var result = accounts.RegisterNativeAccount(account, digest);
+                    log.Write("account_registration", new { Result = result.ToString() });
+                    return result;
+                },
+                registrationFailure: errorType => log.Write("account_registration_failed", new { ErrorType = errorType }));
         // 两个管理入口任一退出或失败都取消整个实例，与其他监听一致。
         // 决斗维护也使用此生命周期；关闭两个GM入口时仍须配对及回收预约。
         Func<PacketCapture?, CancellationToken, Task> management = RunManagement;

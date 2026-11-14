@@ -53,7 +53,7 @@ internal interface IGmWebData
     GmAudit Audit { get; }
 }
 
-// 内嵌Kestrel：所有网页端口复用服务端监听IP，Host只接受实际本地端点及回环localhost。
+// 内嵌Kestrel：网页复用服务端监听IP，公开客户端路由另支持明确通告IP的同端口NAT。
 // 管理写接口须带X-GM-Request和confirm=true，Origin须同源，每次写操作写审计。
 internal static partial class GmWebServer
 {
@@ -63,13 +63,16 @@ internal static partial class GmWebServer
     public static async Task RunWithRechargeAsync(int port, int rechargePort, IGmWebData data, CancellationToken stop,
         PacketCapture? capture = null, ServerOptions? options = null, Action<bool>? started = null,
         Action<Exception>? unavailable = null, Func<string, byte[]?>? geometry = null,
-        MapGeometryHttpSnapshot? geometrySnapshot = null)
+        MapGeometryHttpSnapshot? geometrySnapshot = null,
+        Func<string, string, Game.Auth.AccountRegistrationResult>? registerAccount = null,
+        Action<string>? registrationFailure = null)
     {
         bool bound = false;
         try
         {
             await RunCoreAsync(port, rechargePort, data, stop, capture, options,
-                () => { bound = true; started?.Invoke(true); }, clientPages: true, geometry: geometry, geometrySnapshot: geometrySnapshot);
+                () => { bound = true; started?.Invoke(true); }, clientPages: true, geometry: geometry, geometrySnapshot: geometrySnapshot,
+                registerAccount: registerAccount, registrationFailure: registrationFailure);
         }
         catch (Exception error) when (!bound && !stop.IsCancellationRequested && error is IOException or SocketException)
         {
@@ -89,7 +92,9 @@ internal static partial class GmWebServer
 
     static async Task RunCoreAsync(int port, int? rechargePort, IGmWebData data, CancellationToken stop,
         PacketCapture? capture, ServerOptions? options, Action? started, bool clientPages = false, Func<string, byte[]?>? geometry = null,
-        MapGeometryHttpSnapshot? geometrySnapshot = null)
+        MapGeometryHttpSnapshot? geometrySnapshot = null,
+        Func<string, string, Game.Auth.AccountRegistrationResult>? registerAccount = null,
+        Action<string>? registrationFailure = null)
     {
         if (port is < 0 or > 65535 || port == 0 && rechargePort is null || rechargePort is < 1 or > 65535)
             throw new InvalidDataException("Invalid GM web port");
@@ -106,13 +111,15 @@ internal static partial class GmWebServer
         });
         await using var app = builder.Build();
         using var packetRequests = new SemaphoreSlim(8, 8);
-        Map(app, data, port, clientPages);
+        IPAddress.TryParse(options?.AdvertisedAddress, out var clientAddress);
+        Map(app, data, port, clientPages, clientAddress, rechargePort ?? 0);
         if (clientPages)
         {
             MapRecharge(app, data);
             MapClientPages(app);
             MapClientGeometry(app, geometry);
             MapClientGeometryBatch(app, () => geometrySnapshot);
+            MapClientAccountRegistration(app, rechargePort ?? 0, registerAccount, registrationFailure);
         }
         if (port != 0 && capture is not null && options is not null)
             MapPacketQueries(app, capture, options, data.Status().StartedAt, packetRequests, stop);
@@ -127,9 +134,10 @@ internal static partial class GmWebServer
     static readonly Regex Amplify = new(@"^amp:[1-4]:[0-9]{1,10}$", RegexOptions.Compiled);
     static readonly Regex Tag = new(@"^[^\s\p{C}]{1,32}$", RegexOptions.Compiled);
 
-    internal static void Map(WebApplication app, IGmWebData data, int managementPort, bool clientPages = false)
+    internal static void Map(WebApplication app, IGmWebData data, int managementPort, bool clientPages = false,
+        IPAddress? clientAddress = null, int clientPort = 0)
     {
-        app.Use(CreateRequestBoundary(managementPort, clientPages));
+        app.Use(CreateRequestBoundary(managementPort, clientPages, clientAddress: clientAddress, clientPort: clientPort));
         if (managementPort == 0) return;
         app.MapGet("/api/status", () => Results.Json(data.Status()));
         app.MapGet("/api/online", () => Results.Json(data.Online()));
