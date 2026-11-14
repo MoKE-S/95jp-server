@@ -2,9 +2,7 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 
-internal sealed record HonorCharacter(int Id, string Account, string Name);
-
-internal sealed class HonorOwnerAdapter(HttpClient game, Func<string, HonorCharacter?> resolve)
+internal sealed class HonorOwnerAdapter(HttpClient game, Func<string, GmCharacter?> resolve)
 {
     public async Task<IResult> HandleAsync(HttpContext context)
     {

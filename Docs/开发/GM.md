@@ -6,6 +6,8 @@
 
 荣誉等级使用`account <账号> proficiency <角色名> <角色ID> [等级0–289]`，省略等级只读，带等级设置该级且经验归零。账号owner内核角色ID，提交事务复核revision与原熟练度，只修改熟练度和角色revision；同值不写入。目标角色在游戏中时拒绝，先回选角；缺少副本附属状态时不补造attempt/object key，需先按存档恢复流程核对。HTTP查询为`GET /api/characters/{account}/{name}/proficiency?characterId=...`，写入为`POST /api/proficiency`（Account、Name、CharacterId、Level、Confirm=true，沿原管理来源与确认头边界）。独立GM桥只读解析身份后调用游戏接口，不自行写SQLite。
 
+容量设置使用`account <账号> capacity <角色名> <角色ID> [vault|account-cargo|bag|avatar|gold-limit|auction-limit]`，省略操作只读，带操作将对应项设到上限：个人金库264、账号金库240、背包扩展24、装扮扩展315，携带金币与拍卖上限2147483647。复用库存提交/审计及角色与账号仓库revision，同值不提交，不改变物品或实际货币。个人项要求目标未选中，账号金库项要求整个账号处于选角，防止其他已选角色继续使用共享仓库旧快照。HTTP查询为`GET /api/characters/{account}/{name}/capacity?characterId=...`，写入为`POST /api/capacity`（Account、Name、CharacterId、Op、Confirm=true），保留管理来源与确认头限制。
+
 物品、任务名称和属性索引在管理入口启动时后台预热，查询期间继续显示已有的构建进度，并复用有效的磁盘缓存。索引任务归当前服务实例所有；管理入口停止、启动失败或双入口任一退出时，取消并等待全部已启动任务及管理监听，再释放借用的资源。停机后不能为该实例新建索引任务。
 
 ## Debug 副本秒杀

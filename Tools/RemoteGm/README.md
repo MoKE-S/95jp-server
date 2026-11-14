@@ -2,7 +2,7 @@
 
 复用原95启动器的MoJieShellView/MoJieShell 21页管理面，通过独立WPF宿主、SSH私有通道和HTTP桥连接游戏服务。不会调用原App入口或托管原一体端游戏服务。
 
-这是开发候选：部分原功能存在直接SQLite写入，当前桥明确拒绝尚未迁移的写接口，并将原Lite存储连接改为只读。荣誉等级已接入游戏owner，增幅基础值与三槽沿游戏现有业务；公会、婚姻、容量、皮肤、账号与PVP等其余接口需逐项闭合，不能称整套GM已上线。本地安装/重启与运行文件编辑不伪装成远端成功。
+这是开发候选：部分原功能存在直接SQLite写入，当前桥明确拒绝尚未迁移的写接口，并将原Lite存储连接改为只读。荣誉等级与六项容量已接入游戏owner，增幅基础值与三槽沿游戏现有业务；公会、婚姻、皮肤、账号与PVP等其余接口需逐项闭合，不能称整套GM已上线。本地安装/重启与运行文件编辑不伪装成远端成功。
 
 ## 依赖与构建
 
@@ -11,7 +11,7 @@
 `Patch`仅对固定原件生成独立Lite候选，增加显式增幅基础值并将SQL连接设为只读，不覆盖原件。其依赖dnlib 4.5.0，许可见[第三方声明](../../THIRD-PARTY-NOTICES.md)。生成补丁到`vendor-patched/GmTool95Lite.dll`，回执输出到仓库外：
 
 ```powershell
-dotnet run --project Tools/RemoteGm/Patch -c Release -- vendor/GmTool95Lite.dll vendor-patched/GmTool95Lite.dll <外部回执路径>
+dotnet run --project Tools/RemoteGm/Patch -c Release -- Tools/RemoteGm/vendor/GmTool95Lite.dll Tools/RemoteGm/vendor-patched/GmTool95Lite.dll <外部回执路径>
 ```
 
 上例两个vendor路径按运行目录调整。Windows桥还需匹配SQLite原生库`native/e_sqlite3.dll`，Linux为`native/libe_sqlite3.so`；可复用服务端相同平台的已解析运行依赖，不能只拷托管SQLite DLL后冒称可用。依赖目录可通过`RemoteGmVendorRoot`、`RemoteGmPatchedVendorRoot`、`RemoteGmNativeRoot`构建参数指定，不包含在Git中。
@@ -33,5 +33,7 @@ WPF只在Windows运行；桥在Linux的能力需对应最新产物隔离验证�
 写入结果未知时不自动重发，先只读刷新；旧handler取消后不能发送新请求，换实例需重新连接。自有隧道退出前不启动第二条，不杀其它Python进程。连接不自动应用网吧特权。
 
 荣誉接口沿原`GET/POST /api/v3/honor`参数/字典，桥仅通过只读连接解析账号、角色名和ID，再交游戏`/api/proficiency`复核与提交。缺少完整副本附属状态时明确拒绝，不为设置等级补造attempt/object key；应按存档恢复流程另行核对。正在游戏的目标先回选角，同值不递增revision。
+
+六项容量沿原`GET/POST /api/v3/character/limits`参数/字典，转游戏`/api/capacity`；个人项要求目标回选角，账号金库要求整个账号回选角，保护其他角色的共享仓库快照。同值不提交，使用游戏已有库存事务与审计，不在桥新增SQLite写入。
 
 服务端正常回退和管理桥回退均须按实际实例与数据新进度处理；本源码不包含自动生产安装入口。

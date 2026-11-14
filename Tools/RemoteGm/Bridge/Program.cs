@@ -44,7 +44,7 @@ using var gameOwner = new HttpClient(new SocketsHttpHandler { UseProxy = false, 
 var sqliteType = lite.GetType("GmTool95CN.S5A9.S5A9Sqlite", true)!;
 var resolveId = sqliteType.GetMethod("TryResolveCharacterId", BindingFlags.Static | BindingFlags.Public)!;
 var openReadOnly = sqliteType.GetMethod("Open", BindingFlags.Static | BindingFlags.Public)!;
-HonorCharacter? ResolveHonor(string key)
+GmCharacter? ResolveTarget(string key)
 {
  object?[] values = [seed, key, 0];
  if (!(bool)resolveId.Invoke(null, values)!) return null;
@@ -56,7 +56,8 @@ HonorCharacter? ResolveHonor(string key)
  using var row = command.ExecuteReader();
  return row.Read() ? new(id, row.GetString(0), row.GetString(1)) : null;
 }
-var honorOwner = new HonorOwnerAdapter(gameOwner, ResolveHonor);
+var honorOwner = new HonorOwnerAdapter(gameOwner, ResolveTarget);
+var capacityOwner = new CapacityOwnerAdapter(gameOwner, ResolveTarget);
 var gate=new SessionGate(config.AccessKey,()=>{
  using var ready=JsonDocument.Parse(File.ReadAllText(config.GameReadyPath));var value=ready.RootElement;
  if(value.GetProperty("Commit").GetString()!=config.ExpectedCommit||value.GetProperty("GmPort").GetInt32()!=config.GmPort||value.GetProperty("GmWebPort").GetInt32()!=config.WebPort)throw new IOException("Game binding mismatch");
@@ -68,7 +69,9 @@ app.Run(async ctx=>{
   string path=ctx.Request.Path.Value??"";
   if (path == "/api/v3/honor" && ctx.Request.Method is "GET" or "POST")
   { await (await honorOwner.HandleAsync(ctx)).ExecuteAsync(ctx); return; }
-  if(ctx.Request.Method=="POST"&&new[]{"/api/v3/guild","/api/v3/guild/rename","/api/v3/guild/npcs/max","/api/v3/marriage/max","/api/v3/character/limits","/api/v3/skin-unlock","/api/v3/accounts/register","/api/v3/accounts/password","/api/v3/accounts/status","/api/v3/pvp"}.Contains(path,StringComparer.Ordinal))
+  if (path == "/api/v3/character/limits" && ctx.Request.Method is "GET" or "POST")
+  { await (await capacityOwner.HandleAsync(ctx)).ExecuteAsync(ctx); return; }
+  if(ctx.Request.Method=="POST"&&new[]{"/api/v3/guild","/api/v3/guild/rename","/api/v3/guild/npcs/max","/api/v3/marriage/max","/api/v3/skin-unlock","/api/v3/accounts/register","/api/v3/accounts/password","/api/v3/accounts/status","/api/v3/pvp"}.Contains(path,StringComparer.Ordinal))
   {ctx.Response.StatusCode=422;await ctx.Response.WriteAsJsonAsync(new{success=false,error="该功能的原实现直接修改存档，正在迁移到游戏服务；本次未写入，可继续使用其它功能"});return;}
   if(ctx.Request.Method=="POST"&&path is "/api/launcher/raid-start" or "/api/launcher/drop-control" or "/api/launcher/monster-ai")
   {ctx.Response.StatusCode=422;await ctx.Response.WriteAsJsonAsync(new{success=false,error="该配置的运行实例与文件重载尚未完成远端验收，本次未修改"});return;}

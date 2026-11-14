@@ -39,6 +39,7 @@ internal static partial class GmWebServer
     static void MapOperations(WebApplication app, IGmWebData data)
     {
         MapProficiencyOperations(app, data);
+        MapCapacityOperations(app, data);
         app.MapGet("/api/characters/{account}/{name}/points", (string account, string name) =>
             !Token.IsMatch(account) || !Token.IsMatch(name) ? Bad("账号或角色名无效") : Reply(data.Command($"account {account} points {name}")));
         app.MapPost("/api/sp", (HttpContext http, PointsBody b) => Points(http, data, "sp", b));
