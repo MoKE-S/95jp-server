@@ -767,6 +767,7 @@ internal static class TcpRegressionTests
         ("authentication", AuthenticationTcpTests.RunAsync),
         ("native-login", NativeLoginTcpTests.RunAsync),
         ("native-channel", NativeChannelTcpTests.RunAsync),
+        ("party-peer-connection", PartyDungeonTcpTests.RunPeerConnectionAsync),
         ("settings", ClientSettingsTcpTests.RunAsync),
         ("keepalive", KeepaliveTcpTests.RunAsync),
         ("emotion", EmotionTcpTests.RunAsync),
@@ -824,6 +825,7 @@ internal static class TcpRegressionTests
     // 自测已有的定向入口和全量普查按需运行，完整 TCP 只执行网络集成。
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
+        "party-peer-connection",
         "auction-buy-mail",
         "otherverse-drop-rules",
         "week-dungeon-rewards",

@@ -1,0 +1,84 @@
+using System.Net.Sockets;
+using static DfoServer.Testing.TestCheck;
+using static DfoServer.Testing.TcpPeer;
+
+namespace DfoServer.Testing;
+
+internal static partial class PartyDungeonTcpTests
+{
+    internal static async Task RunPeerConnectionAsync(ServerOptions options, string root, TcpTestResources resources)
+    {
+        NativePeerConnectionTests.RunCore();
+        await using var fixture = new TcpTestFixture(options, Path.Combine(root, "party-peer-connection"), resources: resources);
+        await fixture.StartAsync();
+        using var group = new Coop(fixture, resources, "peerconn", new(38, 2, 1085, 249), [3145], 95, 3);
+        group.Join();
+        var peers = group.Peers;
+        uint[] tokens = peers.Select(peer => U32(peer.LoginEndpoint, 5)).ToArray();
+        int port = checked((int)U32(peers[0].LoginEndpoint, 13 + checked((int)U32(peers[0].LoginEndpoint, 9))));
+        using var alpha = await NativeChannelTcpTests.Connect(port);
+        using var beta = await NativeChannelTcpTests.Connect(port);
+        await NativeChannelTcpTests.Send(alpha, tokens[0]);
+        await NativeChannelTcpTests.Send(beta, tokens[1]);
+        await NativeChannelTcpTests.Seen(fixture, "native_associated", 2);
+        string before = fixture.Snapshot();
+
+        async Task Forward(TcpClient source, TcpClient target, int from, int to, uint serial)
+        {
+            byte[] body = PeerConnectionRecord((byte)from, peers[from].Id, serial);
+            await source.GetStream().WriteAsync(Outer(tokens[from], tokens[to], body));
+            Bytes(await ReadFrame(target), Outer(tokens[from], tokens[to], body), "城镇同队双方通过真实Native流原字节交换连接握手");
+        }
+        await Forward(alpha, beta, 0, 1, 1);
+        await Forward(beta, alpha, 1, 0, 2);
+        byte[] wrongSlot = PeerConnectionRecord(2, peers[0].Id, 3);
+        byte[] wrongActor = PeerConnectionRecord(0, peers[1].Id, 4);
+        byte[] badCrc = PeerConnectionRecord(0, peers[0].Id, 5); badCrc[12] ^= 1;
+        byte[] mixed = [.. PeerConnectionRecord(0, peers[0].Id, 6), .. Record(0, 0, 7)];
+        foreach (byte[] body in new[] { wrongSlot, wrongActor, badCrc, mixed })
+            await alpha.GetStream().WriteAsync(Outer(tokens[0], tokens[1], body));
+        // 同一输入流与目标FIFO中的合法帧作为屏障：若前置坏帧被放行，这里会读到错误内容。
+        await Forward(alpha, beta, 0, 1, 8);
+        That(fixture.Snapshot() == before, "握手、拒绝及恢复均不改角色资产或数据库版本");
+
+        peers[2].Send(13); group.All(peers[2]);
+        using (var outsider = await NativeChannelTcpTests.Connect(port))
+        {
+            byte[] body = PeerConnectionRecord(2, peers[2].Id, 9);
+            await outsider.GetStream().WriteAsync(Outer(tokens[2], tokens[1], body));
+            await outsider.GetStream().WriteAsync(Outer(0, tokens[1], body));
+            That(await ReadOne(outsider) == 0, "非队员不能借已知注册值给队内成员发送握手，拒绝不影响主连接");
+        }
+        await Forward(alpha, beta, 0, 1, 10);
+        using var replacement = await NativeChannelTcpTests.Connect(port);
+        await NativeChannelTcpTests.Send(replacement, tokens[1]);
+        await NativeChannelTcpTests.Seen(fixture, "native_associated", 4);
+        That(await ReadOne(beta) == 0, "同一账号重绑Native精确关闭旧连接");
+        await Forward(alpha, replacement, 0, 1, 11);
+
+        peers[1].Send(13); group.All(peers[1]);
+        byte[] departed = PeerConnectionRecord(0, peers[0].Id, 12);
+        await alpha.GetStream().WriteAsync(Outer(tokens[0], tokens[1], departed));
+        await alpha.GetStream().WriteAsync(Outer(0, tokens[1], departed));
+        That(await ReadOne(alpha) == 0, "离队后路由不再有握手资格，原Native流完成顺序拒绝");
+        group.Join();
+        using var renewed = await NativeChannelTcpTests.Connect(port);
+        await Forward(renewed, replacement, 0, 1, 13);
+        peers[0].Barrier(); peers[1].Barrier(); peers[2].Barrier();
+    }
+
+    static byte[] PeerConnectionRecord(byte slot, ushort character, uint serial)
+    {
+        byte[] plain = Build(w => { w.Write(slot); w.Write((byte)3); w.Write((byte)2); w.Write(character); });
+        uint crc = uint.MaxValue;
+        foreach (byte value in plain)
+        {
+            crc ^= value;
+            for (int bit = 0; bit < 8; bit++) crc = crc >> 1 ^ ((crc & 1) != 0 ? 0x4DB89129u : 0);
+        }
+        // 独立固定向量的编码，不调用生产Parser、Transform或NativeFrame构造期望。
+        var encrypted = plain.Select(value => { int x = value ^ 0x6E; return (byte)(x >> 3 | x << 5); }).ToArray();
+        return Build(w => { w.Write((byte)2); w.Write(serial); w.Write((ushort)12); w.Write(slot); w.Write((byte)0);
+            w.Write((byte)0); w.Write((ushort)0); w.Write(~crc); w.Write(encrypted); });
+    }
+}
