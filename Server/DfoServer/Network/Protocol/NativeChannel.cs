@@ -96,7 +96,7 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
             if (packet.Association != lease.Entry.Token)
                 throw new InvalidDataException("Native association changed");
             connection.CaptureNative(packet.WireLength, packet.Body.Length);
-            if (favorNpcs is not null && await RelayAsync(packet, lease))
+            if (await RelayAsync(packet, lease))
             {
                 packet = await NativeFrame.ReadAsync(connection.Stream, lifetime.Token);
                 continue;
@@ -149,6 +149,7 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
         readonly Action disconnect;
         readonly NativeConnectionSender sender;
         public NativeStateObservation StateObservations { get; } = new();
+        internal int PeerConnectionQueued;
         public Registration Entry { get; }
         public NativeLease(Registration entry, ConnectionContext connection, Action disconnect)
         {

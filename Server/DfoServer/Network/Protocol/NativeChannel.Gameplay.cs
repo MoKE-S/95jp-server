@@ -17,6 +17,9 @@ internal sealed partial class NativeChannel
         if (records.Length == 0) return false;
         var origin = source.Context.Session;
         var destination = target.Context.Session;
+        if (origin.Phase == Game.Session.SessionPhase.Town && destination.Phase == Game.Session.SessionPhase.Town)
+            return await RelayTownPeerConnectionAsync(packet, source, target, records);
+        if (favorNpcs is null) return false;
         var initial = origin.CurrentFormalDungeonScene();
         var peerScene = destination.CurrentFormalDungeonScene();
         if (initial is null || peerScene is null || initial.Snapshot.Identity.InstanceId != peerScene.Snapshot.Identity.InstanceId ||

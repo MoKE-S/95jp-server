@@ -789,6 +789,7 @@ internal static class TcpRegressionTests
         ("authentication", AuthenticationTcpTests.RunAsync),
         ("native-login", NativeLoginTcpTests.RunAsync),
         ("native-channel", NativeChannelTcpTests.RunAsync),
+        ("party-peer-connection", PartyDungeonTcpTests.RunPeerConnectionAsync),
         ("settings", ClientSettingsTcpTests.RunAsync),
         ("keepalive", KeepaliveTcpTests.RunAsync),
         ("emotion", EmotionTcpTests.RunAsync),
@@ -847,6 +848,7 @@ internal static class TcpRegressionTests
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
         "pumpkinball-amplifier",
+        "party-peer-connection",
         "auction-buy-mail",
         "auction-gold-gm",
         "otherverse-drop-rules",
