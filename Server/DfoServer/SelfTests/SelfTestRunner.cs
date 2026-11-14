@@ -39,6 +39,7 @@ internal static class SelfTestRunner
         CinematicDeathRulesTests.Run();
         await GmWebServerTests.RunClientPagesAsync();
         await GmWebServerTests.RunAccountRegistrationAsync();
+        await GmWebServerTests.RunAccountAdministrationRegistrationAsync();
         CharacterRenameCardTests.RunCore();
         AccountMaterialTests.RunCore();
         BattlePassCatalogTests.RunCore();

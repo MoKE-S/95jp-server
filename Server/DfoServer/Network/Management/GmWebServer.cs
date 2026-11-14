@@ -113,6 +113,7 @@ internal static partial class GmWebServer
         using var packetRequests = new SemaphoreSlim(8, 8);
         IPAddress.TryParse(options?.AdvertisedAddress, out var clientAddress);
         Map(app, data, port, clientPages, clientAddress, rechargePort ?? 0);
+        MapGmAccountRegistration(app, data, registerAccount, registrationFailure);
         if (clientPages)
         {
             MapRecharge(app, data);

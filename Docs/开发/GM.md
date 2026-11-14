@@ -8,6 +8,8 @@
 
 容量设置使用`account <账号> capacity <角色名> <角色ID> [vault|account-cargo|bag|avatar|gold-limit|auction-limit]`，省略操作只读，带操作将对应项设到上限：个人金库264、账号金库240、背包扩展24、装扮扩展315，携带金币与拍卖上限2147483647。复用库存提交/审计及角色与账号仓库revision，同值不提交，不改变物品或实际货币。个人项要求目标未选中，账号金库项要求整个账号处于选角，防止其他已选角色继续使用共享仓库旧快照。HTTP查询为`GET /api/characters/{account}/{name}/capacity?characterId=...`，写入为`POST /api/capacity`（Account、Name、CharacterId、Op、Confirm=true），保留管理来源与确认头限制。
 
+管理端账号注册为`POST /api/accounts/register`，仅管理监听可调用，需`X-GM-Request: 1`，JSON只接收account、digest、confirm=true。摘要为原生32位十六进制，账号沿原生1–30位规则；复用同一AuthenticationService注册回调和账号唯一键事务。成功201，同名409且不改原密码/禁用/revision，繁忙429可重试，结果未确认503先查账号列表。凭据不进入普通日志或审计正文。该接口不创建角色、不取得在线会话，也不是玩家凭旧密码改密或GM重置密码接口。
+
 物品、任务名称和属性索引在管理入口启动时后台预热，查询期间继续显示已有的构建进度，并复用有效的磁盘缓存。索引任务归当前服务实例所有；管理入口停止、启动失败或双入口任一退出时，取消并等待全部已启动任务及管理监听，再释放借用的资源。停机后不能为该实例新建索引任务。
 
 ## Debug 副本秒杀

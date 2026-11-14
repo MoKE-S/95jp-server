@@ -58,6 +58,7 @@ GmCharacter? ResolveTarget(string key)
 }
 var honorOwner = new HonorOwnerAdapter(gameOwner, ResolveTarget);
 var capacityOwner = new CapacityOwnerAdapter(gameOwner, ResolveTarget);
+var accountRegistration = new AccountRegistrationAdapter(gameOwner);
 var gate=new SessionGate(config.AccessKey,()=>{
  using var ready=JsonDocument.Parse(File.ReadAllText(config.GameReadyPath));var value=ready.RootElement;
  if(value.GetProperty("Commit").GetString()!=config.ExpectedCommit||value.GetProperty("GmPort").GetInt32()!=config.GmPort||value.GetProperty("GmWebPort").GetInt32()!=config.WebPort)throw new IOException("Game binding mismatch");
@@ -71,7 +72,9 @@ app.Run(async ctx=>{
   { await (await honorOwner.HandleAsync(ctx)).ExecuteAsync(ctx); return; }
   if (path == "/api/v3/character/limits" && ctx.Request.Method is "GET" or "POST")
   { await (await capacityOwner.HandleAsync(ctx)).ExecuteAsync(ctx); return; }
-  if(ctx.Request.Method=="POST"&&new[]{"/api/v3/guild","/api/v3/guild/rename","/api/v3/guild/npcs/max","/api/v3/marriage/max","/api/v3/skin-unlock","/api/v3/accounts/register","/api/v3/accounts/password","/api/v3/accounts/status","/api/v3/pvp"}.Contains(path,StringComparer.Ordinal))
+  if (path == "/api/v3/accounts/register" && ctx.Request.Method == "POST")
+  { await (await accountRegistration.HandleAsync(ctx)).ExecuteAsync(ctx); return; }
+  if(ctx.Request.Method=="POST"&&new[]{"/api/v3/guild","/api/v3/guild/rename","/api/v3/guild/npcs/max","/api/v3/marriage/max","/api/v3/skin-unlock","/api/v3/accounts/password","/api/v3/accounts/status","/api/v3/pvp"}.Contains(path,StringComparer.Ordinal))
   {ctx.Response.StatusCode=422;await ctx.Response.WriteAsJsonAsync(new{success=false,error="该功能的原实现直接修改存档，正在迁移到游戏服务；本次未写入，可继续使用其它功能"});return;}
   if(ctx.Request.Method=="POST"&&path is "/api/launcher/raid-start" or "/api/launcher/drop-control" or "/api/launcher/monster-ai")
   {ctx.Response.StatusCode=422;await ctx.Response.WriteAsJsonAsync(new{success=false,error="该配置的运行实例与文件重载尚未完成远端验收，本次未修改"});return;}
