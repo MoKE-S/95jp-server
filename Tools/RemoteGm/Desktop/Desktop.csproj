@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework><UseWPF>true</UseWPF><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><PlatformTarget>x64</PlatformTarget><AssemblyName>Dfo95.RemoteGm</AssemblyName><StartupObject>Dfo95.RemoteGm.Program</StartupObject></PropertyGroup>
   <ItemGroup><FrameworkReference Include="Microsoft.AspNetCore.App"/><Reference Include="95JP-Launcher"><HintPath>$(RemoteGmVendorRoot)/95JP-Launcher.dll</HintPath></Reference><Reference Include="CommunityToolkit.Mvvm"><HintPath>$(RemoteGmVendorRoot)/CommunityToolkit.Mvvm.dll</HintPath></Reference><Reference Include="Launcher.Core"><HintPath>$(RemoteGmVendorRoot)/Launcher.Core.dll</HintPath></Reference></ItemGroup>
-  <Target Name="CopyVendor" AfterTargets="Build"><ItemGroup><Vendor Include="$(RemoteGmVendorRoot)/*.dll"/></ItemGroup><Copy SourceFiles="@(Vendor)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true"/></Target>
+  <ItemGroup><Content Include="$(RemoteGmVendorRoot)/*.dll" Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/></ItemGroup>
 </Project>
