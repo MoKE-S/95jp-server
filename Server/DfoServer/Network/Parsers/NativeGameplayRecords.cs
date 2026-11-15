@@ -88,6 +88,14 @@ internal static class NativeGameplayRecords
             if (rows.Count == 256) throw new InvalidDataException("原生传输记录数量越界");
             int start = at;
             byte kind = body[at++];
+            if (kind == 8)
+            {
+                int length = FragmentLength(body.AsSpan(start));
+                rows.Add(new(kind, BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(start + 1)),
+                    body[start + 7], body.AsMemory(start, length)));
+                at = start + length;
+                continue;
+            }
             if (kind == 0)
             {
                 if (body.Length - at < 7) throw new InvalidDataException("原生确认记录截断");
@@ -99,7 +107,7 @@ internal static class NativeGameplayRecords
                 rows.Add(new(kind, sequence, slot, body.AsMemory(start, at - start)));
                 continue;
             }
-            if (kind is not (1 or 2 or 8) || body.Length - at < 8)
+            if (kind is not (1 or 2) || body.Length - at < 8)
                 throw new InvalidDataException("原生数据记录种类或头长无效");
             uint serial = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(at));
             int count = BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(at + 4));
@@ -127,6 +135,23 @@ internal static class NativeGameplayRecords
             rows.Add(new(kind, serial, source, body.AsMemory(start, at - start), appearance, position));
         }
         return rows.ToArray();
+    }
+
+    // 03DA6070：基础u16是完整消息长度；第13字节u16才是本片长度，不在此重组或制造确认。
+    internal static int FragmentLength(ReadOnlySpan<byte> wire)
+    {
+        if (wire.Length < 15 || wire[0] != 8 || wire[7] > 7)
+            throw new InvalidDataException("原生可靠分片头或槽位无效");
+        int total = BinaryPrimitives.ReadUInt16LittleEndian(wire[5..]);
+        int count = wire[9], index = wire[10];
+        int offset = BinaryPrimitives.ReadUInt16LittleEndian(wire[11..]);
+        int length = BinaryPrimitives.ReadUInt16LittleEndian(wire[13..]);
+        // 原生重组分配total+2，使用u16宽度；每片必须位于该消息范围内。
+        if (total is 0 or > ushort.MaxValue - 2 || count == 0 || count > total || index >= count || length == 0 ||
+            offset + length > total || length > wire.Length - 15 || index == 0 && offset != 0 ||
+            index == count - 1 && offset + length != total)
+            throw new InvalidDataException("原生可靠分片范围无效");
+        return 15 + length;
     }
 
     // 036B4110写入固定基值+本构建UDP数量；0369FA30用同一次三步LCG结果解码。

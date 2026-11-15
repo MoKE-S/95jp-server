@@ -10,6 +10,7 @@ internal static class NativeFrameTests
     public static async Task RunAsync()
     {
         int before = Count;
+        await NativeFragmentTests.FrameAsync();
         byte[] plain = Convert.FromHexString("0100100078563412EFCDAB9000010203");
         byte[] compressed = Convert.FromHexString("0100180078563412EFCDAB9001789C6364620600000D0007");
         foreach (byte[] frame in new[] { plain, compressed })

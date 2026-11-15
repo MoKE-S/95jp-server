@@ -97,6 +97,37 @@ internal static partial class PartyDungeonTcpTests
         await Forward(renewed, replacement, 0, 1, 13);
         await ForwardBody(renewed, replacement, 0, 1, Reliable(0, peers[0].Id));
         peers[0].Barrier(); peers[1].Barrier(); peers[2].Barrier();
+
+        group.Enter(3, 0); group.Load();
+        string entered = fixture.Snapshot();
+        // 同一真实实例/房间：大消息先正常分片，再按客户端缓存构包重发；每个原Native流均应持续可用。
+        foreach (byte index in new byte[] { 1, 0, 1 })
+            await ForwardBody(renewed, replacement, 0, 1, NativeFragmentTests.Fragment(index: index));
+        foreach (byte bits in new byte[] { 0, 8, 32, 245 })
+        {
+            byte[] fragment = NativeFragmentTests.Fragment(index: 1);
+            await renewed.GetStream().WriteAsync(NativeFragmentTests.Cached(tokens[0], tokens[1], fragment, bits));
+            Bytes(await ReadFrame(replacement), Outer(tokens[0], tokens[1], fragment),
+                "真实副本中缓存分片恢复规范外头，后续重传不再关闭原Native连接");
+        }
+        await ForwardBody(replacement, renewed, 1, 0, NativeFragmentTests.Fragment(1));
+        byte[] tailFragment = NativeFragmentTests.Fragment(index: 1);
+        byte[] tailCache = Build(w => { w.Write((ushort)1); w.Write((ushort)412);
+            w.Write(tokens[0]); w.Write(tokens[1]); w.Write((byte)0); w.Write(tailFragment); });
+        byte[] acknowledgement = [0, 0, 3, 0, 0, 0, 0, 0];
+        await renewed.GetStream().WriteAsync(Outer(tokens[0], tokens[1], [.. acknowledgement, .. tailCache]));
+        Bytes(await ReadFrame(replacement), Outer(tokens[0], tokens[1], [.. acknowledgement, .. tailFragment]),
+            "缓存追加在实际Native流中保留前置确认，移除冗余头后持续转发");
+        await NativeChannelTcpTests.Seen(fixture, "native_cached_fragment_recovered", 1);
+        byte[] wrongFragment = NativeFragmentTests.Fragment(2);
+        await renewed.GetStream().WriteAsync(Outer(tokens[0], tokens[1], wrongFragment));
+        await ForwardBody(renewed, replacement, 0, 1, NativeFragmentTests.Fragment());
+        That(fixture.Snapshot() == entered, "分片、缓存重传及源槽拒绝恢复不写玩家资产");
+        peers[1].Send(42); group.All(peers[1]);
+        await renewed.GetStream().WriteAsync(NativeFragmentTests.Cached(tokens[0], tokens[1], NativeFragmentTests.Fragment()));
+        await renewed.GetStream().WriteAsync(Outer(0, tokens[1], []));
+        That(await ReadOne(renewed) == 0 && replacement.Available == 0,
+            "离开原副本后旧缓存重传不能借恢复逻辑投递给已回城者");
     }
 
     static byte[] PeerConnectionRecord(byte slot, ushort character, uint serial, byte stage = 3)
