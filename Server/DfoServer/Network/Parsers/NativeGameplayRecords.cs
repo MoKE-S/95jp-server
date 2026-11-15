@@ -50,10 +50,24 @@ internal static class NativeGameplayRecords
             return false;
         ushort opcode = BinaryPrimitives.ReadUInt16LittleEndian(data[1..]);
         bool handshake = opcode == (ushort)UdpPacketType.CHECK_CONNECT && data.Length == 12;
-        // 现场可靠批次还包含空DUMMY、6B延迟表及1B觉醒模式请求；均校验原UDP头和CRC。
-        bool control = opcode == (ushort)UdpPacketType.DUMMY_SIGNAL && data.Length == 7 ||
-            opcode == (ushort)UdpPacketType.TOTAL_PING_INFO && data.Length == 13 ||
-            opcode == (ushort)UdpPacketType.REQUEST_OPEN_AWAKENING_MODE && data.Length == 8;
+        // 城镇和选图会提前交换整批同步。尤其149/150是请求/回应，挡回应会不断重试并留下可靠队首缺口。
+        // 下面种类来自进图前实包；列表与技能效果是变长序列，只核外层边界/CRC，不猜角色专属内容。
+        bool control = (UdpPacketType)opcode switch
+        {
+            UdpPacketType.DUMMY_SIGNAL => data.Length == 7,
+            UdpPacketType.DUNGEON_LIST or UdpPacketType.CHANGE_SKILL_EFFECT => data.Length > 7,
+            UdpPacketType.SELECT_DUNGEON or UdpPacketType.PARTY_USER_LOADING_SYNC => data.Length == 17,
+            UdpPacketType.APC_FIRST_LOADING or UdpPacketType.TAU_EVENT_PARTY_USER_COUNT or
+                UdpPacketType.HELL_DUNGEON_DIFFCULTY_BUFF_SYNC or UdpPacketType.PARTY_USER_PREMIUM_GABRIEL or
+                UdpPacketType.SYNC_BURNING_MODE or UdpPacketType.TEACHING_STATE_SYNC => data.Length == 11,
+            UdpPacketType.TOTAL_PING_INFO => data.Length == 13,
+            UdpPacketType.REQUEST_OPEN_AWAKENING_MODE => data.Length == 8,
+            UdpPacketType.SYNC_OPEN_AWAKENING_MODE or UdpPacketType.ASSAULT_MODE_ENTRANCE => data.Length == 9,
+            UdpPacketType.SYNC_DAMAGEFONTSKIN => data.Length == 12,
+            UdpPacketType.SCENARIO_PARTY_SYNC => data.Length == 23,
+            UdpPacketType.MAZE_MAP_VIEW_EPIC_QUEST_LIST => data.Length == 19,
+            _ => false
+        };
         if (!handshake && (handshakeOnly || !control))
             return false;
         byte[] plain = data[7..].ToArray();

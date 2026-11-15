@@ -50,6 +50,9 @@ internal static class RaidCreateTcpTests
             peer.Create("Raid42");
             var selected = peer.Select();
             ushort id = U16(selected.First(packet => packet.Kind == 1 && packet.Opcode == 4).Body, 9);
+            using var guest = Open(fixture, "raidpreyguest", gamePort: endpoints[42], channelNumber: 42);
+            guest.Create("Raid42Guest"); guest.Select();
+            AntonRaidTcpTests.Drain(peer); AntonRaidTcpTests.Drain(guest);
             string saved = fixture.Snapshot();
             peer.Send(664, Convert.FromHexString("000300000031323300000007"));
             peer.Expect(1, 664, [0, 0x13, 0]);
@@ -67,6 +70,20 @@ internal static class RaidCreateTcpTests
                 "建团首份完整591直接携带创建者第1队第1格，无需先发送669");
             var ack = peer.Expect(1, 664).Body;
             That(ack.Length == 5 && ack[0] == 1 && U32(ack, 1) == key, "ACK664 成功 = 01 + 同一 key");
+            byte server = checked((byte)(key >> 24));
+            void CheckPeer(TcpPeer requester, TcpPeer target, uint expectedKey, ushort leader, byte members)
+            {
+                // 03996130→01DC6A70实收是channel/character/server，与821的顺序不同。
+                requester.Send(891, [42, (byte)target.Id, (byte)(target.Id >> 8), server]);
+                Bytes(AntonRaidTcpTests.Until(requester, 1, 891).Body,
+                    Build(w => { w.Write((byte)1); w.Write(expectedKey); w.Write(leader); w.Write(members); w.Write(new byte[3]); }),
+                    "普雷原生菜单查询准确返回对方当前团或未入团，保持真实服频道身份");
+            }
+            CheckPeer(peer, guest, 0, 0, 0);
+            CheckPeer(guest, peer, key, id, 1);
+            peer.Send(891, [server, (byte)guest.Id, (byte)(guest.Id >> 8), 42]);
+            That(AntonRaidTcpTests.Until(peer, 1, 891).Body is [0, ..], "倒置的服频道不能被宽松兼容成合法目标");
+            CheckPeer(peer, guest, 0, 0, 0);
             peer.Send(666);
             var unavailable = AntonTcpProbe.Barrier(peer, "raid-create prey prerequisites missing");
             Bytes(unavailable.Single(packet => packet is { Kind: 1, Opcode: 666 }).Body, [0, 0x13, 0],
@@ -117,6 +134,52 @@ internal static class RaidCreateTcpTests
             peer.Expect(1, 667, [0, 0x12, 0]);
             peer.Barrier();
             That(fixture.Snapshot() == saved, "频道 42 建队/退队不写库，重复退出无回包");
+        }
+        foreach (var (raidType, channel) in new[] { ((byte)0, (byte)19), ((byte)1, (byte)20), ((byte)2, (byte)39), ((byte)3, (byte)42) })
+        {
+            // 四团的入频道前置不同；使用已有频道回归的Lv95/真实完成集合，不放宽服务端准入。
+            void Seed(string account)
+            {
+                using var owner = new DfoServer.Game.Accounts.AccountOwners().Acquire(account, () => { });
+                var repository = new DfoServer.Persistence.CharacterRepository(fixture.Database);
+                var point = new DfoServer.GameWorld.Towns.Location(38, 0, 629, 196);
+                var candidate = DfoServer.Game.Characters.CharacterCreation.Prepare(account.Replace("raidcheck", "rc"), resources.Characters.Get(0), point, point, resources.Learning.Get);
+                var learning = DfoServer.Game.Skills.SkillPointLedger.Synchronize(0, 0, 95, candidate.InitialLearning with
+                    { Experience = resources.Growth.GetLevelStartExperience(95) }, resources.Learning);
+                repository.Create(owner, candidate with { Level = 95, AcceptedStoryLevel = 95,
+                    CompletedQuests = [12829, 3779, 2903, 4872, 8935, 8672], InitialLearning = learning });
+            }
+            Seed("raidchecklead" + raidType); Seed("raidcheckjoin" + raidType);
+            using var captain = Open(fixture, "raidchecklead" + raidType, gamePort: endpoints[channel], channelNumber: channel);
+            using var recruit = Open(fixture, "raidcheckjoin" + raidType, gamePort: endpoints[channel], channelNumber: channel);
+            captain.Select(); recruit.Select();
+            AntonRaidTcpTests.Drain(captain); AntonRaidTcpTests.Drain(recruit);
+            string saved = fixture.Snapshot();
+            captain.Send(664, Build(w => { w.Write(raidType); w.Write(Name("Recruit")); w.Write(new byte[] { 0, 0, 0, 7 }); }));
+            byte[] created = AntonRaidTcpTests.Until(captain, 1, 664).Body;
+            That(created is [1, ..], "四团分别创建真实招募记录：" + raidType);
+            uint key = U32(created, 1); byte server = checked((byte)(key >> 24));
+            void Check(TcpPeer requester, TcpPeer target, uint expectedKey, ushort leader, byte members)
+            {
+                requester.Send(891, [channel, (byte)target.Id, (byte)(target.Id >> 8), server]);
+                Bytes(AntonRaidTcpTests.Until(requester, 1, 891).Body, Build(w =>
+                    { w.Write((byte)1); w.Write(expectedKey); w.Write(leader); w.Write(members); w.Write(new byte[3]); }),
+                    "四团原生菜单查询返回准确的服频道、团长和人数：" + raidType);
+            }
+            Check(captain, recruit, 0, 0, 0);
+            Check(recruit, captain, key, captain.Id, 1);
+            captain.Send(891, [server, (byte)recruit.Id, (byte)(recruit.Id >> 8), channel]);
+            That(AntonRaidTcpTests.Until(captain, 1, 891).Body is [0, ..], "四团倒置的服频道均拒绝：" + raidType);
+            Check(captain, recruit, 0, 0, 0);
+            captain.Send(10, Build(w => { w.Write(recruit.Id); w.Write((byte)10); w.Write(0u); w.Write((ushort)0); w.Write(0u); }));
+            Bytes(AntonRaidTcpTests.Until(captain, 1, 10).Body, [1], "四团查询后仍通过原10邀请：" + raidType);
+            That(AntonRaidTcpTests.Until(recruit, 0, 7).Body is [_, _, 10, ..], "四团收到真实mode10邀请：" + raidType);
+            recruit.Send(11, Build(w => { w.Write(captain.Id); w.Write((byte)10); w.Write(0u); }));
+            That(AntonRaidTcpTests.Until(recruit, 1, 11).Body is [1, _, _, 10], "四团通过原11接受邀请：" + raidType);
+            That(AntonRaidTcpTests.Until(captain, 0, 8).Body is [_, _, 10, ..], "四团团长收到接受通知：" + raidType);
+            Check(captain, recruit, key, captain.Id, 2);
+            Check(recruit, captain, key, captain.Id, 2);
+            That(fixture.Snapshot() == saved, "四团查询、错误定位恢复及招募不写玩家资产：" + raidType);
         }
     }
 }

@@ -52,8 +52,10 @@ internal static class RaidPanelTests
             "762末类非空行保持u16槽位与34字节原生称号行，五类不截断");
         That(DfoServer.Network.Parsers.RaidRequests.Search([1]).Closed, "833原生关闭模式只有单字节，不冒充新查询");
         Reject<InvalidDataException>(() => DfoServer.Network.Parsers.RaidRequests.Search([1, 0]));
-        var user = DfoServer.Network.Parsers.RaidRequests.CheckUser([2, 0x34, 0x12, 39]);
-        That(user == new DfoServer.Network.Parsers.RaidUserRequest(2, 0x1234, 39), "891角色定位保留原生server/character/channel顺序");
+        var user = DfoServer.Network.Parsers.RaidRequests.CheckUser([39, 0x34, 0x12, 2]);
+        That(user == new DfoServer.Network.Parsers.RaidUserRequest(2, 0x1234, 39), "891原生channel/character/server映射到明确的服频道身份");
+        var preyUser = DfoServer.Network.Parsers.RaidRequests.CheckUser([42, 4, 0, 2]);
+        That(preyUser == new DfoServer.Network.Parsers.RaidUserRequest(2, 4, 42), "普雷实收定位不再把频道42误读为服索引");
         Reject<InvalidDataException>(() => DfoServer.Network.Parsers.RaidRequests.CheckUser([2, 0, 0]));
         That(DfoServer.Network.Parsers.RaidRequests.MemberState([1]) && !DfoServer.Network.Parsers.RaidRequests.MemberState([0]),
             "825仅接受本人活动状态布尔值");

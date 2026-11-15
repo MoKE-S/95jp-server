@@ -42,11 +42,11 @@ internal static partial class RaidRequests
         return new(body[0], BinaryPrimitives.ReadUInt16LittleEndian(body[1..]), body[3], body[4]);
     }
 
-    // 01DC6A70依次写目标server:u8、character:u16、channel:u8。
+    // 03996130→01DC6A70实收为channel:u8、character:u16、server:u8；不能把频道42读成服务器42。
     public static RaidUserRequest CheckUser(ReadOnlySpan<byte> body)
     {
         if (body.Length != 4) throw new InvalidDataException("RAID_CHECK_RAID_USER需要4字节角色定位");
-        return new(body[0], BinaryPrimitives.ReadUInt16LittleEndian(body[1..]), body[3]);
+        return new(body[3], BinaryPrimitives.ReadUInt16LittleEndian(body[1..]), body[0]);
     }
 
     // 01DC6920仅报告本人的活动计时状态，不是准备开战按钮或全员准备门禁。

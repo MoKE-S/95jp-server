@@ -52,13 +52,20 @@ internal static partial class PartyDungeonTcpTests
         await ForwardBody(beta, alpha, 1, 0, Reliable(1, peers[1].Id));
         await ForwardBody(alpha, beta, 0, 1, Convert.FromHexString("0000000000000080"));
         await ForwardBody(beta, alpha, 1, 0, Convert.FromHexString("0001000000000080"));
+        // 原生可靠接收按序交付：先发149/150回应，再发完整预同步，进图前必须均可见。
+        await ForwardBody(alpha, beta, 0, 1, NativePeerConnectionTests.TownControlRecord(0, 0, (150, 2), (149, 1)));
+        await ForwardBody(alpha, beta, 0, 1, NativePeerConnectionTests.TownControlRecord(0, 1,
+            (2, 55), (3, 10), (26, 15), (47, 4), (116, 4), (117, 4), (119, 4), (124, 16), (131, 12),
+            (135, 4), (149, 1), (150, 2), (166, 5), (175, 2), (179, 10), (193, 4)));
+        await ForwardBody(beta, alpha, 1, 0, NativePeerConnectionTests.TownControlRecord(1, 0, (150, 2), (26, 19)));
         byte[] wrongSlot = PeerConnectionRecord(2, peers[0].Id, 3);
         byte[] wrongActor = PeerConnectionRecord(0, peers[1].Id, 4);
         byte[] badCrc = PeerConnectionRecord(0, peers[0].Id, 5); badCrc[12] ^= 1;
         byte[] mixed = [.. PeerConnectionRecord(0, peers[0].Id, 6), .. Record(0, 0, 7)];
         byte[] reliableBattle = Reliable(0, peers[0].Id); reliableBattle[26] = 19;
         foreach (byte[] body in new[] { wrongSlot, wrongActor, badCrc, mixed,
-            Reliable(0, peers[1].Id), Reliable(1, peers[0].Id), reliableBattle })
+            Reliable(0, peers[1].Id), Reliable(1, peers[0].Id), reliableBattle,
+            NativePeerConnectionTests.TownControlRecord(0, 2, (150, 2), (19, 4)) })
             await alpha.GetStream().WriteAsync(Outer(tokens[0], tokens[1], body));
         // 同一输入流与目标FIFO中的合法帧作为屏障：若前置坏帧被放行，这里会读到错误内容。
         await Forward(alpha, beta, 0, 1, 8);

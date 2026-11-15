@@ -123,7 +123,7 @@ internal static partial class FiendwarRaidTcpTests
             That(!RaidPanelTests.ReadGuideFlag(Drain(leader).Single(row => row is { Kind: 1, Opcode: 1361 }).Body, 6),
                 "完整名册信息在一人、四人、八人时均保持团队模式");
             CheckUser(leader, peers[^1], server, raidKey, leader.Id, checked((byte)count));
-            leader.Send(891, [server, (byte)peers[^1].Id, (byte)(peers[^1].Id >> 8), 38]);
+            leader.Send(891, [38, (byte)peers[^1].Id, (byte)(peers[^1].Id >> 8), server]);
             That(Drain(leader).Any(row => row is { Kind: 1, Opcode: 891, Body: [0, ..] }), "891错误频道明确失败，不让客户端无限等待或泄漏错误目标");
             foreach (byte inactive in new byte[] { 1, 0 })
             {
@@ -1116,7 +1116,7 @@ internal static partial class FiendwarRaidTcpTests
         }
         void CheckUser(TcpPeer requester, TcpPeer target, byte server, uint key, ushort captain, byte members)
         {
-            requester.Send(891, [server, (byte)target.Id, (byte)(target.Id >> 8), 39]);
+            requester.Send(891, [39, (byte)target.Id, (byte)(target.Id >> 8), server]);
             var body = Drain(requester).Single(row => row is { Kind: 1, Opcode: 891 }).Body;
             Bytes(body, Build(writer => { writer.Write((byte)1); writer.Write(key); writer.Write(captain);
                 writer.Write(members); writer.Write(new byte[3]); }), "自然申请前891回报真实团key/团长/人数，随后仍由10/11实际加入");
