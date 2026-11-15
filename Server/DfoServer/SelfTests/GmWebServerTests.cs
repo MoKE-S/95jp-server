@@ -191,11 +191,11 @@ internal static partial class GmWebServerTests
         }
         foreach (string path in new[] { "/index.html", "/assets/app.js", "/assets/gm.css", "/assets/missing.js", "/assets/..%2Findex.html" })
             TestCheck.That((await http.GetAsync(path)).StatusCode == HttpStatusCode.NotFound, "旧静态入口均为404：" + path);
-        string[] embeddedPages = ["DfoServer.GmWeb.recharge.html", "DfoServer.GmWeb.client.includeImg.htm",
+        string[] embeddedPages = ["DfoServer.GmWeb.client.includeImg.htm",
             "DfoServer.GmWeb.client.includeImg_bg.png", "DfoServer.GmWeb.client.banner_top.jpg"];
         TestCheck.That(typeof(GmWebServer).Assembly.GetManifestResourceNames().Where(name =>
             name.StartsWith("DfoServer.GmWeb.", StringComparison.Ordinal)).Order().SequenceEqual(embeddedPages.Order()),
-            "程序集只包含充值页和客户端宣传页白名单，不恢复旧GM网页资产");
+            "程序集只包含客户端宣传页白名单，不携带公开充值页或旧GM网页资产");
         var status = await http.GetFromJsonAsync<JsonElement>("/api/status");
         TestCheck.That(status.GetProperty("pid").GetInt32() == 1 && status.GetProperty("gmWebPort").GetInt32() == 4, "状态接口返回进程与端口信息");
         int beforeQueries = data.Commands.Count;

@@ -57,6 +57,8 @@ internal interface IGmWebData
 // 管理写接口须带X-GM-Request和confirm=true，Origin须同源，每次写操作写审计。
 internal static partial class GmWebServer
 {
+    // 旧客户端链接仅用于兼容识别；不再注册充值页或公开加值HTTP接口。
+    internal const string RechargeRoot = "/comm-htdocs/pay/client/dnf/";
     public static Task RunAsync(int port, IGmWebData data, CancellationToken stop,
         PacketCapture? capture = null, ServerOptions? options = null) => RunCoreAsync(port, null, data, stop, capture, options, null);
 
@@ -115,7 +117,6 @@ internal static partial class GmWebServer
         Map(app, data, port, clientPages, clientAddress, rechargePort ?? 0);
         if (clientPages)
         {
-            MapRecharge(app, data);
             MapClientPages(app);
             MapClientGeometry(app, geometry);
             MapClientGeometryBatch(app, () => geometrySnapshot);
