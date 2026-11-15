@@ -52,7 +52,7 @@ internal static class Program
                 window.Close();app.Shutdown();return 0;
             }
             string? localTest = args.Length == 2 && args[0] == "--local-test" ? Path.GetFullPath(args[1]) : null;
-            app.Run(new MainWindow(localTest));return 0;
+            app.Run(new MainWindow(localTest,args.Contains("--legacy-ssh")));return 0;
         }
         catch(Exception e){File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"startup-error.txt"),e.ToString());return 1;}
     }
@@ -70,8 +70,10 @@ internal static class ConnectedProbe
     {
         Directory.CreateDirectory(output);using var config=JsonDocument.Parse(File.ReadAllText(configPath));
         var rows=new System.Collections.Concurrent.ConcurrentQueue<object>();
-        var handler=new BridgeHandler(new Uri("http://127.0.0.1:"+config.RootElement.GetProperty("ListenPort").GetInt32()+"/"),config.RootElement.GetProperty("AccessKey").GetString()!){ReadOnly=true,Observed=(method,path,status,success)=>rows.Enqueue(new{method,path,status,success})};
-        await handler.ConnectAsync(default);using var api=new MoJieApi(handler,"http://127.0.0.1:"+config.RootElement.GetProperty("ListenPort").GetInt32()+"/");
+        var origin=config.RootElement.TryGetProperty("DirectUrl",out var direct)?new Uri(direct.GetString()!):new Uri("http://127.0.0.1:"+config.RootElement.GetProperty("ListenPort").GetInt32()+"/");
+        string? pin=config.RootElement.TryGetProperty("CertificateSha256",out var fingerprint)?fingerprint.GetString():null;
+        var handler=new BridgeHandler(origin,config.RootElement.GetProperty("AccessKey").GetString()!,certificateSha256:pin){ReadOnly=true,Observed=(method,path,status,success)=>rows.Enqueue(new{method,path,status,success})};
+        await handler.ConnectAsync(default);using var api=new MoJieApi(handler,origin.ToString());
         var shell=new MoJieShell(api,false);await shell.InitializeAsync();
         if(shell.Offline)throw new IOException("Original shell initialization failed: "+shell.OfflineReason);
         var view=new MoJieShellView{DataContext=shell};var pages=new List<object>();
@@ -93,6 +95,10 @@ internal sealed class MainWindow:Window
     readonly TextBox profilePath=new(){MinWidth=350,Margin=new Thickness(8,0,8,0)};
     readonly TextBlock status=new(){Text="尚未连接",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(12,0,0,0)};
     readonly TextBox amplifyValue=new(){Width=70,Margin=new Thickness(6,0,8,0),ToolTip="发增幅装备时必填1–65535，独立于原托盘的增幅等级；不推算自动公式"};
+    readonly TextBox serverAddress=new(){Text="103.236.89.231",Width=185,Margin=new Thickness(6,0,8,0)};
+    readonly TextBox serverPort=new(){Text="23105",Width=65,Margin=new Thickness(6,0,8,0)};
+    readonly PasswordBox adminPassword=new(){Width=180,Margin=new Thickness(6,0,8,0)};
+    readonly bool legacySsh;
     readonly ContentControl body=new();
     readonly Button connect=new(){Content="连接",Padding=new Thickness(16,5,16,5)};
     readonly Button disconnect=new(){Content="断开",Margin=new Thickness(6,0,0,0),Padding=new Thickness(16,5,16,5)};
@@ -100,23 +106,39 @@ internal sealed class MainWindow:Window
     OwnedTunnel? tunnel;BridgeHandler? handler;MoJieShell? shell;MoJieApi? api;
     readonly string? localTestConfig;
     bool busy,closing;
-    public MainWindow(string? localTestConfig = null)
+    public MainWindow(string? localTestConfig = null,bool legacySsh=false)
     {
-        this.localTestConfig = localTestConfig;
-        Title=localTestConfig is null ? "95 远程GM" : "魔界大战95 GM · 隔离试用（不是现服）";Width=1440;Height=960;MinWidth=1100;MinHeight=720;
-        var dock=new DockPanel();var bar=new StackPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12)};
-        bar.Children.Add(new TextBlock{Text="连接配置",VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(profilePath);
+        this.localTestConfig = localTestConfig;this.legacySsh=legacySsh;
+        Title=localTestConfig is null ? "魔界大战95 GM" : "魔界大战95 GM · 隔离试用（不是现服）";Width=1440;Height=960;MinWidth=1100;MinHeight=720;
+        var dock=new DockPanel();var bar=new WrapPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12)};
         var browse=new Button{Content="选择…",Margin=new Thickness(0,0,8,0),Padding=new Thickness(10,5,10,5)};
         browse.Click+=(_,_)=>{var dialog=new Microsoft.Win32.OpenFileDialog{Title="选择95远程GM连接配置",Filter="连接配置|*.json"};if(dialog.ShowDialog(this)==true)profilePath.Text=dialog.FileName;};
-        bar.Children.Add(browse);bar.Children.Add(connect);bar.Children.Add(disconnect);bar.Children.Add(new TextBlock{Text="异次元基础值",Margin=new Thickness(14,0,0,0),VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(amplifyValue);bar.Children.Add(status);DockPanel.SetDock(bar,Dock.Top);dock.Children.Add(bar);dock.Children.Add(body);Content=dock;
+        if(localTestConfig is not null||legacySsh)
+        {
+            bar.Children.Add(new TextBlock{Text="连接配置",VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(profilePath);bar.Children.Add(browse);
+        }
+        else
+        {
+            string connection=Path.Combine(AppContext.BaseDirectory,"direct-connection.json");
+            if(File.Exists(connection))
+            {
+                var saved=JsonSerializer.Deserialize<DirectConnectionProfile>(File.ReadAllText(connection));
+                if(saved is not null){serverAddress.Text=saved.Host;serverPort.Text=saved.Port.ToString();}
+            }
+            bar.Children.Add(new TextBlock{Text="服务器",VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(serverAddress);
+            bar.Children.Add(new TextBlock{Text="端口",VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(serverPort);
+            bar.Children.Add(new TextBlock{Text="管理口令",VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(adminPassword);
+            adminPassword.KeyDown+=async(_,e)=>{if(e.Key==System.Windows.Input.Key.Enter)await ConnectAsync();};
+        }
+        bar.Children.Add(connect);bar.Children.Add(disconnect);bar.Children.Add(new TextBlock{Text="异次元基础值",Margin=new Thickness(14,0,0,0),VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(amplifyValue);bar.Children.Add(status);DockPanel.SetDock(bar,Dock.Top);dock.Children.Add(bar);dock.Children.Add(body);Content=dock;
         if (localTestConfig is not null)
         {
             profilePath.Text = localTestConfig; profilePath.IsReadOnly = true; browse.IsEnabled = false;
             bar.Children.Insert(0, new TextBlock { Text = "隔离测试库 · 不修改现服", Foreground = Brushes.Gold, FontWeight = FontWeights.Bold, Margin = new Thickness(0,0,12,0), VerticalAlignment = VerticalAlignment.Center });
             Loaded += async (_,_) => await ConnectAsync();
         }
-        string location=Path.Combine(AppContext.BaseDirectory,"profile-location.txt");if(localTestConfig is null&&File.Exists(location))profilePath.Text=File.ReadAllText(location).Trim();
-        body.Content=new TextBlock{Text="选择连接配置后连接远端95。管理功能沿用原95整套界面。",Margin=new Thickness(28),FontSize=18};
+        string location=Path.Combine(AppContext.BaseDirectory,"profile-location.txt");if(legacySsh&&localTestConfig is null&&File.Exists(location))profilePath.Text=File.ReadAllText(location).Trim();
+        body.Content=new TextBlock{Text="输入服务器、端口和管理口令后连接。",Margin=new Thickness(28),FontSize=18};
         connect.Click+=async(_,_)=>await ConnectAsync();disconnect.Click+=async(_,_)=>{if(busy)return;busy=true;try{await DisconnectAsync();status.Text="已断开，可重新连接";}catch{status.Text="连接正在退出，请稍后重试";}finally{busy=false;}};
         Closing+=async(_,e)=>{if(closing)return;e.Cancel=true;if(busy){windowLifetime.Cancel();status.Text="等待当前连接结束后关闭";return;}closing=true;windowLifetime.Cancel();try{await DisconnectAsync();}catch{}Close();Application.Current.Shutdown();};
     }
@@ -126,7 +148,7 @@ internal sealed class MainWindow:Window
         try
         {
             await DisconnectAsync();status.Text="正在连接…";
-            Uri origin; string accessKey;
+            Uri origin; string accessKey; string? certificatePin=null;
             if (localTestConfig is not null)
             {
                 var local = JsonSerializer.Deserialize<LocalTestProfile>(File.ReadAllText(localTestConfig)) ?? throw new IOException("试用配置为空");
@@ -134,17 +156,25 @@ internal sealed class MainWindow:Window
                     throw new IOException("试用连接必须指向本机独立测试环境");
                 origin = new Uri($"http://127.0.0.1:{local.ListenPort}/"); accessKey = local.AccessKey;
             }
-            else
+            else if(legacySsh)
             {
                 string path=Path.GetFullPath(profilePath.Text);var profile=JsonSerializer.Deserialize<BridgeProfile>(File.ReadAllText(path))??throw new IOException("连接配置为空");
                 tunnel=OwnedTunnel.Start(path);await tunnel.WaitReadyAsync(windowLifetime.Token);
                 origin=tunnel.Url;accessKey=profile.AccessKey;
             }
-            handler=new BridgeHandler(origin,accessKey){AmplifyBaseValue=()=>Dispatcher.Invoke(()=>int.TryParse(amplifyValue.Text,out int value)?(int?)value:null)};await handler.ConnectAsync(windowLifetime.Token);
+            else
+            {
+                var profile=JsonSerializer.Deserialize<DirectConnectionProfile>(File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"direct-connection.json")))??throw new IOException("连接证书配置为空");
+                if(!int.TryParse(serverPort.Text,out int port)||port is <1 or >65535||adminPassword.Password.Length==0)
+                    throw new IOException("请填写服务器、端口和管理口令");
+                origin=new UriBuilder("https",serverAddress.Text.Trim(),port).Uri;
+                accessKey=adminPassword.Password;certificatePin=profile.CertificateSha256;
+            }
+            handler=new BridgeHandler(origin,accessKey,certificateSha256:certificatePin){AmplifyBaseValue=()=>Dispatcher.Invoke(()=>int.TryParse(amplifyValue.Text,out int value)?(int?)value:null)};await handler.ConnectAsync(windowLifetime.Token);
             api=new MoJieApi(handler,origin.ToString());var currentHandler=handler;
             currentHandler.UncertainWrite=()=>Dispatcher.InvokeAsync(()=>{if(ReferenceEquals(handler,currentHandler))status.Text="写入结果未确认；请刷新核对，未自动重试";});
             typeof(MoJieApi).GetProperty("SessionCurrent",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.SetValue(api,(Func<bool>)(()=>currentHandler.Current));
-            shell=new MoJieShell(api,false);shell.OpenSettings=()=>{profilePath.Focus();status.Text="连接设置在窗口顶部；原本地安装/服务起停由独立部署维护";};
+            shell=new MoJieShell(api,false);shell.OpenSettings=()=>{if(legacySsh)profilePath.Focus();else serverAddress.Focus();status.Text="请在窗口顶部设置管理连接";};
             body.Content=new MoJieShellView{DataContext=shell};await shell.InitializeAsync();
             status.Text=shell.Offline?"管理后端暂未就绪，可重新连接":localTestConfig is null?"已连接远端95":"已连接隔离测试库";
         }

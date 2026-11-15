@@ -36,7 +36,13 @@ var originalApp=(WebApplication)type.GetFields(BindingFlags.Instance|BindingFlag
 var endpoints=((Microsoft.AspNetCore.Routing.IEndpointRouteBuilder)originalApp).DataSources.SelectMany(s=>s.Endpoints).OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>().Select(e=>new{path=e.RoutePattern.RawText,methods=e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.HttpMethodMetadata>()?.HttpMethods}).ToArray();
 Console.WriteLine(JsonSerializer.Serialize(new{probe=true,backend_started=true,http_status=(int)reply.StatusCode,json_reply=true,endpoints,original_app_main_executed=false,game_started=false,production_db_written=false}));return;}
 if(string.IsNullOrEmpty(config.GameReadyPath)||string.IsNullOrEmpty(config.ExpectedCommit))throw new Exception("Game instance binding is required");
-var builder=WebApplication.CreateSlimBuilder(new WebApplicationOptions{Args=[],ContentRootPath=AppContext.BaseDirectory,ApplicationName=typeof(BridgeConfig).Assembly.GetName().Name});builder.Logging.ClearProviders();builder.WebHost.UseUrls("http://0.0.0.0:"+config.ListenPort);
+var builder=WebApplication.CreateSlimBuilder(new WebApplicationOptions{Args=[],ContentRootPath=AppContext.BaseDirectory,ApplicationName=typeof(BridgeConfig).Assembly.GetName().Name});builder.Logging.ClearProviders();
+if(config.DirectTls)
+{
+ if(string.IsNullOrWhiteSpace(config.CertificatePath)||!File.Exists(config.CertificatePath))throw new InvalidDataException("Direct management requires an installed TLS certificate");
+ builder.WebHost.ConfigureKestrel(options=>options.ListenAnyIP(config.ListenPort,listener=>listener.UseHttps(config.CertificatePath,config.CertificatePassword)));
+}
+else builder.WebHost.UseUrls("http://0.0.0.0:"+config.ListenPort);
 builder.WebHost.ConfigureKestrel(o=>o.Limits.MaxRequestBodySize=128*1024);
 var app=builder.Build();
 using var gameOwner = new HttpClient(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false })
@@ -59,6 +65,7 @@ GmCharacter? ResolveTarget(string key)
 var honorOwner = new HonorOwnerAdapter(gameOwner, ResolveTarget);
 var capacityOwner = new CapacityOwnerAdapter(gameOwner, ResolveTarget);
 var accountRegistration = new AccountRegistrationAdapter(gameOwner);
+var accountAdministration = new AccountAdministrationAdapter(gameOwner);
 var gate=new SessionGate(config.AccessKey,()=>{
  using var ready=JsonDocument.Parse(File.ReadAllText(config.GameReadyPath));var value=ready.RootElement;
  if(value.GetProperty("Commit").GetString()!=config.ExpectedCommit||value.GetProperty("GmPort").GetInt32()!=config.GmPort||value.GetProperty("GmWebPort").GetInt32()!=config.WebPort)throw new IOException("Game binding mismatch");
@@ -74,7 +81,9 @@ app.Run(async ctx=>{
   { await (await capacityOwner.HandleAsync(ctx)).ExecuteAsync(ctx); return; }
   if (path == "/api/v3/accounts/register" && ctx.Request.Method == "POST")
   { await (await accountRegistration.HandleAsync(ctx)).ExecuteAsync(ctx); return; }
-  if(ctx.Request.Method=="POST"&&new[]{"/api/v3/guild","/api/v3/guild/rename","/api/v3/guild/npcs/max","/api/v3/marriage/max","/api/v3/skin-unlock","/api/v3/accounts/password","/api/v3/accounts/status","/api/v3/pvp"}.Contains(path,StringComparer.Ordinal))
+  if (path is "/api/v3/accounts/password" or "/api/v3/accounts/status" && ctx.Request.Method == "POST")
+  { await (await accountAdministration.HandleAsync(ctx, path.EndsWith("/password", StringComparison.Ordinal))).ExecuteAsync(ctx); return; }
+  if(ctx.Request.Method=="POST"&&new[]{"/api/v3/guild","/api/v3/guild/rename","/api/v3/guild/npcs/max","/api/v3/marriage/max","/api/v3/skin-unlock","/api/v3/pvp"}.Contains(path,StringComparer.Ordinal))
   {ctx.Response.StatusCode=422;await ctx.Response.WriteAsJsonAsync(new{success=false,error="该功能的原实现直接修改存档，正在迁移到游戏服务；本次未写入，可继续使用其它功能"});return;}
   if(ctx.Request.Method=="POST"&&path is "/api/launcher/raid-start" or "/api/launcher/drop-control" or "/api/launcher/monster-ai")
   {ctx.Response.StatusCode=422;await ctx.Response.WriteAsJsonAsync(new{success=false,error="该配置的运行实例与文件重载尚未完成远端验收，本次未修改"});return;}
@@ -109,6 +118,6 @@ app.Run(async ctx=>{
  catch(HttpRequestException){if(!ctx.Response.HasStarted){ctx.Response.StatusCode=502;await ctx.Response.WriteAsJsonAsync(new{success=false,error="管理后端连接中断，请刷新确认结果"});}}
  catch(Exception e){Console.Error.WriteLine(e.GetType().FullName+"\n"+e.StackTrace);if(!ctx.Response.HasStarted){ctx.Response.StatusCode=500;await ctx.Response.WriteAsJsonAsync(new{success=false,error="管理内部错误，请检查回执确认结果后重试"});}}
 });
-Console.WriteLine(JsonSerializer.Serialize(new{ready=true,bridge="gm95-02-r1",listenPort=config.ListenPort,public_access=false}));
+Console.WriteLine(JsonSerializer.Serialize(new{ready=true,bridge="gm95-02-r8",listenPort=config.ListenPort,directTls=config.DirectTls,sessionRequired=true}));
 await app.RunAsync();
-internal sealed record BridgeConfig(string Host,int GmPort,int WebPort,string DataDir,string ServerDir,string NpkPath,string PvfPath,int ListenPort,string AccessKey,string GameReadyPath="",string ExpectedCommit="");
+internal sealed record BridgeConfig(string Host,int GmPort,int WebPort,string DataDir,string ServerDir,string NpkPath,string PvfPath,int ListenPort,string AccessKey,string GameReadyPath="",string ExpectedCommit="",bool DirectTls=false,string CertificatePath="",string CertificatePassword="");

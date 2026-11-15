@@ -6,9 +6,13 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text;
+using System.Net.Security;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 
 namespace Dfo95.RemoteGm;
 internal sealed record BridgeProfile(string AccessKey,string SshCredentialFile,string SshHostKeySha256,string PythonPath,string TunnelScript);
+internal sealed record DirectConnectionProfile(string Host, int Port, string CertificateSha256);
 internal sealed class OwnedTunnel:IAsyncDisposable
 {
     private readonly Process process;
@@ -53,8 +57,35 @@ internal sealed class BridgeHandler:DelegatingHandler
     public bool ReadOnly {get;init;}
     public Action<string,string,int,bool?>? Observed {get;init;}
     public Action? UncertainWrite {get;set;}
-    public BridgeHandler(Uri origin,string key,HttpMessageHandler? transport=null):base(transport??new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false,ConnectTimeout=TimeSpan.FromSeconds(5),MaxConnectionsPerServer=8})
-    {if(origin.Scheme!="http"||origin.Host!="127.0.0.1")throw new ArgumentException("管理连接必须使用本机私有通道");this.origin=origin;this.key=key;}
+    public BridgeHandler(Uri origin,string key,HttpMessageHandler? transport=null,string? certificateSha256=null):base(transport??CreateTransport(origin,certificateSha256))
+    {ValidateOrigin(origin,certificateSha256);this.origin=origin;this.key=key;}
+    static void ValidateOrigin(Uri origin,string? pin)
+    {
+        if(!origin.IsAbsoluteUri||origin.UserInfo.Length!=0||origin.AbsolutePath!="/"||origin.Query.Length!=0||origin.Fragment.Length!=0)
+            throw new ArgumentException("管理服务地址无效");
+        if(origin.Scheme=="http"&&origin.Host=="127.0.0.1")return;
+        if(origin.Scheme!="https"||pin is null||pin.Length!=64||!pin.All(Uri.IsHexDigit))
+            throw new ArgumentException("直连管理服务须使用HTTPS和已配置的证书身份");
+    }
+    static HttpMessageHandler CreateTransport(Uri origin,string? pin)
+    {
+        ValidateOrigin(origin,pin);
+        var transport=new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false,UseCookies=false,ConnectTimeout=TimeSpan.FromSeconds(5),MaxConnectionsPerServer=8};
+        if(origin.Scheme=="https")
+        {
+            byte[] expected=Convert.FromHexString(pin!);
+            transport.SslOptions=new SslClientAuthenticationOptions{RemoteCertificateValidationCallback=(_,certificate,_,_)=>
+            {
+                if(certificate is null)return false;
+                using var actual=X509CertificateLoader.LoadCertificate(certificate.GetRawCertData());
+                var now=DateTime.UtcNow;
+                // 固定证书本身是本连接的信任锚；只在此handler接受该自签身份，不放宽全局TLS。
+                return now>=actual.NotBefore.ToUniversalTime()&&now<=actual.NotAfter.ToUniversalTime()&&
+                    CryptographicOperations.FixedTimeEquals(expected,SHA256.HashData(actual.RawData));
+            }};
+        }
+        return transport;
+    }
     public async Task ConnectAsync(CancellationToken ct)
     {
         using var combined=CancellationTokenSource.CreateLinkedTokenSource(ct,lifetime.Token);

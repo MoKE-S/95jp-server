@@ -135,5 +135,7 @@ internal static class AccountCredentialStoreTests
         public bool TryCreate(string accountId, PasswordCredential password) => store.TryCreate(accountId, password);
         public bool ChangePassword(string accountId, PasswordCredential password) => store.ChangePassword(accountId, password);
         public bool SetDisabled(string accountId, bool disabled) => store.SetDisabled(accountId, disabled);
+        public AccountCredentialState? TryUpdate(string accountId, long revision, PasswordCredential? password, bool? disabled) =>
+            store.TryUpdate(accountId, revision, password, disabled);
     }
 }

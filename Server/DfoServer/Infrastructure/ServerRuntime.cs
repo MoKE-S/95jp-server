@@ -1161,7 +1161,8 @@ internal static class ServerRuntime
                     log.Write("account_registration", new { Result = result.ToString() });
                     return result;
                 },
-                registrationFailure: errorType => log.Write("account_registration_failed", new { ErrorType = errorType }));
+                registrationFailure: errorType => log.Write("account_registration_failed", new { ErrorType = errorType }),
+                updateAccount: (account, revision, digest, disabled) => accounts.UpdateNativeAccount(owners, account, revision, digest, disabled));
         // 两个管理入口任一退出或失败都取消整个实例，与其他监听一致。
         // 决斗维护也使用此生命周期；关闭两个GM入口时仍须配对及回收预约。
         Func<PacketCapture?, CancellationToken, Task> management = RunManagement;

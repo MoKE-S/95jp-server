@@ -67,21 +67,23 @@ internal static partial class GmWebServer
         Action<Exception>? unavailable = null, Func<string, byte[]?>? geometry = null,
         MapGeometryHttpSnapshot? geometrySnapshot = null,
         Func<string, string, Game.Auth.AccountRegistrationResult>? registerAccount = null,
-        Action<string>? registrationFailure = null)
+        Action<string>? registrationFailure = null,
+        Func<string, long, string?, bool?, Game.Auth.AccountAdministrationResult>? updateAccount = null)
     {
         bool bound = false;
         try
         {
             await RunCoreAsync(port, rechargePort, data, stop, capture, options,
                 () => { bound = true; started?.Invoke(true); }, clientPages: true, geometry: geometry, geometrySnapshot: geometrySnapshot,
-                registerAccount: registerAccount, registrationFailure: registrationFailure);
+                registerAccount: registerAccount, registrationFailure: registrationFailure, updateAccount: updateAccount);
         }
         catch (Exception error) when (!bound && !stop.IsCancellationRequested && error is IOException or SocketException)
         {
             // Kestrel绑定失败会释放同一应用的全部端点；仅重新建立独立配置的GM入口，不探测后抢占端口。
             if (port != 0 && port != rechargePort)
                 await RunCoreAsync(port, null, data, stop, capture, options,
-                    () => { unavailable?.Invoke(error); started?.Invoke(false); }, clientPages: true, geometry: geometry, geometrySnapshot: geometrySnapshot);
+                    () => { unavailable?.Invoke(error); started?.Invoke(false); }, clientPages: true, geometry: geometry, geometrySnapshot: geometrySnapshot,
+                    updateAccount: updateAccount);
             else
             {
                 unavailable?.Invoke(error);
@@ -96,7 +98,8 @@ internal static partial class GmWebServer
         PacketCapture? capture, ServerOptions? options, Action? started, bool clientPages = false, Func<string, byte[]?>? geometry = null,
         MapGeometryHttpSnapshot? geometrySnapshot = null,
         Func<string, string, Game.Auth.AccountRegistrationResult>? registerAccount = null,
-        Action<string>? registrationFailure = null)
+        Action<string>? registrationFailure = null,
+        Func<string, long, string?, bool?, Game.Auth.AccountAdministrationResult>? updateAccount = null)
     {
         if (port is < 0 or > 65535 || port == 0 && rechargePort is null || rechargePort is < 1 or > 65535)
             throw new InvalidDataException("Invalid GM web port");
@@ -116,6 +119,7 @@ internal static partial class GmWebServer
         IPAddress.TryParse(options?.AdvertisedAddress, out var clientAddress);
         Map(app, data, port, clientPages, clientAddress, rechargePort ?? 0);
         MapGmAccountRegistration(app, data, registerAccount, registrationFailure);
+        MapGmAccountAdministration(app, data, updateAccount);
         if (clientPages)
         {
             MapClientPages(app);

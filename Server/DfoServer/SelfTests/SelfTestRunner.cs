@@ -41,6 +41,7 @@ internal static class SelfTestRunner
         await GmWebServerTests.RunClientPagesAsync();
         await GmWebServerTests.RunAccountRegistrationAsync();
         await GmWebServerTests.RunAccountAdministrationRegistrationAsync();
+        await GmWebServerTests.RunAccountAdministrationAsync();
         CharacterRenameCardTests.RunCore();
         AccountMaterialTests.RunCore();
         BattlePassCatalogTests.RunCore();

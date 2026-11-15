@@ -6,7 +6,7 @@ namespace DfoServer.Game.Auth;
 
 public enum AccountRegistrationResult { Created, AlreadyExists, InvalidCredentials }
 
-public sealed class AuthenticationService : ILoginAuthenticator
+public sealed partial class AuthenticationService : ILoginAuthenticator
 {
     const int SaltSize = 16, HashSize = 32, DefaultIterations = 120000;
     readonly IAccountCredentialStore store;

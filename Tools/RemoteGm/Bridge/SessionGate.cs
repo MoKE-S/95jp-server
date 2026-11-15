@@ -16,7 +16,7 @@ internal sealed class SessionGate(string key, Func<string> gameIdentity)
         ctx.Response.Headers.CacheControl="no-store";
         if(!Authorized(ctx.Request.Headers["X-GM-Bridge-Key"].ToString())){await Error(ctx,401,"管理连接认证失败，请核对后重新连接");return;}
         ctx.Response.Headers["X-GM-Bridge-Instance"]=Instance;
-        if(ctx.Request.Path=="/bridge/health"&&ctx.Request.Method=="GET") {await ctx.Response.WriteAsJsonAsync(new{success=true,instance=Instance,version="gm95-02-r1"});return;}
+        if(ctx.Request.Path=="/bridge/health"&&ctx.Request.Method=="GET") {await ctx.Response.WriteAsJsonAsync(new{success=true,instance=Instance,version="gm95-02-r8"});return;}
         string identity;
         try{identity=GameIdentity();}
         catch(IOException){await Error(ctx,503,"游戏实例回执暂不可读，请稍后重新连接");return;}

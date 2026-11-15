@@ -1,8 +1,8 @@
 # 独立远程GM候选
 
-复用原95启动器的MoJieShellView/MoJieShell 21页管理面，通过独立WPF宿主、SSH私有通道和HTTP桥连接游戏服务。不会调用原App入口或托管原一体端游戏服务。
+复用原95启动器的MoJieShellView/MoJieShell 21页管理面，通过独立WPF宿主和管理桥连接游戏服务。默认输入地址、端口与管理口令，经HTTPS直连，无需Python或SSH隧道；不调用原App入口或托管原一体端游戏服务。
 
-这是开发候选：部分原功能存在直接SQLite写入，当前桥明确拒绝尚未迁移的写接口，并将原Lite存储连接改为只读。荣誉等级与六项容量已接入游戏owner，账号注册已接认证服务，增幅基础值与三槽沿游戏现有业务；公会、婚姻、皮肤、账号改密/启停与PVP等其余接口需逐项闭合，不能称整套GM已上线。本地安装/重启与运行文件编辑不伪装成远端成功。
+部分原功能存在直接SQLite写入，当前桥明确拒绝尚未迁移的写接口，并将原Lite存储连接改为只读。荣誉等级与六项容量已接游戏owner，账号注册/改密/启停接认证服务，增幅基础值与三槽沿游戏业务；点券、黑钻、按账号无限疲劳及全局网吧特权复用游戏用例。公会、婚姻、皮肤、PVP及运行文件接口仍有迁移边界，21页存在不代表所有写功能完成。本地安装/重启不伪装成远端成功。
 
 ## 依赖与构建
 
@@ -26,17 +26,21 @@ WPF只在Windows运行；桥在Linux的能力需对应最新产物隔离验证�
 
 ## 连接与写入合同
 
-游戏GM内部接口仅loopback，桥与游戏共享网络命名空间；桥仅绑定宿主回环映射，经SSH访问。独立随机访问key、nonce/HMAC、桥实例与游戏ready身份共同绑定会话，不放宽游戏管理来源检查、不伪造Forwarded。没有远端桥时连接失败可以重新连接，不能假报已连。
+游戏GM内部接口不对公网发布，桥与游戏共享网络命名空间，经127.0.0.1访问游戏管理接口。公开的仅是认证后的HTTPS桥；DirectTls模式缺证书拒绝启动，不回退成明文HTTP。管理口令、nonce/HMAC、桥实例和游戏ready身份共同绑定会话，不放宽游戏管理来源、不伪造Forwarded。没有远端桥或实例变化时可以重新连接，不能假报已连。
 
-连接profile在仓库外，包含AccessKey、SshCredentialFile、SshHostKeySha256、PythonPath、TunnelScript。SSH认证文件只由隧道读取；密码不进argv、普通日志或玩家登录器包。桥配置的DataDir、GameReadyPath与ExpectedCommit必须对应实际同一游戏实例。
+桌面同目录的direct-connection.json只含Host、Port、CertificateSha256，不含管理口令。客户端只在本连接接受固定指纹且有效期内的证书，不放宽全局TLS；指纹不匹配在发送认证材料前拒绝。口令由用户在PasswordBox输入，不写入连接文件、URL或普通日志。桥的AccessKey、CertificatePath和CertificatePassword在仓库外私有配置中，DataDir、GameReadyPath与ExpectedCommit须对应同一真实实例。证书续期需更新客户端身份配置。
 
-写入结果未知时不自动重发，先只读刷新；旧handler取消后不能发送新请求，换实例需重新连接。自有隧道退出前不启动第二条，不杀其它Python进程。连接不自动应用网吧特权。
+显式--legacy-ssh保留旧维护模式，使用仓库外BridgeProfile和原自有隧道生命周期；它不再是正常连接的前提。--local-test继续限定本机独立副本，不受旧profile-location影响。公网部署者自行配置NAT，只映射HTTPS桥，不映射游戏内部GM端口。
+
+写入结果未知时不自动重发，先只读刷新；旧handler取消后不能发送新请求，换实例需重新连接。兼容SSH模式在自有隧道退出前不启动第二条，不杀其它进程。连接不自动应用网吧特权；网吧为显式全局设置，不能替代或暗开黑钻。
 
 荣誉接口沿原`GET/POST /api/v3/honor`参数/字典，桥仅通过只读连接解析账号、角色名和ID，再交游戏`/api/proficiency`复核与提交。缺少完整副本附属状态时明确拒绝，不为设置等级补造attempt/object key；应按存档恢复流程另行核对。正在游戏的目标先回选角，同值不递增revision。
 
 六项容量沿原`GET/POST /api/v3/character/limits`参数/字典，转游戏`/api/capacity`；个人项要求目标回选角，账号金库要求整个账号回选角，保护其他角色的共享仓库快照。同值不提交，使用游戏已有库存事务与审计，不在桥新增SQLite写入。
 
-账号注册沿原`POST /api/v3/accounts/register`表单，按原密码UTF8 MD5格式转游戏`/api/accounts/register`；随机盐和PBKDF2、唯一键冲突由现有认证服务处理，桥不写账号表。同名不改原凭据，密码/摘要不进入普通日志。账号改密和启停尚未接入：需要保留原UI的expected revision和离线前提，不能直接调用无版本参数的便捷setter冒充同等合同。玩家自行改密接口仍属另外范围。
+账号注册沿原`POST /api/v3/accounts/register`表单，按原密码UTF8 MD5格式转游戏`/api/accounts/register`；随机盐/PBKDF2和唯一键冲突由认证服务处理。同名不改原凭据，密码/摘要不进入日志。账号改密/启停沿原AccountWrite的expected revision与离线前提，转游戏`/api/accounts/password`或`/api/accounts/status`；派生在owner锁与writer外，事务CAS后才回复提交状态。在线/旧版本/SQL失败只拒绝本次，不踢玩家或永久禁用管理操作；已有已签发身份不自动失效的登录语义保留。玩家自行改密接口仍属另外范围。
+
+GM新读写优先经游戏查询/应用接口及明确的存储合同；桥不新增SQL writer。原组件仍有只读SQLite消费者，未来MariaDB迁移还须逐项替换这些查询，不能只换主服务数据库便声称GM兼容。静态PVF/NPK目录与玩家存储边界分开。
 
 服务端正常回退和管理桥回退均须按实际实例与数据新进度处理；本源码不包含自动生产安装入口。
 

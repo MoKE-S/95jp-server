@@ -68,4 +68,32 @@ public sealed class AuthenticationRepository(string path) : IAccountCredentialSt
         tx.Commit();
         return changed;
     }
+
+    public AccountCredentialState? TryUpdate(string accountId, long expectedRevision, PasswordCredential? password, bool? disabled)
+    {
+        if (expectedRevision < 0 || expectedRevision == long.MaxValue || (password is null) == (disabled is null))
+            throw new ArgumentException("Expected revision and exactly one account change are required");
+        using var db = database.Open();
+        using var write = db.BeginWrite("AuthenticationRepository.TryUpdate");
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = write.Transaction;
+        cmd.CommandText = password is not null
+            ? "UPDATE accounts SET salt=$salt,password_hash=$hash,iterations=$iterations,revision=revision+1 WHERE account_id=$account AND revision=$revision RETURNING disabled,revision"
+            : "UPDATE accounts SET disabled=$disabled,revision=revision+1 WHERE account_id=$account AND revision=$revision RETURNING disabled,revision";
+        cmd.Parameters.AddWithValue("$account", accountId);
+        cmd.Parameters.AddWithValue("$revision", expectedRevision);
+        if (password is not null)
+        {
+            cmd.Parameters.AddWithValue("$salt", password.Salt.ToArray());
+            cmd.Parameters.AddWithValue("$hash", password.Hash.ToArray());
+            cmd.Parameters.AddWithValue("$iterations", password.Iterations);
+        }
+        else
+            cmd.Parameters.AddWithValue("$disabled", disabled == true ? 1 : 0);
+        AccountCredentialState? result;
+        using (var row = cmd.ExecuteReader())
+            result = row.Read() ? new(row.GetInt32(0) != 0, row.GetInt64(1)) : null;
+        write.Transaction.Commit();
+        return result;
+    }
 }
