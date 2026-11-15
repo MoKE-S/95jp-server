@@ -11,19 +11,56 @@ internal static class NativeGameplayRecords
 {
     public const int MaximumLength = 8192 - 13;
 
-    // 036B0BE0写CHECK_CONNECT的槽、阶段、传输类型与自身角色；只开放已确认的5B握手正文。
+    // 城镇仅放行已确认的握手与可靠控制批次，保留原序列/确认，不拆包或合成应答。
     public static bool IsPeerConnection(NativeGameplayRecord record, byte sourceSlot, ushort sourceCharacter)
     {
-        if (record.Kind != 2 || record.SourceSlot != sourceSlot || record.Wire.Length != 21)
+        if (record.SourceSlot != sourceSlot)
             return false;
-        var data = record.Wire.Span[9..];
-        if (data[0] > 2 || BinaryPrimitives.ReadUInt16LittleEndian(data[1..]) != (ushort)UdpPacketType.CHECK_CONNECT)
+        var wire = record.Wire.Span;
+        if (record.Kind == 0)
+            return wire.Length >= 8 && wire[0] == 0 && wire[1] == sourceSlot &&
+                wire.Length == (wire[6] >> 3) + 8;
+        if (record.Kind is not (1 or 2) || wire.Length < 9 || wire[0] != record.Kind || wire[7] != sourceSlot ||
+            BinaryPrimitives.ReadUInt16LittleEndian(wire[5..]) != wire.Length - 9)
+            return false;
+        var data = wire[9..];
+        if (record.Kind == 2)
+            return IsTownControl(data, sourceSlot, sourceCharacter, handshakeOnly: true);
+
+        // 03DA8190按可靠序列交付，正文为重复的u16长度+UDP消息；实包最终握手与149同批。
+        // 逐个核验整批，拒绝混入战斗消息；不能删子包，否则会破坏客户端可靠序列。
+        if (data.IsEmpty)
+            return false;
+        while (!data.IsEmpty)
+        {
+            if (data.Length < 2)
+                return false;
+            int length = BinaryPrimitives.ReadUInt16LittleEndian(data);
+            data = data[2..];
+            if (length > data.Length || !IsTownControl(data[..length], sourceSlot, sourceCharacter, handshakeOnly: false))
+                return false;
+            data = data[length..];
+        }
+        return true;
+    }
+
+    static bool IsTownControl(ReadOnlySpan<byte> data, byte sourceSlot, ushort sourceCharacter, bool handshakeOnly)
+    {
+        if (data.Length < 7 || data[0] > 2)
+            return false;
+        ushort opcode = BinaryPrimitives.ReadUInt16LittleEndian(data[1..]);
+        bool handshake = opcode == (ushort)UdpPacketType.CHECK_CONNECT && data.Length == 12;
+        // 现场可靠批次还包含空DUMMY、6B延迟表及1B觉醒模式请求；均校验原UDP头和CRC。
+        bool control = opcode == (ushort)UdpPacketType.DUMMY_SIGNAL && data.Length == 7 ||
+            opcode == (ushort)UdpPacketType.TOTAL_PING_INFO && data.Length == 13 ||
+            opcode == (ushort)UdpPacketType.REQUEST_OPEN_AWAKENING_MODE && data.Length == 8;
+        if (!handshake && (handshakeOnly || !control))
             return false;
         byte[] plain = data[7..].ToArray();
         Transform(plain, false);
         return GameFrame.Crc(plain) == BinaryPrimitives.ReadUInt32LittleEndian(data[3..]) &&
-            plain[0] == sourceSlot && plain[2] <= 2 &&
-            BinaryPrimitives.ReadUInt16LittleEndian(plain.AsSpan(3)) == sourceCharacter;
+            (!handshake || plain[0] == sourceSlot && plain[2] <= 2 &&
+                BinaryPrimitives.ReadUInt16LittleEndian(plain.AsSpan(3)) == sourceCharacter);
     }
 
     // 03DA1DA0逐条读取：0为位图确认，1/8为可靠数据，2为无序数据；不把整个载荷当单个UDP包。

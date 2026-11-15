@@ -31,11 +31,34 @@ internal static partial class PartyDungeonTcpTests
         }
         await Forward(alpha, beta, 0, 1, 1);
         await Forward(beta, alpha, 1, 0, 2);
+        byte[] Reliable(int from, ushort character) => Build(w =>
+        {
+            var handshake = PeerConnectionRecord((byte)from, character, 0, 2)[9..];
+            var payload = Build(p =>
+            {
+                p.Write((ushort)handshake.Length); p.Write(handshake);
+                p.Write(Convert.FromHexString("0800009500c22331dced070001010000000000"));
+            });
+            w.Write((byte)1); w.Write((uint)0); w.Write((ushort)payload.Length);
+            w.Write((byte)from); w.Write((byte)0); w.Write(payload);
+        });
+        async Task ForwardBody(TcpClient source, TcpClient target, int from, int to, byte[] body)
+        {
+            await source.GetStream().WriteAsync(Outer(tokens[from], tokens[to], body));
+            Bytes(await ReadFrame(target), Outer(tokens[from], tokens[to], body),
+                "可靠最终握手、同批控制及确认位图保持原序列与字节");
+        }
+        await ForwardBody(alpha, beta, 0, 1, Reliable(0, peers[0].Id));
+        await ForwardBody(beta, alpha, 1, 0, Reliable(1, peers[1].Id));
+        await ForwardBody(alpha, beta, 0, 1, Convert.FromHexString("0000000000000080"));
+        await ForwardBody(beta, alpha, 1, 0, Convert.FromHexString("0001000000000080"));
         byte[] wrongSlot = PeerConnectionRecord(2, peers[0].Id, 3);
         byte[] wrongActor = PeerConnectionRecord(0, peers[1].Id, 4);
         byte[] badCrc = PeerConnectionRecord(0, peers[0].Id, 5); badCrc[12] ^= 1;
         byte[] mixed = [.. PeerConnectionRecord(0, peers[0].Id, 6), .. Record(0, 0, 7)];
-        foreach (byte[] body in new[] { wrongSlot, wrongActor, badCrc, mixed })
+        byte[] reliableBattle = Reliable(0, peers[0].Id); reliableBattle[26] = 19;
+        foreach (byte[] body in new[] { wrongSlot, wrongActor, badCrc, mixed,
+            Reliable(0, peers[1].Id), Reliable(1, peers[0].Id), reliableBattle })
             await alpha.GetStream().WriteAsync(Outer(tokens[0], tokens[1], body));
         // 同一输入流与目标FIFO中的合法帧作为屏障：若前置坏帧被放行，这里会读到错误内容。
         await Forward(alpha, beta, 0, 1, 8);
@@ -55,6 +78,7 @@ internal static partial class PartyDungeonTcpTests
         await NativeChannelTcpTests.Seen(fixture, "native_associated", 4);
         That(await ReadOne(beta) == 0, "同一账号重绑Native精确关闭旧连接");
         await Forward(alpha, replacement, 0, 1, 11);
+        await ForwardBody(alpha, replacement, 0, 1, Reliable(0, peers[0].Id));
 
         peers[1].Send(13); group.All(peers[1]);
         byte[] departed = PeerConnectionRecord(0, peers[0].Id, 12);
@@ -64,12 +88,13 @@ internal static partial class PartyDungeonTcpTests
         group.Join();
         using var renewed = await NativeChannelTcpTests.Connect(port);
         await Forward(renewed, replacement, 0, 1, 13);
+        await ForwardBody(renewed, replacement, 0, 1, Reliable(0, peers[0].Id));
         peers[0].Barrier(); peers[1].Barrier(); peers[2].Barrier();
     }
 
-    static byte[] PeerConnectionRecord(byte slot, ushort character, uint serial)
+    static byte[] PeerConnectionRecord(byte slot, ushort character, uint serial, byte stage = 3)
     {
-        byte[] plain = Build(w => { w.Write(slot); w.Write((byte)3); w.Write((byte)2); w.Write(character); });
+        byte[] plain = Build(w => { w.Write(slot); w.Write(stage); w.Write((byte)2); w.Write(character); });
         uint crc = uint.MaxValue;
         foreach (byte value in plain)
         {

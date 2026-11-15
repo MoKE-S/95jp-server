@@ -25,6 +25,27 @@ internal static class NativePeerConnectionTests
         That(!NativeGameplayRecords.IsPeerConnection(a with { Kind = 1 }, 0, 4) &&
             !NativeGameplayRecords.IsPeerConnection(a with { Wire = first[..^1] }, 0, 4), "可靠战斗记录及截断不能冒充城镇握手");
         That(NativeGameplayRecords.IsPeerConnection(a, 0, 4), "拒绝坏帧后合法握手可继续，未设置永久失败状态");
+        // 实包可靠序列0：CHECK_CONNECT stage2后附同批觉醒模式同步；脱敏后不含关联值。
+        byte[] finalStep = Convert.FromHexString("0100000000180001000c0000000060fd038bed8d8d4dcd0800009500c22331dced");
+        That(NativeGameplayRecords.IsPeerConnection(NativeGameplayRecords.Read(finalStep).Single(), 1, 4),
+            "真实可靠批次中的最终握手与城镇同步不能被无序记录限定丢弃");
+        var reliable = NativeGameplayRecords.Read(finalStep).Single();
+        That(!NativeGameplayRecords.IsPeerConnection(reliable, 0, 4) &&
+            !NativeGameplayRecords.IsPeerConnection(reliable, 1, 3), "可靠批次仍验证来源槽和握手角色");
+        foreach (int offset in new[] { 5, 9, 11, 12, 14, 20, 23, 26, 28, 32 })
+        {
+            byte[] bad = finalStep.ToArray(); bad[offset] ^= 0x80;
+            That(!NativeGameplayRecords.IsPeerConnection(reliable with { Wire = bad }, 1, 4),
+                "可靠长度、子包边界、类型、校验及混入战斗记录均整批拒绝");
+        }
+        byte[] battle = finalStep.ToArray(); battle[26] = 19;
+        That(!NativeGameplayRecords.IsPeerConnection(reliable with { Wire = battle }, 1, 4),
+            "同CRC的一字节战斗消息不能借同批握手透传");
+        byte[] confirmation = Convert.FromHexString("0001000000000080");
+        var ack = NativeGameplayRecords.Read(confirmation).Single();
+        That(NativeGameplayRecords.IsPeerConnection(ack, 1, 4) &&
+            !NativeGameplayRecords.IsPeerConnection(ack, 0, 4), "确认位图沿当前发送者槽透传，不能假冒另一队员");
+        That(NativeGameplayRecords.IsPeerConnection(reliable, 1, 4), "可靠坏批次拒绝后合法输入仍能恢复");
         Console.WriteLine($"PASS {Count - before} native peer connection rules");
     }
 }
