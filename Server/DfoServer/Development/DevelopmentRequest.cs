@@ -80,6 +80,7 @@ internal enum DevelopmentAction
     EquipSlots,
     Appearance,
     ExpertJob,
+    Proficiency,
     DungeonLimitReset,
     WeeklyEntryReset,
     RewardLimitReset,
@@ -95,7 +96,8 @@ internal enum DevelopmentAction
     NpcFavorMax,
     LuckyProfession,
     ReturningAdventurer,
-    Adventure
+    Adventure,
+    Capacity
 }
 
 internal sealed record DevelopmentRequest(DevelopmentAction Action, string Account, string Name, int Primary, int Secondary)
@@ -164,6 +166,8 @@ internal sealed record DevelopmentRequest(DevelopmentAction Action, string Accou
         ["equip-slots"] = (DevelopmentAction.EquipSlots, true, 0, 1),
         ["appearance"] = (DevelopmentAction.Appearance, true, 0, 0),
         ["expert-job"] = (DevelopmentAction.ExpertJob, true, 0, 2),
+        ["proficiency"] = (DevelopmentAction.Proficiency, true, 1, 2),
+        ["capacity"] = (DevelopmentAction.Capacity, true, 1, 2),
         ["direct-marriage"] = (DevelopmentAction.DirectMarriage, true, 2, 2)
     };
     public const string ChatInjectUsage = "用法：chat-inject <连接号> <L1|L2|L3|P3E|AAS|AAS8|AASU> <文本>（只对已在线连接有效；文本可含空格）";
@@ -536,6 +540,8 @@ internal sealed record DevelopmentRequest(DevelopmentAction Action, string Accou
         Action is DevelopmentAction.NpcFavorMax or DevelopmentAction.GuildCreate or DevelopmentAction.CharacterCopy or DevelopmentAction.Recharge or DevelopmentAction.LukeRewardClaim or DevelopmentAction.Currency or DevelopmentAction.Grant or DevelopmentAction.SetGrant or DevelopmentAction.ItemDelete or DevelopmentAction.ItemClear or DevelopmentAction.MailDelete or DevelopmentAction.QuestChain or DevelopmentAction.QuestBatch or DevelopmentAction.ItemAmplify or DevelopmentAction.ItemEdit or DevelopmentAction.Rename or DevelopmentAction.CharDelete or DevelopmentAction.TitleComplete ||
         Action == DevelopmentAction.EquipSlots && Args.Length == 1 ||
         Action == DevelopmentAction.ExpertJob && Args.Length == 2 ||
+        Action == DevelopmentAction.Proficiency && Args.Length == 2 ||
+        Action == DevelopmentAction.Capacity && Args.Length == 2 ||
         Action is DevelopmentAction.Level or DevelopmentAction.Story or DevelopmentAction.Grow or DevelopmentAction.QuestAdd or DevelopmentAction.QuestRemove or DevelopmentAction.QuestClear or DevelopmentAction.Skill or DevelopmentAction.Gold or DevelopmentAction.Item or DevelopmentAction.Sp or DevelopmentAction.Tp or DevelopmentAction.Contract or DevelopmentAction.BlackDiamond or DevelopmentAction.GoldCard or DevelopmentAction.FatigueBatteryFill or DevelopmentAction.DungeonLimitReset or DevelopmentAction.WeeklyEntryReset or DevelopmentAction.RewardLimitReset;
 
     public CharacterProgressEdit ToProgressEdit()

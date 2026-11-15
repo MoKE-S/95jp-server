@@ -104,6 +104,10 @@ internal static partial class DevelopmentGm
                 return SendNotice(request, noticeSender, log);
             if (request.Action == DevelopmentAction.EquipSlots)
                 return ExecuteEquipmentSlots(repository, owners, find(request.Account), request);
+            if (request.Action == DevelopmentAction.Proficiency)
+                return ExecuteProficiency(repository, owners, find(request.Account), request);
+            if (request.Action == DevelopmentAction.Capacity)
+                return ExecuteCapacity(repository, owners, find(request.Account), request);
             if (request.Action == DevelopmentAction.Appearance)
                 return DescribeAppearance(repository, owners, find(request.Account), request);
             if (request.Action == DevelopmentAction.FatigueBatteryFill)

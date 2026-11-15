@@ -434,7 +434,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
         // key 的取值：有在售取均价、无在售取该模板的商店售价、都取不到才 1。
         // 回 0 会让客户端判成「没有价格数据」（0x1455900 判 [+0x1a4] != 0）并卡在「正在统计拍卖行价格……」，
         // 同时预填 0 的一口价必然低于商店售价 ⇒ 上架被客户端直接拒绝。
-        var quote = auctions.ResolveAverageKey(itemId, now);
+        var quote = auctions.ResolveAverageKey(itemId, now, body[0] == 1);
         // 安全底线第二道（第一道在候选表构造与编码器里）：任何能崩客户端的数据体都不下发。
         // 表里已不存在 <8B 的候选，这里是「以后有人加候选时也发不出去」的保险。
         if (!candidate.IsSafe)
@@ -752,8 +752,55 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
     /// 买自己的挂牌 `0x69`）：客户端把未知 errcode 当成成交，界面就会假装买到了而钱货没动。
     /// 不足 30 字节、未选中角色、门禁挡住时同样回白名单码，不静默、不返回通用成功。
     /// </summary>
+    async Task<CommandResult> BiddingGold(GameConnectionContext context, Packet packet)
+    {
+        AuctionGoldBuyRequest request;
+        try { request = AuctionGoldBuyRequest.Parse(packet.Body); }
+        catch (InvalidDataException error)
+        {
+            log.Write("auction_buy_rejected", new { Mode = 1, Reason = error.Message, Length = packet.Body.Length });
+            await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuyFailure(AuctionBuyErrors.Generic, 1), "auction_buy_rejected");
+            return CommandResult.Handled;
+        }
+        var character = context.Session.Selected;
+        if (character is null || !context.Session.Ready || context.Session.Phase != SessionPhase.Town || context.BlocksTownActions)
+        {
+            await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuyFailure(AuctionBuyErrors.Generic, 1), "auction_buy_rejected");
+            return CommandResult.Handled;
+        }
+        var listing = auctions.FindListing(request.ListingId);
+        var decision = auctions.PlanBuyGold(character, listing, request, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        if (decision.Options is not { } plan)
+        {
+            log.Write("auction_buy_rejected", new { Mode = 1, request.ListingId, request.Amount, request.ExtraRaw,
+                Reason = decision.Error.ToString(), decision.Detail });
+            await context.Reply(CmdPacketType.AUCTION_BIDDING,
+                AuctionPackets.BuyFailure(AuctionBuyErrors.ToClientCode(decision.Error), 1), "auction_buy_rejected");
+            return CommandResult.Handled;
+        }
+        var commit = context.Session.BuyListing(auctions, character, plan);
+        if (commit.Buy.Character is null || commit.Receipt is not { } receipt)
+        {
+            log.Write("auction_buy_rejected", new { Mode = 1, request.ListingId, Reason = commit.Buy.Error.ToString(), commit.Buy.Detail });
+            await context.Reply(CmdPacketType.AUCTION_BIDDING,
+                AuctionPackets.BuyFailure(AuctionBuyErrors.ToClientCode(commit.Buy.Error), 1), "auction_buy_rejected");
+            return CommandResult.Handled;
+        }
+        log.Write("auction_buy", new { Mode = 1, Buyer = commit.Buy.Character.Id, commit.Buy.Character.Revision,
+            plan.ListingId, plan.ItemTemplateId, plan.ItemCount, plan.TotalPrice, plan.SellerProceeds,
+            plan.CustodySource, plan.PriceCurrency, Generation = receipt.Generation, Epoch = receipt.SelectionEpoch });
+        NotifyDeliveredMail(context, commit.Buy);
+        // 金市消费者先乐观扣Cera，ACK后再由同一提交回执发布真实钱包，不能套普通Gold不刷新的规则。
+        await context.Reply(CmdPacketType.AUCTION_BIDDING, AuctionPackets.BuySuccess(1), "auction_buy",
+            () => context.Session.CanPublishInventory(receipt));
+        await inventory.RefreshAsync(context, new InventoryResult(true, 0, plan.Inventory) { Receipt = receipt });
+        return CommandResult.Handled;
+    }
+
     async Task<CommandResult> Bidding(GameConnectionContext context, Packet packet)
     {
+        if (packet.Body.Length > 0 && packet.Body[0] == 1)
+            return await BiddingGold(context, packet);
         byte[] body = packet.Body;
         AuctionBuyRequest request;
         try
@@ -1197,7 +1244,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             Fallback = plan.FallbackReason,
             EntryLength = plan.ItemEntry.Length
         });
-        await context.Reply(CmdPacketType.AUCTION_REGIST_ITEM, AuctionPackets.RegisterSuccess(), "auction_register");
+        await context.Reply(CmdPacketType.AUCTION_REGIST_ITEM, AuctionPackets.RegisterSuccess(request.Leading), "auction_register");
         // 整列刷新（`WholeListRefresh`）连「当前占用的槽 + 虚拟货币槽」一起重发，而不是只发变化槽的差量；
         // 请求体连同提交回执由会话在安装快照时产出，因此投影不会再因缺少回执而抛异常。
         if (commit.Inventory is { } change)
@@ -1208,7 +1255,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
     /// <summary>
     /// CMD 184 `AUCTION_REGIST_CANCEL`（取消上架）。请求体布局与实测样本见
     /// <see cref="AuctionCancelRequest"/>；业务规则在 <see cref="AuctionService.PlanCancel"/>，
-    /// 事务在 <see cref="AuctionService.Cancel"/>（道具还回背包 + 挂牌置为已下架 + 审计同一事务）。
+    /// 事务在 <see cref="AuctionService.Cancel"/>（返物托管邮件 + 挂牌置为已下架 + 审计同一事务）。
     ///
     /// **失败一律回白名单码**（与 183 同一张表，见 <see cref="AuctionCancelErrors"/>）：
     /// 客户端把未知 errcode 当成成功，界面就会假装取消成功而挂牌还在。
@@ -1284,7 +1331,7 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             return CommandResult.Handled;
         }
         var plan = decision.Options;
-        // 提交：道具还回背包 + 挂牌置为已下架 + 背包审计同事务；提交成功后由会话安装快照并给出回执。
+        // 提交：返物托管邮件 + 挂牌置为已下架同事务；成功后安装复核快照，不产生库存回执。
         // 写库失败照旧向上抛（协议层按既有约定处理），这里不吞异常。
         var commit = context.Session.CancelListing(auctions, character, plan);
         if (commit.Listing.Character is null)
@@ -1309,17 +1356,15 @@ internal sealed class AuctionHandler(ItemCatalog items, AuctionService auctions,
             // [5..8] 是辅助字段（推断为到期时间）：与库里那一行是否一致只作证据记录，不参与定位。
             RequestExpiresAtUnix = request.ExpiresAtUnix,
             ExpiresEchoMatches = plan.ExpiresAtUnix == request.ExpiresAtUnix,
-            // 还回背包的落点：日志里能直接看出「回到哪个槽 / 是不是并进了原来的堆」。
-            ReturnedSlots = plan.Inventory.ChangedSlots.Select(slot => new { List = (byte)slot.List, slot.Index }).ToArray(),
+            commit.Listing.MailId,
+            DeliveryKey = plan.Mail.Key,
             // 保证金**不退**（用户口径：取消上架不退，不然不叫保证金）：钱在挂牌阶段已经扣走，
             // 这条路径不产生任何退款，这里只把结论记进日志，便于与「到期退还」对照。
-            Deposit = "forfeited",
+            Deposit = plan.CustodySource == AuctionCustodySource.GoldBalance ? "refunded_actual" : "forfeited",
             DepositGold = AuctionService.ListingDepositGold
         });
-        await context.Reply(CmdPacketType.AUCTION_REGIST_CANCEL, AuctionPackets.CancelSuccess(), "auction_cancel");
-        // 取消是「道具回到背包」：常规差量即可覆盖新增/并入的槽位，不需要整列重建（与上架的差别见会话入口注释）。
-        if (commit.Inventory is { } change)
-            await inventory.RefreshAsync(context, change);
+        await context.Reply(CmdPacketType.AUCTION_REGIST_CANCEL, AuctionPackets.CancelSuccess(request.Leading), "auction_cancel");
+        context.Session.NotifyMailbox(commit.Listing.Character!.Id);
         return CommandResult.Handled;
     }
 }

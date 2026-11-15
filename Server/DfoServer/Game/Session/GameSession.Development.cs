@@ -22,9 +22,10 @@ internal sealed partial class GameSession
     });
 
     // 历史奖励恢复只允许整个账号处于选角，避免修改另一在线角色共享钱包却未安装快照。
-    public T WithUnselectedDevelopmentOwner<T>(string name, Func<AccountOwners.Lease, Character, T> action) => owner.Execute(() =>
+    public T WithUnselectedDevelopmentOwner<T>(string name, Func<AccountOwners.Lease, Character, T> action,
+        string selectedReason = "账号有已选角色，请先回到选角再恢复领取") => owner.Execute(() =>
     {
-        if (Selected is not null) throw new InvalidOperationException("账号有已选角色，请先回到选角再恢复领取");
+        if (Selected is not null) throw new InvalidOperationException(selectedReason);
         return action(owner, DevelopmentTarget(name, true));
     });
 

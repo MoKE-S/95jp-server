@@ -30,9 +30,8 @@ internal static partial class GmWebServer
         }
         return async (context, next) =>
         {
-            bool recharge = context.Request.Path.StartsWithSegments(RechargeRoot.TrimEnd('/'), StringComparison.Ordinal);
             bool clientPath = clientPages && (context.Request.Path.StartsWithSegments("/client", StringComparison.Ordinal) ||
-                recharge || context.Request.Path == "/favicon.ico");
+                context.Request.Path == "/favicon.ico");
             string host = context.Request.Host.Host;
             var peer = context.Connection.RemoteIpAddress is { } remote ? NormalizeAddress(remote) : null;
             var listener = context.Connection.LocalIpAddress is { } endpoint ? NormalizeAddress(endpoint) : null;
@@ -71,11 +70,11 @@ internal static partial class GmWebServer
             }
             if (!HttpMethods.IsGet(context.Request.Method))
             {
-                // 保留充值票据和几何只读POST的原合同；管理来源不能由这些请求头替代证明。
+                // 仅注册与几何保留公开POST合同；管理来源不能由请求头替代证明。
                 string? origin = context.Request.Headers.Origin;
                 bool geometryQuery = clientPages && HttpMethods.IsPost(context.Request.Method) && context.Request.Path == GeometryBatchRoute;
                 bool registration = clientPages && HttpMethods.IsPost(context.Request.Method) && context.Request.Path == AccountRegistrationRoute;
-                if ((!geometryQuery && context.Request.Headers[registration ? "X-95-Account-Request" : recharge ? "X-Recharge-Request" : "X-GM-Request"] != "1") ||
+                if ((!geometryQuery && context.Request.Headers[registration ? "X-95-Account-Request" : "X-GM-Request"] != "1") ||
                     origin is not null && origin != "http://" + context.Request.Host.Value)
                 {
                     context.Response.StatusCode = StatusCodes.Status403Forbidden;

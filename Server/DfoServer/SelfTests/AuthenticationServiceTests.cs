@@ -116,5 +116,13 @@ internal static class AuthenticationServiceTests
             Entries[accountId] = row with { Disabled = disabled, Revision = row.Revision + 1 };
             return true;
         }
+        public AccountCredentialState? TryUpdate(string accountId, long revision, PasswordCredential? password, bool? disabled)
+        {
+            Writes++;
+            if (!Entries.TryGetValue(accountId, out var row) || row.Revision != revision) return null;
+            var after = row with { Password = password ?? row.Password, Disabled = disabled ?? row.Disabled, Revision = revision + 1 };
+            Entries[accountId] = after;
+            return new(after.Disabled, after.Revision);
+        }
     }
 }

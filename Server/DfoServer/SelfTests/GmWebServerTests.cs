@@ -49,6 +49,7 @@ internal static partial class GmWebServerTests
             if (InGame && line.Contains(" title-complete ")) return "ERR 角色正在游戏中，客户端背包或邮箱不会即时刷新；请先回到选角再执行";
             if (line.StartsWith("item-search")) return "OK {\"total\":1,\"offset\":0,\"items\":[{\"id\":100,\"name\":\"剑\",\"tag\":\"x\",\"minLevel\":1,\"rarity\":2,\"set\":0}]}";
             if (line.Contains(" show ")) return "OK Hero id=7 level=" + (Commands.Count(c => c.Contains(" level ")) == 0 ? 50 : 60);
+            if (line == "account acct appearance Hero") return "OK {\"name\":\"Hero\",\"job\":1,\"growType\":0,\"equipment\":[{\"slot\":0,\"id\":100,\"clear\":101}],\"weaponSkin\":0}";
             if (line.Contains(" gold ") && line.Contains("999")) return "ERR 金币失败";
             if (InGame && (line.Contains(" item-delete ") || line.Contains(" item-clear ") || line.Contains(" mail-delete ") || line.EndsWith(" direct"))) return "ERR 角色正在游戏中，客户端背包或邮箱不会即时刷新；请先回到选角再执行";
             if (InGame && line.Contains(" equip-slots ") && line.Split(' ').Length == 5) return "ERR 角色正在游戏中，客户端背包或邮箱不会即时刷新；请先回到选角再执行";
@@ -108,6 +109,13 @@ internal static partial class GmWebServerTests
         TestCheck.That(page.StatusCode == HttpStatusCode.NotFound, "GM接口不提供旧网页");
         TestCheck.That(page.Headers.CacheControl?.NoStore == true, "GM响应禁止缓存");
         TestCheck.That(page.Headers.Contains("Content-Security-Policy"), "GM接口保留内容安全策略");
+        int beforeAppearance = data.Commands.Count;
+        var appearance = await http.GetFromJsonAsync<JsonElement>("/api/characters/acct/Hero/appearance");
+        TestCheck.That(appearance.GetProperty("ok").GetBoolean() && appearance.GetProperty("data").GetProperty("equipment")[0].GetProperty("clear").GetInt32() == 101 &&
+            data.Commands.Skip(beforeAppearance).SequenceEqual(["account acct appearance Hero"]), "外观元数据只读保留克隆来源，不要求服务端NPK");
+        using (var invalidAppearance = await http.GetAsync("/api/characters/bad%20account/Hero/appearance"))
+            TestCheck.That(invalidAppearance.StatusCode == HttpStatusCode.BadRequest && data.Commands.Count == beforeAppearance + 1,
+                "无效外观目标在只读命令执行前拒绝");
         using (var request = new HttpRequestMessage(HttpMethod.Post, "/api/debug")
         {
             Content = JsonContent.Create(new { key = "support-companion", value = "enchantress", confirm = true })
@@ -191,11 +199,11 @@ internal static partial class GmWebServerTests
         }
         foreach (string path in new[] { "/index.html", "/assets/app.js", "/assets/gm.css", "/assets/missing.js", "/assets/..%2Findex.html" })
             TestCheck.That((await http.GetAsync(path)).StatusCode == HttpStatusCode.NotFound, "旧静态入口均为404：" + path);
-        string[] embeddedPages = ["DfoServer.GmWeb.recharge.html", "DfoServer.GmWeb.client.includeImg.htm",
+        string[] embeddedPages = ["DfoServer.GmWeb.client.includeImg.htm",
             "DfoServer.GmWeb.client.includeImg_bg.png", "DfoServer.GmWeb.client.banner_top.jpg"];
         TestCheck.That(typeof(GmWebServer).Assembly.GetManifestResourceNames().Where(name =>
             name.StartsWith("DfoServer.GmWeb.", StringComparison.Ordinal)).Order().SequenceEqual(embeddedPages.Order()),
-            "程序集只包含充值页和客户端宣传页白名单，不恢复旧GM网页资产");
+            "程序集只包含客户端宣传页白名单，不携带公开充值页或旧GM网页资产");
         var status = await http.GetFromJsonAsync<JsonElement>("/api/status");
         TestCheck.That(status.GetProperty("pid").GetInt32() == 1 && status.GetProperty("gmWebPort").GetInt32() == 4, "状态接口返回进程与端口信息");
         int beforeQueries = data.Commands.Count;

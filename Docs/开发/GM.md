@@ -4,6 +4,14 @@
 
 当前命令行、管理端口及网页均属于开发调试工具。面向用户的独立 GM 工具将在邮件系统实现后另行提供。
 
+`GET /api/characters/{account}/{name}/appearance`仅在管理监听提供角色外观元数据，复用只读`appearance`命令和原账号owner，返回实际穿戴、克隆外形来源及武器幻化，不加载NPK或在服务端生成图片。独立GM可用这些数据配合本机PVF/NPK渲染；本机资源只供展示，不替代服务端资产校验。
+
+荣誉等级使用`account <账号> proficiency <角色名> <角色ID> [等级0–289]`，省略等级只读，带等级设置该级且经验归零。账号owner内核角色ID，提交事务复核revision与原熟练度，只修改熟练度和角色revision；同值不写入。目标角色在游戏中时拒绝，先回选角；缺少副本附属状态时不补造attempt/object key，需先按存档恢复流程核对。HTTP查询为`GET /api/characters/{account}/{name}/proficiency?characterId=...`，写入为`POST /api/proficiency`（Account、Name、CharacterId、Level、Confirm=true，沿原管理来源与确认头边界）。独立GM桥只读解析身份后调用游戏接口，不自行写SQLite。
+
+容量设置使用`account <账号> capacity <角色名> <角色ID> [vault|account-cargo|bag|avatar|gold-limit|auction-limit]`，省略操作只读，带操作将对应项设到上限：个人金库264、账号金库240、背包扩展24、装扮扩展315，携带金币与拍卖上限2147483647。复用库存提交/审计及角色与账号仓库revision，同值不提交，不改变物品或实际货币。个人项要求目标未选中，账号金库项要求整个账号处于选角，防止其他已选角色继续使用共享仓库旧快照。HTTP查询为`GET /api/characters/{account}/{name}/capacity?characterId=...`，写入为`POST /api/capacity`（Account、Name、CharacterId、Op、Confirm=true），保留管理来源与确认头限制。
+
+管理端账号注册为`POST /api/accounts/register`，仅管理监听可调用，需`X-GM-Request: 1`，JSON只接收account、digest、confirm=true。摘要为原生32位十六进制，账号沿原生1–30位规则；复用同一AuthenticationService注册回调和账号唯一键事务。成功201，同名409且不改原密码/禁用/revision，繁忙429可重试，结果未确认503先查账号列表。凭据不进入普通日志或审计正文。该接口不创建角色、不取得在线会话，也不是玩家凭旧密码改密或GM重置密码接口。
+
 物品、任务名称和属性索引在管理入口启动时后台预热，查询期间继续显示已有的构建进度，并复用有效的磁盘缓存。索引任务归当前服务实例所有；管理入口停止、启动失败或双入口任一退出时，取消并等待全部已启动任务及管理监听，再释放借用的资源。停机后不能为该实例新建索引任务。
 
 ## Debug 副本秒杀
@@ -69,23 +77,17 @@ Debug Runtime还为普通及引导普雷省略角色周通关及各阶段奖励�
 
 10005复用`event status|on|off|auto 10005`和`event schedule 10005 <开始> <结束>`管理星河裂缝配置。未配置时默认开启；无时间表的auto恢复开启，有时间表的auto保留原时段。配置和版本沿现有活动存储持久化，重启后保留。两图的新入场在准备及原费用事务中检查活动版本和时段，关闭不重新校验进行中实例的奖励或回城。活动目录、资源装配、城镇入口、NPC投影和专属奖励链仍需完整接入后开放，命令成功表示配置已提交。
 
-## 开发模拟充值
+## 客户端网页与GM专属加值
 
-充值页复用内置GM Web的Kestrel、同源门禁、请求处理及GM用例，不启动Python网页或第二套账号存储。随游戏服务启动，默认HTTP23104；`--recharge-web-port`指定隔离端口，必须为正数。它不受`--gm-port`或`--gm-web-port`控制：管理入口关闭时仍挂载充值路径；管理接口与充值设为相同端口时共用一次绑定。GM Web和客户端HTTP统一使用服务端TCP的`ListenAddress / --listen-ip`，没有独立IP配置或回环硬编码，不固定域名。Host接受本次连接实际接入的本地IP，回环来源额外允许localhost。仅公开客户端路由还接受固定IPv4的`--server-ip`通告地址与实际客户端网页端口的精确组合，以支持NAT同端口映射；`auto`/`connection`不推断公网地址。该例外不开放管理路由，不信任转发请求头，POST仍需同源。普通充值路径为`/comm-htdocs/pay/client/dnf/`，黑钻路径为其`diamond/`子路径。
+客户端HTTP复用内置Kestrel，默认23104，旧参数名`--recharge-web-port`保留以兼容现有启动命令。它继续提供客户端宣传页、注册及几何查询，独立于GM开关。原`/comm-htdocs/pay/client/dnf/`及`diamond/`网页和其`api/status`、`api/recharge`均不再注册，不携带充值网页资源；即使持有效游戏票据也不能通过公开HTTP增加点券或开通黑钻。
 
-公开客户端网页、充值票据与几何查询仍可由正常局域网客户端访问。管理API、事件及包查询只接受真实本机来源，并要求请求落在本次实际启用的GM网页端口、Host对应实际端点；两个网页使用不同端口时，客户端网页端口不能调用管理API。同机访问本机LAN地址和本机多网卡地址仍受支持，来源判断不信任转发请求头，也不将整个私网当本机。网卡地址快照在HTTP宿主启动时取得；网络配置变化后重启服务以更新跨网卡来源。GM网页关闭时不在客户端网页上注册包查询，独立回环包查询HTTP仍按自己的开关运行。
+点券和黑钻由私有GM管理用例执行，沿原账号owner、资产事务及审计；管理来源规则不变。保留内部`account <账号> recharge-status`/`recharge`维护命令和相关票据领域测试，不将它们映射成公开网页接口。原生CMD65回包格式及CMD63关窗读取钱包的兼容路径保留，不伪造支付成功或额外修改客户端模态状态。
 
-同一HTTP入口提供`/client/includeImg.htm`，以及同级`includeImg_bg.png`、`banner_top.jpg`。三项均内嵌在程序集，构建和发布不依赖原始素材目录，不开放任意文件读取，也不重定向至充值页。页面保留350×350布局和兼容旧浏览器的脚本。链接目前为原页面的空操作，不代填外部网址。
+公开客户端路由仅接受实际接入端点，或明确通告IPv4与实际客户端端口的NAT同端口组合；`auto`/`connection`不推断公网地址，不信任转发请求头。管理API、事件及包查询仍仅接受真实本机来源和本次启用的GM网页端口；私网地址不等于本机来源。几何只读POST与显式注册使用各自请求合同，充值请求头不授予例外。
 
-客户端HTTP绑定失败（包括23104端口占用或无监听权限）记录`client_web_failed`告警，不阻止频道、游戏和原生传输就绪。若配置了不同端口的GM网页，则释放失败应用后只恢复该GM入口；没有独立GM入口时等待统一停机，不立即返回触发全服退出。独立GM端口自身不可用仍按原启动失败处理，不静默吞错。启动摘要显示实际可用状态；`ready.json`的`RechargeWebPort`失败时为0，`ConfiguredRechargeWebPort`保留配置端口。端口稍后释放不会后台重试，需要重启服务再启用。
+`/client/includeImg.htm`及同级`includeImg_bg.png`、`banner_top.jpg`三项内嵌资产继续提供，不开放任意文件读取或充值重定向。客户端HTTP绑定失败记录`client_web_failed`，不阻止游戏/Native就绪；`ready.json`实际`RechargeWebPort`为0而`ConfiguredRechargeWebPort`保留配置。若有独立GM端口，仅恢复该管理入口；稍后释放端口不自动后台重试。
 
-当前提供开发模拟加值，不连接支付平台、不产生真实扣款。页面只接受原生CMD65票据和`ticketKey`，没有手选账号、UID或默认10000回退。有效票据绑定当前连接generation、选角epoch及角色，十分钟失效；重新开页、换角、断线和接管使旧票据失效。票据与实际加值在原owner内验证和提交；状态查询只读持久钱包，不安装未知提交结果的旧快照。
-
-`recharge-ticket-status <票据> <号>`读取实际账号状态，`recharge-ticket <票据> <号> cera <数量>`累加点券（正数且为100的倍数，超上限整笔拒绝），`black-diamond <天数>`按契约56从当前时刻和原有效期限较大值起续期（1–3650天）。保留现有`account <账号> recharge-status`和`recharge`维护入口，不开放为网页手选账号接口。点券沿统一库存/钱包事务，黑钻沿会员资格与疲劳补发事务；未决业务不能被充值覆盖。网络结果不明时不自动重试，先查询实际余额；本模拟入口不宣称支付订单级幂等。
-
-HTTP复用站点Host/Origin检查，写请求带`X-Recharge-Request: 1`，正文最多2048B，同时处理最多8个请求。只接收固定字段，未知、重复字段和账号篡改拒绝。票据不进入普通服务日志或游戏抓包正文。原生关窗仍发送CMD63回读余额，不新增解锁包或修改客户端模态字节。协议见[充值票据](../协议/物品.md#充值票据与网页窗口)。
-
-`DevelopmentAssetTests`覆盖票据、资格、钱包上限、SQL回滚、续期及owner隔离；`recharge-web` TCP组使用内置HTTP，覆盖关闭GM时的网页启动、非首角色绑定、实际加值、会员通知及CMD63回读，不依赖Python。内嵌网页开窗、关闭和实际输入恢复仍由客户端验收。
+`recharge-web`定向TCP验证旧公开页面及两类加值请求不可达、存档不变、客户端页面和原生关窗/选角仍可用。内部资格、钱包上限、SQL回滚、会员续期及owner隔离仍由`DevelopmentAssetTests`覆盖，不以公开入口退出删除领域边界断言。跨网管理端口与Host/Origin边界由管理HTTP用例覆盖。
 
 ## 1. 能改什么
 

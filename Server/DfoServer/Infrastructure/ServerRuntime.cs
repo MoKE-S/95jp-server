@@ -609,7 +609,7 @@ internal static class ServerRuntime
         var auctionCategories = new Game.Auction.AuctionCategoryResolver(itemResources.Items);
         var auctions = new Game.Auction.AuctionService(repository, auctionCategories,
             itemResources.Items, itemResources.EpicPieces, Network.Builders.AuctionPackets.ItemEntrySnapshot,
-            Network.Builders.AuctionPackets.ItemCoreFromEntry);
+            Network.Builders.AuctionPackets.ItemCoreFromEntry, itemResources.GoldLimits);
         if (options.AuctionSeedCount > 0)
         {
             // 建库与迁移由上面的 CharacterRepository 构造完成，种子在开始监听之前写入。
@@ -1001,7 +1001,7 @@ internal static class ServerRuntime
                 amplification: new InventoryAmplifyUpgradeService(itemResources.Items, itemResources.AmplifyUpgrades, itemResources.Enhancements,
                     itemResources.Disjoint, itemResources.GoldLimits, itemResources.EpicPieces, clock: clock,
                     consumables: itemResources.RecoveryConsumables)), inventoryProjection, log,
-                guildNpcBenefitService, upgradeAnnouncements),
+                guildNpcBenefitService, upgradeAnnouncements, events),
             new AmplificationHandler(new InventoryAmplificationService(itemResources.Items, itemResources.Amplifications,
                 itemResources.Enhancements, clock), inventoryProjection, log),
             new CreatureSkinHandler(skinService, inventoryProjection, log),
@@ -1161,7 +1161,8 @@ internal static class ServerRuntime
                     log.Write("account_registration", new { Result = result.ToString() });
                     return result;
                 },
-                registrationFailure: errorType => log.Write("account_registration_failed", new { ErrorType = errorType }));
+                registrationFailure: errorType => log.Write("account_registration_failed", new { ErrorType = errorType }),
+                updateAccount: (account, revision, digest, disabled) => accounts.UpdateNativeAccount(owners, account, revision, digest, disabled));
         // 两个管理入口任一退出或失败都取消整个实例，与其他监听一致。
         // 决斗维护也使用此生命周期；关闭两个GM入口时仍须配对及回收预约。
         Func<PacketCapture?, CancellationToken, Task> management = RunManagement;

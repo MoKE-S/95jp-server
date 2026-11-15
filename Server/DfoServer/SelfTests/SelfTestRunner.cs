@@ -13,6 +13,8 @@ internal static class SelfTestRunner
 {
     public static async Task RunCoreAsync(string? songPvfPath = null, bool loadSongPvf = true)
     {
+        DevelopmentProficiencyTests.RunCore();
+        DevelopmentCapacityTests.RunCore();
         NativePeerConnectionTests.RunCore();
         await PreyGuideWaitingReturnTests.RunCoreAsync();
         ServerDefaultsUpgradeTests.RunCore();
@@ -38,6 +40,8 @@ internal static class SelfTestRunner
         CinematicDeathRulesTests.Run();
         await GmWebServerTests.RunClientPagesAsync();
         await GmWebServerTests.RunAccountRegistrationAsync();
+        await GmWebServerTests.RunAccountAdministrationRegistrationAsync();
+        await GmWebServerTests.RunAccountAdministrationAsync();
         CharacterRenameCardTests.RunCore();
         AccountMaterialTests.RunCore();
         BattlePassCatalogTests.RunCore();
@@ -542,6 +546,8 @@ internal static class SelfTestRunner
 
     public static async Task RunAsync(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters, ItemResources itemResources)
     {
+        DevelopmentProficiencyTests.RunResources(towns);
+        DevelopmentCapacityTests.RunResources(towns);
         AdventurerBenefitTests.RunResources(pvf);
         ReturningAdventurerTests.RunResources(pvf);
         BattlePassCatalogTests.Run(pvf);

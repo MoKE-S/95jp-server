@@ -397,6 +397,8 @@ internal static class SqliteMigrations
                 Execute(db, tx, SeenNoticesSchema);
         }),
         new(212, "角色共用每日练习次数", DungeonPracticeSchema.Upgrade),
+        new(213, "金币寄售本金来源与延续托管", AuctionGoldSchema.Upgrade),
+        new(214, "通关奖励直接入包回执", ClearRewardDeliverySchema.Upgrade),
     ];
 
     static void UpgradeFatigueBattery209(SqliteConnection db, SqliteTransaction tx)
@@ -2671,6 +2673,16 @@ internal static class SqliteMigrations
 
     internal static void ValidateSchema(SqliteConnection db, SqliteTransaction tx)
     {
+        if (!KnownTable(db, tx, "auction_gold_deliveries", AuctionGoldSchema.Definition))
+            throw new InvalidDataException("金币寄售本金托管结构不兼容");
+        using (var query = db.CreateCommand())
+        {
+            query.Transaction = tx;
+            query.CommandText = "SELECT sql FROM sqlite_schema WHERE type='index' AND name='auction_gold_deliveries_recipient'";
+            if (query.ExecuteScalar() is not string index || NormalizeTable(index, "auction_gold_deliveries") !=
+                NormalizeTable(AuctionGoldSchema.RecipientIndex, "auction_gold_deliveries"))
+                throw new InvalidDataException("金币寄售收件来源索引不兼容");
+        }
         foreach (string statement in DailyAttendanceSchema.Definition.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
         {
             string table = statement["CREATE TABLE ".Length..statement.IndexOf('(')];
@@ -2831,7 +2843,7 @@ internal static class SqliteMigrations
             query.CommandText = "SELECT sql FROM sqlite_schema WHERE type='table' AND name=$table";
             query.Parameters.AddWithValue("$table",table);
             if (query.ExecuteScalar() is not string actual || NormalizeTable(actual,table) != NormalizeTable(AccountMaterialPickupSchema.Definition(
-                DungeonFrozenLootSchema.Definition(DungeonObjectKeySchema.Definition(expected, table), table), table),table))
+                DungeonFrozenLootSchema.Definition(DungeonObjectKeySchema.Definition(ClearRewardDeliverySchema.Definition(expected, table), table), table), table),table))
                 throw new InvalidDataException("关键表的约束或外键不是已确认结构: " + table);
         }
         PvpRatingSchema.ValidateIndex(db, tx);
@@ -2852,6 +2864,7 @@ internal static class SqliteMigrations
 
     private static readonly string[] RequiredColumns =
     [
+        "SELECT custody_source,price_currency FROM auction_listings LIMIT 0",
         "SELECT character_id,account,instance_id,task_attempt,epoch,dungeon_id,difficulty,success,day_key,week_key,awarded,before_revision,revision,plan_snapshot FROM character_revised_beast_rewards LIMIT 0",
         "SELECT character_id,account,instance_id,task_attempt,epoch,dungeon_id,difficulty,success,day_key,week_key,awarded,before_revision,revision,plan_snapshot FROM character_revised_beast_stage_rewards LIMIT 0",
         "SELECT inventory_items_revision FROM characters LIMIT 0",

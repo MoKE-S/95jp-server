@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
+    <AssemblyName>Dfo95.RemoteGm.Bridge</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="GmTool95Lite"><HintPath>$(RemoteGmPatchedVendorRoot)/GmTool95Lite.dll</HintPath><Private>true</Private></Reference>
+    <Content Include="$(RemoteGmVendorRoot)/*.dll" Exclude="$(RemoteGmVendorRoot)/GmTool95Lite.dll"
+             Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest"/>
+  </ItemGroup>
+</Project>

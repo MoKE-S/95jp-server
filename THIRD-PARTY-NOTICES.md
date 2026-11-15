@@ -25,6 +25,7 @@
 | [.NET Runtime](https://github.com/dotnet/runtime) / [.NET WindowsDesktop](https://github.com/dotnet/windowsdesktop) | 自包含发布的运行时与 Windows Forms；所附原始声明取自 10.0.11 | Copyright (c) .NET Foundation and Contributors；[MIT](LICENSES/dotnet-MIT.txt) 及运行时自带的第三方许可 |
 | [ASP.NET Core](https://github.com/dotnet/aspnetcore) | 内嵌 GM HTTP 服务使用的运行时，10.0.11 | Copyright (c) .NET Foundation and Contributors；包声明 © Microsoft Corporation. All rights reserved.；[MIT](LICENSES/dotnet-MIT.txt) 及[原始第三方声明](LICENSES/aspnetcore-THIRD-PARTY-NOTICES.txt) |
 | [Roslyn](https://github.com/dotnet/roslyn) | SDK 提供的 `Microsoft.CodeAnalysis` / `Microsoft.CodeAnalysis.CSharp`，用于编译期分层检查 | Copyright (c) .NET Foundation and Contributors；[MIT](LICENSES/dotnet-MIT.txt) |
+| [dnlib](https://github.com/0xd4d/dnlib) | 独立远程GM的本地固定程序集补丁工具，4.5.0；不作为游戏服务运行依赖 | Copyright (C) 2012-2019 de4dot@gmail.com；[MIT](LICENSES/dnlib-MIT.txt) |
 | [Microsoft.NET.ILLink.Tasks](https://github.com/dotnet/runtime/tree/main/src/tools/illink) | 单文件发布使用的 SDK 构建工具，10.0.11 | © Microsoft Corporation. All rights reserved.；[MIT](LICENSES/dotnet-MIT.txt) |
 
 SQLitePCLRaw 的 Apache-2.0 正文与版权声明适用于上述绑定组件；SQLite 原生库的公共领域声明不替代绑定组件的许可证。

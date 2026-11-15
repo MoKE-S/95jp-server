@@ -52,16 +52,18 @@ internal static partial class GmWebServerTests
 
         foreach (var (path, method) in new[] {
             ("/client/includeImg.htm", "GET"), (GmWebServer.GeometryVersionRoute, "GET"),
-            (GmWebServer.GeometryBatchRoute, "POST"), (GmWebServer.RechargeRoot, "GET"),
-            (GmWebServer.RechargeRoot + "api/recharge", "POST"), ("/favicon.ico", "GET") })
+            (GmWebServer.GeometryBatchRoute, "POST"), ("/favicon.ico", "GET") })
         {
             var request = ManagementRequest(path, method, remote, server, clientPort);
             request.Request.Headers.Remove("X-GM-Request");
-            if (path.StartsWith(GmWebServer.RechargeRoot, StringComparison.Ordinal)) request.Request.Headers["X-Recharge-Request"] = "1";
             await BoundaryResult(boundary, request, 200, true, "远端公开路由继续到达原handler：" + path);
         }
-        var missingRechargeHeader = ManagementRequest(GmWebServer.RechargeRoot + "api/recharge", "POST", remote, server, clientPort);
-        await BoundaryResult(boundary, missingRechargeHeader, 403, false, "公开充值仍需原充值请求头");
+        foreach (string path in new[] { GmWebServer.RechargeRoot, GmWebServer.RechargeRoot + "diamond/", GmWebServer.RechargeRoot + "api/recharge" })
+        {
+            var retired = ManagementRequest(path, "POST", remote, server, clientPort);
+            retired.Request.Headers["X-Recharge-Request"] = "1";
+            await BoundaryResult(boundary, retired, 403, false, "旧充值路径不再获得公开例外：" + path);
+        }
 
         const string advertised = "203.0.113.20";
         var nat = GmWebServer.CreateRequestBoundary(gmPort, true, clientAddress: IPAddress.Parse(advertised), clientPort: clientPort);
@@ -172,12 +174,15 @@ internal static partial class GmWebServerTests
                         That(response.StatusCode == HttpStatusCode.OK && (await response.Content.ReadAsByteArrayAsync()).Length == 32,
                             "真实Kestrel装配使用实际客户端端口及通告地址接受NAT版本请求");
                     }
-                    foreach (string path in new[] { "/client/includeImg.htm", GmWebServer.RechargeRoot,
+                    foreach (string path in new[] { "/client/includeImg.htm",
                         "/client/displaycompat-world?map=map/boundary.map", GmWebServer.GeometryVersionRoute })
                     {
                         using var response = await client.GetAsync(path);
                         That(response.StatusCode == HttpStatusCode.OK, "管理开关和端口拆分不破坏公开页面或几何：" + mode + path);
                     }
+                    using (var response = await client.GetAsync(GmWebServer.RechargeRoot))
+                        That(response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.NotFound,
+                            "任何管理端口组合都不能恢复公开充值页");
                     using (var body = new ByteArrayContent(GeometryBoundaryRequest(snapshot)))
                     {
                         body.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
