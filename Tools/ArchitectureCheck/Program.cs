@@ -14,9 +14,16 @@ namespace DfoServer.Game.Characters { public record Character(int Id); }
 namespace DfoServer.Game.Auth { public interface ILoginAuthenticator {} public interface IAccountCredentialStore {} public class AuthenticationService {} public record AuthenticatedIdentity(string AccountId); }
 namespace DfoServer.GameWorld.Items { public record Item(int Id); }
 namespace PvfLib { public class PvfArchive {} }
+namespace MySqlConnector { public class MySqlConnection {} }
 """;
 (string Layer, string Code, bool Reject)[] cases =
 [
+    ("Game", "namespace DfoServer.Game { class Test { MySqlConnector.MySqlConnection? value; } }", true),
+    ("Network/Handlers", "namespace DfoServer.Network.Handlers { class Test { MySqlConnector.MySqlConnection? value; } }", true),
+    ("Persistence", "namespace DfoServer.Persistence { class Test { MySqlConnector.MySqlConnection? value; } }", false),
+    ("Game", "namespace DfoServer.Game { class Test { System.Data.Common.DbCommand? value; } }", true),
+    ("Network/Handlers", "namespace DfoServer.Network.Handlers { class Test { System.Data.Common.DbConnection? value; } }", true),
+    ("Persistence", "namespace DfoServer.Persistence { class Test { System.Data.Common.DbConnection? value; } }", false),
     ("Game", "namespace DfoServer.Game { class Test { DfoServer.Persistence.Store? value; } }", true),
     ("Game", "using Store = DfoServer.Persistence.Store; namespace DfoServer.Game { class Test { Store? value; } }", true),
     ("Game", "using static DfoServer.Persistence.Store; namespace DfoServer.Game { class Test { int Value => Read(); } }", true),

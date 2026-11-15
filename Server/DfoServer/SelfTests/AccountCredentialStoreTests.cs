@@ -122,7 +122,7 @@ internal static class AccountCredentialStoreTests
     static void Execute(SqliteConnection db, string sql) { using var cmd = db.CreateCommand(); cmd.CommandText = sql; cmd.ExecuteNonQuery(); }
     static object? Scalar(SqliteConnection db, string sql) { using var cmd = db.CreateCommand(); cmd.CommandText = sql; return cmd.ExecuteScalar(); }
 
-    sealed class FirstReadBarrier(IAccountCredentialStore store, Barrier barrier) : IAccountCredentialStore
+    internal sealed class FirstReadBarrier(IAccountCredentialStore store, Barrier barrier) : IAccountCredentialStore
     {
         int reads;
         public AccountCredential? Find(string accountId)

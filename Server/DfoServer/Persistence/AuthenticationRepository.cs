@@ -1,18 +1,22 @@
 using DfoServer.Game.Auth;
 using System.Collections.Immutable;
+using System.Data.Common;
 
 namespace DfoServer.Persistence;
 
-public sealed class AuthenticationRepository(string path) : IAccountCredentialStore
+public sealed class AuthenticationRepository : IAccountCredentialStore
 {
-    readonly SqliteGameDatabase database = new(path);
+    readonly AccountDatabase database;
+
+    public AuthenticationRepository(string path) : this(new SqliteAccountDatabase(path)) { }
+    internal AuthenticationRepository(AccountDatabase database) => this.database = database;
 
     public AccountCredential? Find(string accountId)
     {
         using var db = database.Open();
         using var cmd = db.CreateCommand();
-        cmd.CommandText = "SELECT salt,password_hash,iterations,disabled,revision FROM accounts WHERE account_id=$account";
-        cmd.Parameters.AddWithValue("$account", accountId);
+        cmd.CommandText = "SELECT salt,password_hash,iterations,disabled,revision FROM accounts WHERE account_id=@account";
+        AccountDatabase.Bind(cmd, "@account", database.AccountValue(accountId));
         using var reader = cmd.ExecuteReader();
         if (!reader.Read())
             return null;
@@ -24,29 +28,39 @@ public sealed class AuthenticationRepository(string path) : IAccountCredentialSt
     {
         using var db = database.Open();
         // 单语句写也要走写闸门：自动提交同样会占住 writer，绕过闸门就仍有撞锁的可能。
-        using var write = db.BeginWrite("AuthenticationRepository.TryCreate");
+        using var write = database.BeginWrite(db, "AuthenticationRepository.TryCreate");
         using var cmd = db.CreateCommand();
         cmd.Transaction = write.Transaction;
         // 只忽略账号唯一键冲突，其他约束或 I/O 故障不能伪装成已有账号。
-        cmd.CommandText = "INSERT INTO accounts(account_id,salt,password_hash,iterations) VALUES($account,$salt,$hash,$iterations) ON CONFLICT(account_id) DO NOTHING";
-        cmd.Parameters.AddWithValue("$account", accountId);
-        cmd.Parameters.AddWithValue("$salt", password.Salt.ToArray());
-        cmd.Parameters.AddWithValue("$hash", password.Hash.ToArray());
-        cmd.Parameters.AddWithValue("$iterations", password.Iterations);
-        bool created = cmd.ExecuteNonQuery() == 1;
-        write.Transaction.Commit();
-        return created;
+        cmd.CommandText = database.UsesUpdateReturning
+            ? "INSERT INTO accounts(account_id,salt,password_hash,iterations) VALUES(@account,@salt,@hash,@iterations) ON CONFLICT(account_id) DO NOTHING"
+            : "INSERT INTO accounts(account_id,salt,password_hash,iterations) VALUES(@account,@salt,@hash,@iterations)";
+        AccountDatabase.Bind(cmd, "@account", database.AccountValue(accountId));
+        AccountDatabase.Bind(cmd, "@salt", password.Salt.ToArray());
+        AccountDatabase.Bind(cmd, "@hash", password.Hash.ToArray());
+        AccountDatabase.Bind(cmd, "@iterations", password.Iterations);
+        try
+        {
+            bool created = cmd.ExecuteNonQuery() == 1;
+            write.Transaction.Commit();
+            return created;
+        }
+        catch (DbException error) when (database.IsAccountCreateConflict(error))
+        {
+            write.Transaction.Rollback();
+            return false;
+        }
     }
 
     public bool SetDisabled(string accountId, bool disabled)
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("AuthenticationRepository.SetDisabled");
+        using var write = database.BeginWrite(db, "AuthenticationRepository.SetDisabled");
         using var cmd = db.CreateCommand();
         cmd.Transaction = write.Transaction;
-        cmd.CommandText = "UPDATE accounts SET disabled=$disabled,revision=revision+1 WHERE account_id=$account";
-        cmd.Parameters.AddWithValue("$disabled", disabled ? 1 : 0);
-        cmd.Parameters.AddWithValue("$account", accountId);
+        cmd.CommandText = "UPDATE accounts SET disabled=@disabled,revision=revision+1 WHERE account_id=@account";
+        AccountDatabase.Bind(cmd, "@disabled", disabled ? 1 : 0);
+        AccountDatabase.Bind(cmd, "@account", database.AccountValue(accountId));
         bool changed = cmd.ExecuteNonQuery() == 1;
         write.Transaction.Commit();
         return changed;
@@ -55,15 +69,15 @@ public sealed class AuthenticationRepository(string path) : IAccountCredentialSt
     public bool ChangePassword(string accountId, PasswordCredential password)
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("AuthenticationRepository.ChangePassword");
+        using var write = database.BeginWrite(db, "AuthenticationRepository.ChangePassword");
         using var tx = write.Transaction;
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "UPDATE accounts SET salt=$salt,password_hash=$hash,iterations=$iterations,revision=revision+1 WHERE account_id=$account";
-        cmd.Parameters.AddWithValue("$salt", password.Salt.ToArray());
-        cmd.Parameters.AddWithValue("$hash", password.Hash.ToArray());
-        cmd.Parameters.AddWithValue("$iterations", password.Iterations);
-        cmd.Parameters.AddWithValue("$account", accountId);
+        cmd.CommandText = "UPDATE accounts SET salt=@salt,password_hash=@hash,iterations=@iterations,revision=revision+1 WHERE account_id=@account";
+        AccountDatabase.Bind(cmd, "@salt", password.Salt.ToArray());
+        AccountDatabase.Bind(cmd, "@hash", password.Hash.ToArray());
+        AccountDatabase.Bind(cmd, "@iterations", password.Iterations);
+        AccountDatabase.Bind(cmd, "@account", database.AccountValue(accountId));
         bool changed = cmd.ExecuteNonQuery() == 1;
         tx.Commit();
         return changed;
@@ -74,23 +88,34 @@ public sealed class AuthenticationRepository(string path) : IAccountCredentialSt
         if (expectedRevision < 0 || expectedRevision == long.MaxValue || (password is null) == (disabled is null))
             throw new ArgumentException("Expected revision and exactly one account change are required");
         using var db = database.Open();
-        using var write = db.BeginWrite("AuthenticationRepository.TryUpdate");
+        using var write = database.BeginWrite(db, "AuthenticationRepository.TryUpdate");
         using var cmd = db.CreateCommand();
         cmd.Transaction = write.Transaction;
         cmd.CommandText = password is not null
-            ? "UPDATE accounts SET salt=$salt,password_hash=$hash,iterations=$iterations,revision=revision+1 WHERE account_id=$account AND revision=$revision RETURNING disabled,revision"
-            : "UPDATE accounts SET disabled=$disabled,revision=revision+1 WHERE account_id=$account AND revision=$revision RETURNING disabled,revision";
-        cmd.Parameters.AddWithValue("$account", accountId);
-        cmd.Parameters.AddWithValue("$revision", expectedRevision);
+            ? "UPDATE accounts SET salt=@salt,password_hash=@hash,iterations=@iterations,revision=revision+1 WHERE account_id=@account AND revision=@revision"
+            : "UPDATE accounts SET disabled=@disabled,revision=revision+1 WHERE account_id=@account AND revision=@revision";
+        if (database.UsesUpdateReturning) cmd.CommandText += " RETURNING disabled,revision";
+        AccountDatabase.Bind(cmd, "@account", database.AccountValue(accountId));
+        AccountDatabase.Bind(cmd, "@revision", expectedRevision);
         if (password is not null)
         {
-            cmd.Parameters.AddWithValue("$salt", password.Salt.ToArray());
-            cmd.Parameters.AddWithValue("$hash", password.Hash.ToArray());
-            cmd.Parameters.AddWithValue("$iterations", password.Iterations);
+            AccountDatabase.Bind(cmd, "@salt", password.Salt.ToArray());
+            AccountDatabase.Bind(cmd, "@hash", password.Hash.ToArray());
+            AccountDatabase.Bind(cmd, "@iterations", password.Iterations);
         }
         else
-            cmd.Parameters.AddWithValue("$disabled", disabled == true ? 1 : 0);
+            AccountDatabase.Bind(cmd, "@disabled", disabled == true ? 1 : 0);
         AccountCredentialState? result;
+        if (!database.UsesUpdateReturning)
+        {
+            if (cmd.ExecuteNonQuery() == 0)
+            {
+                write.Transaction.Commit();
+                return null;
+            }
+            // UPDATE保留此行写锁，同连接/同事务读出实际状态；不是SELECT后另开写事务。
+            cmd.CommandText = "SELECT disabled,revision FROM accounts WHERE account_id=@account";
+        }
         using (var row = cmd.ExecuteReader())
             result = row.Read() ? new(row.GetInt32(0) != 0, row.GetInt64(1)) : null;
         write.Transaction.Commit();

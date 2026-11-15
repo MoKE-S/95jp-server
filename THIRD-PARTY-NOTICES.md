@@ -20,7 +20,7 @@
 | 组件 | 用途与版本 | 版权与许可 |
 |---|---|---|
 | [Microsoft.Data.Sqlite / Microsoft.Data.Sqlite.Core](https://github.com/dotnet/efcore) | SQLite ADO.NET 接口，10.0.9 | Copyright (c) .NET Foundation and Contributors；包声明 © Microsoft Corporation. All rights reserved.；[MIT](LICENSES/dotnet-MIT.txt) |
-| [MySqlConnector](https://github.com/mysql-net/MySqlConnector) | 独立[离线存档保全工具](Tools/StorageMigration/README.md)的MariaDB驱动，2.4.0；不作为当前游戏运行依赖 | Copyright 2016–2024 Bradley Grainger；[MIT](LICENSES/MySqlConnector-MIT.txt) |
+| [MySqlConnector](https://github.com/mysql-net/MySqlConnector) | [离线存档保全工具](Tools/StorageMigration/README.md)与认证仓储候选的MariaDB驱动，2.4.0；默认游戏存储仍为SQLite | Copyright 2016–2024 Bradley Grainger；[MIT](LICENSES/MySqlConnector-MIT.txt) |
 | [Microsoft.Extensions.Logging.Abstractions / DependencyInjection.Abstractions](https://github.com/dotnet/runtime) | MySqlConnector解析的间接依赖，8.0.2；工具不建立DI容器 | Copyright (c) .NET Foundation and Contributors；[MIT](LICENSES/dotnet-MIT.txt) |
 | [SQLitePCLRaw](https://github.com/ericsink/SQLitePCL.raw) | `bundle_e_sqlite3`、`config.e_sqlite3`、`core`、`provider.e_sqlite3`，3.0.3 | Copyright 2014-2025 SourceGear, LLC；[Apache License 2.0](LICENSES/Apache-2.0.txt) |
 | [SourceGear.sqlite3](https://www.nuget.org/packages/SourceGear.sqlite3/3.50.4.5) | 原生 SQLite，3.50.4.5 | 包内许可声明为 SQLite 公共领域，见下文 |

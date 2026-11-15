@@ -49,10 +49,12 @@ public sealed class LayerDependencyAnalyzer : DiagnosticAnalyzer
             path.Contains("/Server/DfoServer/" + layer + "/", StringComparison.Ordinal);
         bool Targets(params string[] names) => names.Any(name => In(target, name));
         if (Layer("Game") && Targets("DfoServer.Network", "DfoServer.Persistence", "DfoServer.Development",
-            "DfoServer.Application", "DfoServer.Infrastructure", "DfoServer.Testing", "PvfLib", "Microsoft.Data.Sqlite"))
+            "DfoServer.Application", "DfoServer.Infrastructure", "DfoServer.Testing", "PvfLib", "Microsoft.Data.Sqlite", "MySqlConnector",
+            "System.Data.Common.DbConnection", "System.Data.Common.DbCommand", "System.Data.Common.DbDataReader", "System.Data.Common.DbTransaction"))
             return true;
         if (Layer("GameWorld") && Targets("DfoServer.Game", "DfoServer.Network", "DfoServer.Persistence", "DfoServer.Development",
-            "DfoServer.Application", "DfoServer.Infrastructure", "DfoServer.Testing", "Microsoft.Data.Sqlite"))
+            "DfoServer.Application", "DfoServer.Infrastructure", "DfoServer.Testing", "Microsoft.Data.Sqlite", "MySqlConnector",
+            "System.Data.Common.DbConnection", "System.Data.Common.DbCommand", "System.Data.Common.DbDataReader", "System.Data.Common.DbTransaction"))
             return true;
         if (Layer("Persistence") && Targets("DfoServer.Network", "DfoServer.Development", "DfoServer.Application", "PvfLib"))
             return true;
@@ -61,7 +63,8 @@ public sealed class LayerDependencyAnalyzer : DiagnosticAnalyzer
         if (Layer("Network/Handlers") && Targets("DfoServer.Game.Auth.IAccountCredentialStore"))
             return true;
         if ((Layer("Network/Handlers") || Layer("Network/Parsers") || Layer("Network/Builders") || Layer("Network/Projection")) &&
-            Targets("DfoServer.Persistence", "DfoServer.Development", "PvfLib", "Microsoft.Data.Sqlite"))
+            Targets("DfoServer.Persistence", "DfoServer.Development", "PvfLib", "Microsoft.Data.Sqlite", "MySqlConnector",
+                "System.Data.Common.DbConnection", "System.Data.Common.DbCommand", "System.Data.Common.DbDataReader", "System.Data.Common.DbTransaction"))
             return true;
         if ((Layer("Network/Parsers") || Layer("Network/Builders")) &&
             Targets("DfoServer.Game.Session", "DfoServer.Game.Accounts", "DfoServer.Game.Characters.ICharacterRepository",

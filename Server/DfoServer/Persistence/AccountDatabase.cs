@@ -1,0 +1,144 @@
+using System.Data;
+using System.Data.Common;
+using System.Security.Cryptography;
+using System.Text;
+using Microsoft.Data.Sqlite;
+using MySqlConnector;
+
+namespace DfoServer.Persistence;
+
+// 本批只替换凭据链路的ADO边界；默认路径仍由原SQLite引导/闸门负责。
+internal abstract class AccountDatabase
+{
+    internal abstract DbConnection Open();
+    internal abstract AccountWriteLease BeginWrite(DbConnection connection, string action);
+    internal abstract object AccountValue(string account);
+    internal virtual bool UsesUpdateReturning => true;
+    internal virtual bool IsAccountCreateConflict(DbException error) => false;
+
+    internal static void Bind(DbCommand command, string name, object value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.Value = value;
+        if (value is byte[]) parameter.DbType = DbType.Binary;
+        command.Parameters.Add(parameter);
+    }
+}
+
+internal sealed class SqliteAccountDatabase(string path) : AccountDatabase
+{
+    readonly SqliteGameDatabase database = new(path);
+    internal override DbConnection Open() => database.Open();
+    internal override object AccountValue(string account) => account;
+    internal override AccountWriteLease BeginWrite(DbConnection connection, string action)
+    {
+        var write = ((SqliteConnection)connection).BeginWrite(action);
+        return new(write.Transaction, write);
+    }
+}
+
+internal sealed class AccountWriteLease(DbTransaction transaction, IDisposable? writerGate = null) : IDisposable
+{
+    internal DbTransaction Transaction => transaction;
+    public void Dispose()
+    {
+        // 未提交的事务先回滚/释放，随后才归还SQLite准入；不能在活事务时放行下一位writer。
+        try { transaction.Dispose(); }
+        finally { writerGate?.Dispose(); }
+    }
+}
+
+internal sealed class MariaDbAccountDatabase : AccountDatabase
+{
+    readonly string connectionString;
+    internal string Schema { get; }
+    internal override bool UsesUpdateReturning => false;
+
+    internal MariaDbAccountDatabase(string selectedConnectionString)
+    {
+        try
+        {
+            var settings = new MySqlConnectionStringBuilder(selectedConnectionString)
+            {
+                Pooling = false, AllowLoadLocalInfile = false, AllowUserVariables = false,
+                AutoEnlist = false, ConnectionTimeout = 5, DefaultCommandTimeout = 5
+            };
+            if (string.IsNullOrWhiteSpace(settings.Database)) throw new ArgumentException("Explicit account schema required");
+            Schema = settings.Database;
+            connectionString = settings.ConnectionString;
+        }
+        catch (ArgumentException)
+        {
+            // 配置解析错误不传播原连接字符串，不能被应用异常日志带出私有材料。
+            throw new InvalidDataException("MariaDB account storage configuration is invalid");
+        }
+        using var db = Open();
+        using var metadata = db.CreateCommand();
+        metadata.CommandText = "SELECT physical_revision,business_version,scope,phase,mapping_sha256 FROM __r95_account_schema WHERE id=1";
+        string mapping = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(AccountSchemaDefinition.CreateAccounts + "\n" + AccountSchemaDefinition.CreateMetadata)));
+        using (var row = metadata.ExecuteReader())
+        {
+            if (!row.Read() || row.GetInt32(0) != AccountSchemaDefinition.PhysicalRevision || row.GetInt32(1) != AccountSchemaDefinition.BusinessVersion ||
+                row.GetString(2) != AccountSchemaDefinition.Scope || row.GetString(3) != "account_verified" || row.GetString(4) != mapping || row.Read())
+                throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
+        }
+        ValidateStructure(db);
+    }
+
+    static void ValidateStructure(DbConnection db)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = "SELECT COLUMN_NAME,DATA_TYPE,IS_NULLABLE,EXTRA,COLUMN_DEFAULT,COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='accounts' ORDER BY ORDINAL_POSITION";
+        string[] names = ["__r95_rowid", "account_id", "salt", "password_hash", "iterations", "disabled", "revision"];
+        using (var row = command.ExecuteReader())
+        {
+            for (int i = 0; i < names.Length; i++)
+            {
+                string type = i is 1 or 2 or 3 ? "longblob" : "bigint";
+                if (!row.Read() || row.GetString(0) != names[i] || row.GetString(1) != type ||
+                    row.GetString(2) != (i == 1 ? "YES" : "NO") || row.GetString(3) != (i == 0 ? "auto_increment" : "") ||
+                    row.GetString(5).Contains("unsigned", StringComparison.OrdinalIgnoreCase) ||
+                    i >= 5 && (row.IsDBNull(4) || row.GetString(4) != (i == 5 ? "0" : "1")))
+                    throw new InvalidDataException("MariaDB account column structure differs");
+            }
+            if (row.Read()) throw new InvalidDataException("MariaDB account has unexpected columns");
+        }
+        command.CommandText = "SELECT INDEX_NAME,COLUMN_NAME,NON_UNIQUE,SUB_PART FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='accounts' ORDER BY INDEX_NAME,SEQ_IN_INDEX";
+        using (var row = command.ExecuteReader())
+        {
+            foreach (var expected in new[] { (Name: "PRIMARY", Column: "__r95_rowid"), (Name: "uq_accounts_account_id", Column: "account_id") })
+                if (!row.Read() || row.GetString(0) != expected.Name || row.GetString(1) != expected.Column || row.GetInt32(2) != 0 || !row.IsDBNull(3))
+                    throw new InvalidDataException("MariaDB account identity index differs");
+            if (row.Read()) throw new InvalidDataException("MariaDB account has unexpected identity indexes");
+        }
+        command.CommandText = "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='accounts'";
+        if (command.ExecuteScalar() is not "InnoDB") throw new InvalidDataException("MariaDB account transactional engine differs");
+    }
+
+    internal override DbConnection Open()
+    {
+        var db = new MySqlConnection(connectionString);
+        try
+        {
+            db.Open();
+            using var settings = db.CreateCommand();
+            settings.CommandText = "SET SESSION sql_mode='STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'";
+            settings.ExecuteNonQuery();
+            return db;
+        }
+        catch (MySqlException error)
+        {
+            db.Dispose();
+            throw new InvalidDataException("MariaDB account connection failed, provider code " + error.Number);
+        }
+    }
+
+    internal override object AccountValue(string account) => new UTF8Encoding(false, true).GetBytes(account);
+    internal override AccountWriteLease BeginWrite(DbConnection connection, string action) =>
+        new(connection.BeginTransaction(IsolationLevel.ReadCommitted));
+
+    internal override bool IsAccountCreateConflict(DbException error) => error is MySqlException { Number: 1062 } duplicate &&
+        (duplicate.Message.Contains("for key 'uq_accounts_account_id'", StringComparison.Ordinal) ||
+         duplicate.Message.Contains("for key 'accounts.uq_accounts_account_id'", StringComparison.Ordinal));
+}

@@ -28,4 +28,6 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 
 `selftest-maria`在指定隔离MariaDB中验证运输/恢复、篡改/重复目标拒绝、表级晚失败及账本回滚、主键漂移、一致快照、1205主动整笔回滚和1213单胜者提交。它不启动游戏或验证游戏owner/GM/玩法。
 
+`import-accounts`从已验数据包迁入新的`r95_accounts_<run id>`，只接受v214已知账号DDL/键/类型；源DDL变化先复审。保留账号UTF-8字节、NULL、凭据BLOB、整数及rowid；数据与`account_verified`阶段在同事务提交，回读有类型摘要相等后写receipt。MariaDB中的账号ID采用完整LONGBLOB唯一键，保留BINARY及NULL语义。目标另有physical_revision=1、account_only范围/来源/映射元数据；不供整个游戏启动。该范围是逐表运行适配的首批，不能把其余业务表标为已迁入。
+
 源码及发布程序遵循仓库[第三方声明](../../THIRD-PARTY-NOTICES.md)。Linux发布在本机执行，目标只运行已构建产物。后续最终schema、存储适配与切换边界见[迁移设计](../../Docs/开发/MariaDB迁移设计.md)。

@@ -50,6 +50,21 @@ public static class ServerApplication
             Console.WriteLine(ServerCommand.Usage);
             return 0;
         }
+        if (command.Kind == ServerCommandKind.AccountStorageTest)
+        {
+            try
+            {
+                await AccountStorageProviderTests.RunAsync(command.Arguments.Length == 0 ? null : command.Arguments[0]);
+                return 0;
+            }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                // 驱动异常可能含配置或SQL参数；此诊断入口只输出分类和合成断言信息。
+                Console.Error.WriteLine(JsonSerializer.Serialize(new { State = "account_storage_failed", Type = error.GetType().Name,
+                    Assertion = error is InvalidOperationException ? error.Message : null }));
+                return 1;
+            }
+        }
         if (command.Kind == ServerCommandKind.MapGeometryGolden)
         {
             MapGeometryTests.RunDungeonGolden(command.Arguments[0], command.Arguments[1], command.Arguments[2]);
