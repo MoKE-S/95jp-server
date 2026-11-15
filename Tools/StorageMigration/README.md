@@ -1,0 +1,31 @@
+定级：一级（离线存档运输、逐表提交和恢复身份）。
+
+# 离线存档保全工具
+
+将冻结SQLite副本导出为有类型的数据包，经独立MariaDB运输schema回读，再恢复为全新SQLite。`stage_only`目标没有游戏业务约束，不能配置成游戏存储或作为正式切库依据。当前不提供运行中游戏库迁移或任意MariaDB业务新进度的逆向导出。
+
+从仓库根构建和运行：
+
+```text
+dotnet build Tools/StorageMigration/StorageMigration.csproj -c Release --nologo -m:1
+dotnet Tools/StorageMigration/bin/Release/net10.0/StorageMigration.dll --help
+dotnet Tools/StorageMigration/bin/Release/net10.0/StorageMigration.dll selftest --output <全新测试目录>
+```
+
+CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录。输入有非空WAL、指纹不符、无rowid表、视图或保留名称时拒绝本次导出。支持普通列、生成列、NULL、Int64、有效UTF-8、BLOB和REAL；每字段上限64MiB。列序、rowid、存储类型、原DDL、索引/触发器和序列水位保存在数据包中。REAL及混合类型列采用带类型二进制运输；整数不经过浮点数。
+
+`stage`、`verify-stage`、`restore-stage`读取私有连接JSON：
+
+```json
+{"ConnectionString":"<隔离数据库连接串>","Purpose":"isolated-r95-migration"}
+```
+
+连接材料不放命令行或Git。迁移账户需要创建任务独立schema及其中的表/数据；这不代表游戏运行账户权限已验。工具只创建`r95_stage_<随机run id>`，拒绝已有schema，不执行DROP DATABASE或重放旧run。每表数据及其行数/摘要账本同事务提交；失败保留DDL、已提交表和`copying`状态供检查，不能标记通过。DDL及提交结果不明时不自动删除目标或重放。
+
+回读采用一致只读快照，核对manifest、实际表/列/主键、逐表账本、行数及含rowid的有类型摘要。运输schema另含两张内部元数据表，因此源264表在目标中为264运输表加2元数据表；内部`sqlite_sequence`仅作原序列数据运输。
+
+`restore-package`直接从包恢复；`restore-stage`只从已核对的MariaDB快照取值。恢复仅写新目录和新库，先建原表、导入历史值/rowid、恢复sequence，再建显式索引及触发器，避免重放历史触发器。生成列由原DDL计算并逐值比较。保留`user_version`/`application_id`，完整性、外键、结构及值核对通过后才写receipt。恢复库不承诺字节SHA与源文件相同。
+
+`selftest-maria`在指定隔离MariaDB中验证运输/恢复、篡改/重复目标拒绝、表级晚失败及账本回滚、主键漂移、一致快照、1205主动整笔回滚和1213单胜者提交。它不启动游戏或验证游戏owner/GM/玩法。
+
+源码及发布程序遵循仓库[第三方声明](../../THIRD-PARTY-NOTICES.md)。Linux发布在本机执行，目标只运行已构建产物。后续最终schema、存储适配与切换边界见[迁移设计](../../Docs/开发/MariaDB迁移设计.md)。
