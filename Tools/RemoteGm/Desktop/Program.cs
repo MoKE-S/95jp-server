@@ -96,8 +96,8 @@ internal sealed class MainWindow:Window
     readonly TextBlock status=new(){Text="尚未连接",VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(12,0,0,0)};
     readonly TextBox amplifyValue=new(){Width=70,Margin=new Thickness(6,0,8,0),ToolTip="发增幅装备时必填1–65535，独立于原托盘的增幅等级；不推算自动公式"};
     readonly TextBox serverAddress=new(){Text="103.236.89.231",Width=185,Margin=new Thickness(6,0,8,0)};
-    readonly TextBox serverPort=new(){Text="23105",Width=65,Margin=new Thickness(6,0,8,0)};
-    readonly PasswordBox adminPassword=new(){Width=180,Margin=new Thickness(6,0,8,0)};
+    readonly TextBox serverPort=new(){Text="23105",Width=100,Margin=new Thickness(6,0,8,0)};
+    readonly PasswordBox adminPassword=new(){Width=220,Margin=new Thickness(6,0,8,0),Padding=new Thickness(10,6,10,6),VerticalContentAlignment=VerticalAlignment.Center};
     readonly bool legacySsh;
     readonly ContentControl body=new();
     readonly Button connect=new(){Content="连接",Padding=new Thickness(16,5,16,5)};
@@ -110,6 +110,12 @@ internal sealed class MainWindow:Window
     {
         this.localTestConfig = localTestConfig;this.legacySsh=legacySsh;
         Title=localTestConfig is null ? "魔界大战95 GM" : "魔界大战95 GM · 隔离试用（不是现服）";Width=1440;Height=960;MinWidth=1100;MinHeight=720;
+        // 定级：二级。宿主不经过原App入口，须自行补齐窗口和口令框的深色底色。
+        Background=new SolidColorBrush(Color.FromRgb(7,21,33));
+        Foreground=new SolidColorBrush(Color.FromRgb(224,237,255));
+        adminPassword.Background=new SolidColorBrush(Color.FromRgb(16,38,56));
+        adminPassword.Foreground=Foreground;
+        adminPassword.BorderBrush=new SolidColorBrush(Color.FromRgb(42,81,110));
         var dock=new DockPanel();var bar=new WrapPanel{Orientation=Orientation.Horizontal,Margin=new Thickness(12)};
         var browse=new Button{Content="选择…",Margin=new Thickness(0,0,8,0),Padding=new Thickness(10,5,10,5)};
         browse.Click+=(_,_)=>{var dialog=new Microsoft.Win32.OpenFileDialog{Title="选择95远程GM连接配置",Filter="连接配置|*.json"};if(dialog.ShowDialog(this)==true)profilePath.Text=dialog.FileName;};
@@ -138,9 +144,17 @@ internal sealed class MainWindow:Window
             Loaded += async (_,_) => await ConnectAsync();
         }
         string location=Path.Combine(AppContext.BaseDirectory,"profile-location.txt");if(legacySsh&&localTestConfig is null&&File.Exists(location))profilePath.Text=File.ReadAllText(location).Trim();
-        body.Content=new TextBlock{Text="输入服务器、端口和管理口令后连接。",Margin=new Thickness(28),FontSize=18};
+        body.Content=ConnectionPrompt();
         connect.Click+=async(_,_)=>await ConnectAsync();disconnect.Click+=async(_,_)=>{if(busy)return;busy=true;try{await DisconnectAsync();status.Text="已断开，可重新连接";}catch{status.Text="连接正在退出，请稍后重试";}finally{busy=false;}};
         Closing+=async(_,e)=>{if(closing)return;e.Cancel=true;if(busy){windowLifetime.Cancel();status.Text="等待当前连接结束后关闭";return;}closing=true;windowLifetime.Cancel();try{await DisconnectAsync();}catch{}Close();Application.Current.Shutdown();};
+    }
+    static FrameworkElement ConnectionPrompt()
+    {
+        var text=new StackPanel();
+        text.Children.Add(new TextBlock{Text="连接魔界大战95 GM",FontSize=24,FontWeight=FontWeights.SemiBold,Margin=new Thickness(0,0,0,14)});
+        text.Children.Add(new TextBlock{Text="在上方填写服务器地址、端口和管理口令，点击“连接”。",FontSize=16,TextWrapping=TextWrapping.Wrap});
+        text.Children.Add(new TextBlock{Text="连接成功后显示角色列表和管理页面。",FontSize=14,Margin=new Thickness(0,10,0,0),TextWrapping=TextWrapping.Wrap});
+        return new Border{Child=text,Padding=new Thickness(24),Margin=new Thickness(28),CornerRadius=new CornerRadius(8),VerticalAlignment=VerticalAlignment.Top,Background=new SolidColorBrush(Color.FromRgb(16,38,56))};
     }
     async Task ConnectAsync()
     {
