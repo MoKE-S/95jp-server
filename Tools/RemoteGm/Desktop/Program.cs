@@ -19,6 +19,7 @@ internal static class Program
         try
         {
             var app=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
+            GmTool95CN.RuntimeLog.LauncherDataDirectory=()=>Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"MoJie95GM","resources");
             app.Resources.MergedDictionaries.Add(ThemeManager.CreateResources("dark"));
             foreach(string path in new[]{"themes/controls","themes/datecontrols","themes/mojiestyles","views/mojieshared","views/mojiegranttray","views/mojiegrantpages","views/mojiepages1","views/mojiepages2","views/mojieserverpages","views/mojieaccounts","views/mojiedropcontrol","views/mojiecharacterdetails","views/mojiemonsterai","views/mojiehelp"})
                 app.Resources.MergedDictionaries.Add(new ResourceDictionary {Source=new Uri("pack://application:,,,/95JP-Launcher;component/"+path+".xaml")});
@@ -100,6 +101,7 @@ internal sealed class MainWindow:Window
     readonly PasswordBox adminPassword=new(){Width=220,Margin=new Thickness(6,0,8,0),Padding=new Thickness(10,6,10,6),VerticalContentAlignment=VerticalAlignment.Center};
     readonly bool legacySsh;
     readonly ContentControl body=new();
+    readonly TextBox localClient=new(){Width=580,IsReadOnly=true,Margin=new Thickness(8,0,8,0),ToolTip="本机客户端的Script.pvf与ImagePacks2仅供图标和外观预览；不会上传。"};
     readonly Button connect=new(){Content="连接",Padding=new Thickness(16,5,16,5)};
     readonly Button disconnect=new(){Content="断开",Margin=new Thickness(6,0,0,0),Padding=new Thickness(16,5,16,5)};
     readonly CancellationTokenSource windowLifetime=new();
@@ -137,6 +139,20 @@ internal sealed class MainWindow:Window
             adminPassword.KeyDown+=async(_,e)=>{if(e.Key==System.Windows.Input.Key.Enter)await ConnectAsync();};
         }
         bar.Children.Add(connect);bar.Children.Add(disconnect);bar.Children.Add(new TextBlock{Text="异次元基础值",Margin=new Thickness(14,0,0,0),VerticalAlignment=VerticalAlignment.Center});bar.Children.Add(amplifyValue);bar.Children.Add(status);DockPanel.SetDock(bar,Dock.Top);dock.Children.Add(bar);dock.Children.Add(body);Content=dock;
+        var resources=new WrapPanel{Margin=new Thickness(12,0,12,10)};
+        resources.Children.Add(new TextBlock{Text="本机资源",VerticalAlignment=VerticalAlignment.Center});
+        string? foundClient=LocalResourceProfile.FindClient();
+        localClient.Text=foundClient is null?"未配置，请选择客户端目录":Path.GetRelativePath(AppContext.BaseDirectory,foundClient);
+        resources.Children.Add(localClient);
+        var chooseClient=new Button{Content="选择客户端…",Padding=new Thickness(12,5,12,5)};
+        chooseClient.Click+=(_,_)=>
+        {
+            var dialog=new Microsoft.Win32.OpenFolderDialog{Title="选择包含Script.pvf和ImagePacks2的客户端目录"};
+            if(dialog.ShowDialog(this)!=true)return;
+            try{LocalResourceProfile.Save(dialog.FolderName);localClient.Text=Path.GetRelativePath(AppContext.BaseDirectory,dialog.FolderName);status.Text="本机资源已保存，重新连接后使用";}
+            catch(IOException e){status.Text=e.Message;}
+        };
+        resources.Children.Add(chooseClient);DockPanel.SetDock(resources,Dock.Top);dock.Children.Insert(dock.Children.Count-1,resources);
         if (localTestConfig is not null)
         {
             profilePath.Text = localTestConfig; profilePath.IsReadOnly = true; browse.IsEnabled = false;
@@ -185,7 +201,8 @@ internal sealed class MainWindow:Window
                 accessKey=adminPassword.Password;certificatePin=profile.CertificateSha256;
             }
             handler=new BridgeHandler(origin,accessKey,certificateSha256:certificatePin){AmplifyBaseValue=()=>Dispatcher.Invoke(()=>int.TryParse(amplifyValue.Text,out int value)?(int?)value:null)};await handler.ConnectAsync(windowLifetime.Token);
-            api=new MoJieApi(handler,origin.ToString());var currentHandler=handler;
+            string? client=LocalResourceProfile.FindClient();
+            api=new MoJieApi(client is null?handler:new LocalPreviewHandler(origin,handler,client),origin.ToString());var currentHandler=handler;
             currentHandler.UncertainWrite=()=>Dispatcher.InvokeAsync(()=>{if(ReferenceEquals(handler,currentHandler))status.Text="写入结果未确认；请刷新核对，未自动重试";});
             typeof(MoJieApi).GetProperty("SessionCurrent",System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic)!.SetValue(api,(Func<bool>)(()=>currentHandler.Current));
             shell=new MoJieShell(api,false);shell.OpenSettings=()=>{if(legacySsh)profilePath.Focus();else serverAddress.Focus();status.Text="请在窗口顶部设置管理连接";};

@@ -75,6 +75,14 @@ app.Use(gate.Invoke);
 app.Run(async ctx=>{
  try{
   string path=ctx.Request.Path.Value??"";
+  if(path=="/api/v3/character-appearance"&&ctx.Request.Method=="GET")
+  {
+   string id=ctx.Request.Query["id"].ToString();int split=id.IndexOf(':');
+   if(split<=0||split==id.Length-1){ctx.Response.StatusCode=400;await ctx.Response.WriteAsJsonAsync(new{success=false,error="角色标识无效"});return;}
+   using var source=await gameOwner.GetAsync("/api/characters/"+Uri.EscapeDataString(id[..split])+"/"+Uri.EscapeDataString(id[(split+1)..])+"/appearance",ctx.RequestAborted);
+   ctx.Response.StatusCode=(int)source.StatusCode;ctx.Response.ContentType="application/json";
+   await source.Content.CopyToAsync(ctx.Response.Body,ctx.RequestAborted);return;
+  }
   if (path == "/api/v3/honor" && ctx.Request.Method is "GET" or "POST")
   { await (await honorOwner.HandleAsync(ctx)).ExecuteAsync(ctx); return; }
   if (path == "/api/v3/character/limits" && ctx.Request.Method is "GET" or "POST")

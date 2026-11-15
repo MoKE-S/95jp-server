@@ -4,6 +4,8 @@
 
 当前命令行、管理端口及网页均属于开发调试工具。面向用户的独立 GM 工具将在邮件系统实现后另行提供。
 
+`GET /api/characters/{account}/{name}/appearance`仅在管理监听提供角色外观元数据，复用只读`appearance`命令和原账号owner，返回实际穿戴、克隆外形来源及武器幻化，不加载NPK或在服务端生成图片。独立GM可用这些数据配合本机PVF/NPK渲染；本机资源只供展示，不替代服务端资产校验。
+
 荣誉等级使用`account <账号> proficiency <角色名> <角色ID> [等级0–289]`，省略等级只读，带等级设置该级且经验归零。账号owner内核角色ID，提交事务复核revision与原熟练度，只修改熟练度和角色revision；同值不写入。目标角色在游戏中时拒绝，先回选角；缺少副本附属状态时不补造attempt/object key，需先按存档恢复流程核对。HTTP查询为`GET /api/characters/{account}/{name}/proficiency?characterId=...`，写入为`POST /api/proficiency`（Account、Name、CharacterId、Level、Confirm=true，沿原管理来源与确认头边界）。独立GM桥只读解析身份后调用游戏接口，不自行写SQLite。
 
 容量设置使用`account <账号> capacity <角色名> <角色ID> [vault|account-cargo|bag|avatar|gold-limit|auction-limit]`，省略操作只读，带操作将对应项设到上限：个人金库264、账号金库240、背包扩展24、装扮扩展315，携带金币与拍卖上限2147483647。复用库存提交/审计及角色与账号仓库revision，同值不提交，不改变物品或实际货币。个人项要求目标未选中，账号金库项要求整个账号处于选角，防止其他已选角色继续使用共享仓库旧快照。HTTP查询为`GET /api/characters/{account}/{name}/capacity?characterId=...`，写入为`POST /api/capacity`（Account、Name、CharacterId、Op、Confirm=true），保留管理来源与确认头限制。

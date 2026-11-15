@@ -26,6 +26,8 @@ WPF只在Windows运行；桥在Linux的能力需对应最新产物隔离验证�
 
 ## 连接与写入合同
 
+桌面“本机资源”选择同时包含Script.pvf及ImagePacks2的客户端根目录；默认尝试程序旁的“魔界大战95客户端”。local-resources.json保存相对路径，变更后重新连接应用。支援兵、物品图标、宠物及角色外观/动作帧在本机读取PVF/NPK；角色只经认证桥获取穿戴与克隆来源元数据，不传PNG、不上传资源。资源渲染串行，图片缓存最多128项/32MiB，按连接持有资源；角色图片缓存还绑定本次穿戴快照，取消后不发布旧图。未接入的目录查询仍沿远端接口，管理写入全部走原认证桥。本机资源版本用于展示，服务端保持独立合法性校验。更换PVF/NPK后重新连接以释放旧资源并重新读取。
+
 游戏GM内部接口不对公网发布，桥与游戏共享网络命名空间，经127.0.0.1访问游戏管理接口。公开的仅是认证后的HTTPS桥；DirectTls模式缺证书拒绝启动，不回退成明文HTTP。管理口令、nonce/HMAC、桥实例和游戏ready身份共同绑定会话，不放宽游戏管理来源、不伪造Forwarded。没有远端桥或实例变化时可以重新连接，不能假报已连。
 
 桌面同目录的direct-connection.json只含Host、Port、CertificateSha256，不含管理口令。客户端只在本连接接受固定指纹且有效期内的证书，不放宽全局TLS；指纹不匹配在发送认证材料前拒绝。口令由用户在PasswordBox输入，不写入连接文件、URL或普通日志。桥的AccessKey、CertificatePath和CertificatePassword在仓库外私有配置中，DataDir、GameReadyPath与ExpectedCommit须对应同一真实实例。证书续期需更新客户端身份配置。

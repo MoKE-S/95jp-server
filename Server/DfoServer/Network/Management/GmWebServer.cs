@@ -169,6 +169,7 @@ internal static partial class GmWebServer
                 "mails" => $"account {account} mails {name}",
                 "wallet" => $"account {account} wallet {name}",
                 "summary" => $"account {account} show {name}",
+                "appearance" => $"account {account} appearance {name}",
                 "quests" => $"account {account} quests {name}",
                 "skills" => $"account {account} skills {name}",
                 "stats" => $"account {account} stats {name}",
