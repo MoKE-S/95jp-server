@@ -62,10 +62,12 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal Guid AntonDungeonDisplayInstance { get; set; }
     // 符号2的重复1会重新播火山字幕；仅记录本人连接实际写出的值。
     internal (Guid Instance, int Value)? AntonMeteoDisplay { get; set; }
-    // 当前连接、当前实例最多6个影片符号；发送FIFO确认后更新。
+    // 当前连接、当前实例最多6个影片符号与8个孵化召唤符号；发送FIFO确认后更新。
     internal Guid AntonMovieDisplayInstance { get; set; }
     internal (Guid Instance, long Event) AntonKillAllDisplay { get; set; }
     internal Dictionary<int, long> AntonMovieDisplays { get; } = [];
+    internal Guid AntonHatcheryDisplayInstance { get; set; }
+    internal Dictionary<int, long> AntonHatcheryDisplays { get; } = [];
     internal System.Collections.Immutable.ImmutableDictionary<ushort, int> FiendwarUsers { get; set; } = System.Collections.Immutable.ImmutableDictionary<ushort, int>.Empty;
     internal System.Collections.Immutable.ImmutableDictionary<int, DfoServer.Game.Raids.FiendwarUnit> FiendwarEnemies { get; set; } = System.Collections.Immutable.ImmutableDictionary<int, DfoServer.Game.Raids.FiendwarUnit>.Empty;
     internal System.Collections.Immutable.ImmutableDictionary<int, DfoServer.Game.Raids.FiendwarUnit> FiendwarMonsters { get; set; } = System.Collections.Immutable.ImmutableDictionary<int, DfoServer.Game.Raids.FiendwarUnit>.Empty;
@@ -73,6 +75,14 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     // 597仅记录当前实例实际写出的秒数；读写均沿本人owner，排队但失效的快照不占展示资格。
     internal (Guid Instance, uint Remaining)? FiendwarRemainingDisplay { get; set; }
     internal (Guid Instance, long Sequence)? FiendwarSupportDisplay { get; set; }
+    // 仅八个设施符号81–88；沿发送泵本人owner记录实际写帧结果，START成功后重新同步。
+    internal Guid FiendwarFacilityDisplayInstance { get; set; }
+    internal Dictionary<int, int> FiendwarFacilityDisplays { get; } = [];
+    internal void ResetFiendwarFacilityDisplay()
+    {
+        FiendwarFacilityDisplayInstance = Guid.Empty;
+        FiendwarFacilityDisplays.Clear();
+    }
     // 仅当前实例的五个原生影片符号和实际区域；FIFO写帧成功后才确认事件代。
     internal Guid FiendwarEventDisplayInstance { get; set; }
     internal Dictionary<int, long> FiendwarMovieDisplays { get; } = [];
