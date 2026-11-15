@@ -204,7 +204,12 @@ public static class ServerApplication
                 return 0;
             }
 
-            var geometry = Load("Common map geometry", () => DfoServer.GameWorld.Maps.MapGeometryConfig.ReadFile(Path.Combine(options.DataDirectory, "DisplayCompat.world.json")));
+            var geometry = Load("Common map geometry", () =>
+            {
+                if (options.DisplayWorldPath is not null && !File.Exists(options.DisplayWorldPath))
+                    throw new FileNotFoundException("Selected display world resource is missing.", options.DisplayWorldPath);
+                return DfoServer.GameWorld.Maps.MapGeometryConfig.ReadFile(options.EffectiveDisplayWorldPath);
+            });
             var towns = Load("Town resources", () => TownCatalog.Load(pvf, geometry, options.EpicRoad2019Enabled));
             if (command.Kind == ServerCommandKind.InspectTowns)
             {
@@ -265,7 +270,7 @@ public static class ServerApplication
             if (command.Kind == ServerCommandKind.Serve) SqliteDatabaseBootstrap.EnableRuntimePooling();
             var repository = Load("Database initialization", () => new CharacterRepository(Path.Combine(options.DataDirectory, "game.db"), quests,
                 adventureCatalog, growthCatalog, guildDungeonMileage: itemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions,
-                promotionCommitLease: promotionConfiguration.AcquireCommitLease));
+                promotionCommitLease: promotionConfiguration.AcquireCommitLease, rewardItems: itemResources.Items));
             log?.Write("startup", new { Stage = "Database schema", State = "complete", Version = SqliteMigrations.CurrentVersion,
                 Commit = ServerBuildInfo.ShortCommit });
             if (command.Kind == ServerCommandKind.Serve)

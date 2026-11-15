@@ -222,6 +222,8 @@ internal sealed partial class DungeonHandler
             // 86结果选图语义映射至95已有27场景边界，不把团本选择投影为普通副本列表。
             if (notice.Kind == PartyDungeonNoticeKind.ResultSelection && notice.SceneTransition)
                 await context.Notify(NotiPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionNotice(), "anton_result_selection_scene", Guard);
+            if (notice.Kind == PartyDungeonNoticeKind.ResultSelection)
+                await TownProjection.PublishExitEnterCountsAsync(context, selection.EnterCounts, Guard);
             if (notice.Kind != PartyDungeonNoticeKind.RaidSelection && notice.Option == 0)
                 await GriefTowerProjection.SelectionNoticeAsync(context, notice.LegendDungeon, "party_selection_notice", Guard);
             return;
@@ -469,6 +471,7 @@ internal sealed partial class DungeonHandler
             session => session.CaptureRaidDeathEligibility((ushort)key), observeRaidDeath);
         if (strongwayProjection is not null) await strongwayProjection.DeathAsync(results);
         await PartyDungeonProjection.PublishAsync(results);
+        if (strongwayProjection is not null) await strongwayProjection.ClearedAsync(results);
         return CommandResult.Handled;
     }
 

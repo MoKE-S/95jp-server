@@ -36,17 +36,18 @@ internal static class ServerRuntime
     // 超时空之战的世界地图次数显示用；PVF 缺这份表时不下发，解析失败照常报错。
     static DungeonIncountCatalog? LoadIncounts(PvfArchive pvf) => pvf.Contains(DungeonIncountCatalog.Path) ? DungeonIncountCatalog.Load(pvf) : null;
 
-    // 网吧身份默认开：数据目录没有 pc-room.json 即为开，线上重启自动恢复为开；显式 {"enabled":false} 才关闭。
-    // TCP 夹具在临时数据目录写入该文件，避免线上默认值改写既有的选角、经验和虚弱断言。
-    static bool PremiumPcRoomDefault(string dataDirectory)
+    // 网吧身份默认关闭：缺少 pc-room.json 或未显式启用时为关；仅 pc-room.json 为 {"enabled":true} 时开启。
+    internal static bool PremiumPcRoomDefault(string dataDirectory)
     {
         string path = Path.Combine(dataDirectory, "pc-room.json");
-        if (!File.Exists(path)) return true;
+        if (!File.Exists(path)) return false;
         try
         {
             using var document = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
-            return !(document.RootElement.TryGetProperty("enabled", out var enabled) &&
-                enabled.ValueKind == System.Text.Json.JsonValueKind.False);
+            if (document.RootElement.ValueKind != System.Text.Json.JsonValueKind.Object)
+                throw new InvalidDataException("pc-room.json 必须是 JSON 对象：" + path);
+            return document.RootElement.TryGetProperty("enabled", out var enabled) &&
+                enabled.ValueKind == System.Text.Json.JsonValueKind.True;
         }
         catch (System.Text.Json.JsonException error)
         {
@@ -145,7 +146,6 @@ internal static class ServerRuntime
         var online = new OnlineSessionDirectory(gameCache);
         var social = new Game.Social.SocialService(repository, online);
         var socialProjection = new SocialProjection(social, repository);
-        var parties = new Game.Party.PartyService(repository, clock, gameCache, guideStore: repository);
         var trades = new Game.Trade.TradeRegistry();
         var tradeHandler = new TradeHandler(trades, online, itemResources.Items, itemResources.GoldLimits, log);
         var pvpRatingCatalog = new GameWorld.Pvp.PvpRatingCatalog(pvf);
@@ -167,7 +167,7 @@ internal static class ServerRuntime
         var noticeSender = new GmNoticeSender(online);
         var accounts = new AuthenticationService(new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db")));
         accounts.EnsureDevelopmentAccount();
-        // 网吧身份线上默认常开：本进程启动即为开，重启后自动恢复为开；GM 的 pc-room on/off 只改当前进程（不落盘）。
+        // 网吧身份默认关闭：仅当数据目录 pc-room.json 显式配置 {"enabled":true} 时默认开启；GM 的 pc-room on/off 只改当前进程（不落盘）。
         var supportStore = new Game.Settings.SupportCompanionStore(options.DataDirectory);
         var fatigueStore = new AccountFatigueStore(options.DataDirectory);
         var adventurerStore = new AdventurerBenefitStore(options.DataDirectory);
@@ -178,6 +178,8 @@ internal static class ServerRuntime
             _ = itemResources.Items.Get(reward.ItemId);
         var returningAntiEvil = new Game.Characters.CharacterAntiEvil(itemResources.Items, new(pvf),
             itemResources.RecoveryConsumables, clock, itemResources.Contracts, sets: new(pvf));
+        var parties = new Game.Party.PartyService(repository, clock, gameCache, guideStore: repository,
+            inviteAntiEvil: returningAntiEvil.Compute);
         repository.ConfigureReturningAdventurers(returningCatalog, adventurerBenefits, returningAntiEvil.Compute, clock);
         var debugSettings = new GameDebugSettings(supportStore.Read(), supportStore.Write,
             fatigueStore.Read(), fatigueStore.Write) { PremiumPcRoom = PremiumPcRoomDefault(options.DataDirectory),
@@ -526,6 +528,10 @@ internal static class ServerRuntime
         log.Write("startup", new { Stage = "Prey raid modes", Guide = preyReady, Team = preyTeamReady,
             TeamIssues = raidCatalog.Find(3)?.Resources?.PreyTeam?.Issues.Select(issue => new { issue.Code, issue.Path, issue.TokenIndex, issue.Detail }).ToArray() });
         bool fiendwarReady = raidCatalog.Find(2)?.Resources is { ResourcesReady: true, EntryCatalog.Ready: true, Fiendwar: not null };
+        var fiendwarRooms = lukeObjectRooms ?? (fiendwarReady ? DungeonRoomCatalog.Load(pvf, towns.Geometry) : null);
+        var fiendwarFacilities = fiendwarReady ? StartupStage.Run(log, "Fiendwar facility catalog", () =>
+            new GameWorld.Raids.FiendwarFacilityCatalog(raidCatalog.Find(2)!.Resources!.Fiendwar!,
+                raidCatalog.Find(2)!.Resources!.EntryCatalog!, fiendwarRooms!)) : null;
         var fiendwarRun = fiendwarReady ? new Game.Raids.FiendwarDungeonService(raidRegistry, parties, raidCatalog.Find(2)!.Resources!.EntryCatalog!, raidCatalog.Find(2)!.Resources!.FiendwarGuide?.EntryCatalog) : null;
         var fiendwarRewards = fiendwarReady ? new Game.Raids.FiendwarRewards(raidCatalog.Find(2)!.Resources!.Fiendwar!, itemResources.Items, itemResources.Boosters, raidCatalog.Find(2)!.Resources!.FiendwarGuide?.Fiendwar) : null;
         if (fiendwarRewards is not null) _ = fiendwarRewards.Create(false);
@@ -574,7 +580,7 @@ internal static class ServerRuntime
         var pvpRecords = new Game.Pvp.PvpRecordQuery(repository, repository);
         var raidStart = new Game.Raids.AntonRaidStart(raidRegistry, parties, repository, towns, itemResources.EpicPieces, clock, raidSettings.AntonPhaseProgressEnabled, antonRewards,
             raidSettings.AntonPhaseProgressEnabled || preyReady || preyTeamReady || fiendwarReady ? lukeTimers : null,
-            preyRewards, fiendwarRewards, fiendwarMazeRandom, preyTeamRewards, dropControl.Settings, incounts)
+            preyRewards, fiendwarRewards, fiendwarMazeRandom, preyTeamRewards, dropControl.Settings, incounts, fiendwarFacilities)
 #if DEBUG
             { DebugIgnorePreyEntryLimits = true, DebugIgnorePreyRewardLimits = true }
 #endif
@@ -603,7 +609,7 @@ internal static class ServerRuntime
         var auctionCategories = new Game.Auction.AuctionCategoryResolver(itemResources.Items);
         var auctions = new Game.Auction.AuctionService(repository, auctionCategories,
             itemResources.Items, itemResources.EpicPieces, Network.Builders.AuctionPackets.ItemEntrySnapshot,
-            Network.Builders.AuctionPackets.ItemCoreFromEntry);
+            Network.Builders.AuctionPackets.ItemCoreFromEntry, itemResources.GoldLimits);
         if (options.AuctionSeedCount > 0)
         {
             // 建库与迁移由上面的 CharacterRepository 构造完成，种子在开始监听之前写入。
@@ -650,7 +656,7 @@ internal static class ServerRuntime
         {
             selectionDungeons = dungeonCatalog;
             assaultMode = StartupStage.Run(log, "Assault mode catalog", () => AssaultModeCatalog.Load(pvf, dungeonCatalog));
-            var rooms = StartupStage.Run(log, "Dungeon room catalog", () => lukeObjectRooms ?? DungeonRoomCatalog.Load(pvf, towns.Geometry));
+            var rooms = StartupStage.Run(log, "Dungeon room catalog", () => fiendwarRooms ?? DungeonRoomCatalog.Load(pvf, towns.Geometry));
             operationHope = StartupStage.Run(log, "Operation Hope catalog", () => OperationHopeCatalog.Load(pvf,dungeonCatalog,quests,rooms));
             tutorialScenes ??= new TutorialScenes(pvf, tutorials, dungeonCatalog);
             questRooms = rooms;
@@ -995,7 +1001,7 @@ internal static class ServerRuntime
                 amplification: new InventoryAmplifyUpgradeService(itemResources.Items, itemResources.AmplifyUpgrades, itemResources.Enhancements,
                     itemResources.Disjoint, itemResources.GoldLimits, itemResources.EpicPieces, clock: clock,
                     consumables: itemResources.RecoveryConsumables)), inventoryProjection, log,
-                guildNpcBenefitService, upgradeAnnouncements),
+                guildNpcBenefitService, upgradeAnnouncements, events),
             new AmplificationHandler(new InventoryAmplificationService(itemResources.Items, itemResources.Amplifications,
                 itemResources.Enhancements, clock), inventoryProjection, log),
             new CreatureSkinHandler(skinService, inventoryProjection, log),

@@ -794,6 +794,13 @@ internal sealed partial class TcpPeer : IDisposable
         TestCheck.That(packet.Kind == 0 && fixture is not null && Id != 0, "在线日切通知必须属于当前测试角色");
         switch (packet.Opcode)
         {
+            case 2:
+                TestCheck.That(packet.Body.Length > 36 && U16(packet.Body, 1) == 1 &&
+                    (packet.Body[0] == 0 && packet.Body.Length > 134 && U16(packet.Body, 121) == Id ||
+                     packet.Body[0] == 1 && U16(packet.Body, 22) == Id && U32(packet.Body, 32) > 0 &&
+                     (long)U32(packet.Body, 32) + 36 < packet.Body.Length),
+                    "日切外观及属性刷新包含完整本人Actor或Player，频道仍由统一读帧校验");
+                break;
             case 36:
                 var fatigue = fixture!.Query("SELECT f.used,f.maximum,f.used_maximum,COALESCE(b.buff,0),f.context_auxiliary FROM character_fatigue f LEFT JOIN character_fatigue_battery b ON b.character_id=f.character_id WHERE f.character_id=$p0", Id).Single();
                 TestCheck.Bytes(packet.Body, Build(w => { foreach (var field in fatigue) w.Write(checked((ushort)Convert.ToInt64(field))); }), "在线疲劳通知与已提交余额一致");
@@ -1471,6 +1478,14 @@ internal sealed partial class TcpPeer : IDisposable
             ReadSceneInitialization();
         Mailbox = mails.ToArray();
         WirePacket[] packets = [.. prefix, .. middle, .. tail];
+        if (fixture is not null)
+        {
+            var privilege = fixture.Query("SELECT started_at,expires_at FROM character_privilege_service WHERE character_id=$p0", Id);
+            bool activePrivilege = privilege.Length != 0 && Convert.ToInt64(privilege[0][0]) <= UnixTime &&
+                UnixTime < Convert.ToInt64(privilege[0][1]);
+            TestCheck.That(packets[2].Body[93] == (activePrivilege ? 1 : 0),
+                "首次选角与重登Actor的礼遇图标位对应已保存的真实资格");
+        }
         TestCheck.That(U32(packets[2].Body, 115) == (weaponSkins?.Selected ?? 0),
             "首次入城及重连Actor恢复独立武器幻化，不以Player的仓库选择组代替场景字段");
         ActorAdventureName = DecodeActorAdventureName(packets[2].Body);
@@ -1576,18 +1591,20 @@ internal sealed partial class TcpPeer : IDisposable
                 }
                 TestCheck.That(zlib.ReadByte() == -1, "事件108解压不得超32768B");
                 EventInfoPayload = bounded[..length];
+                byte[] legacyEvents = ActivityCalendarWireChecks.LegacyDirectory(EventInfoPayload);
                 if (ValidateNativePromotionEvents is { } validate)
                     validate(EventInfoPayload);
-                else if (U16(EventInfoPayload, 0) != 4 + ExpectedOpenEvents.Length)
-                    CashShopTcpTests.AssertPromotionNativeEvents(EventInfoPayload, null, null, ExpectedOpenEvents,
-                        activeEvents: ExpectedActiveEvents, battlePassEnd: ExpectedBattlePassEnd, eventValues: ExpectedEventValues);
+                else if (U16(legacyEvents, 0) != 4 + ExpectedOpenEvents.Length)
+                    CashShopTcpTests.AssertPromotionNativeEvents(legacyEvents, null, null, ExpectedOpenEvents,
+                        activeEvents: ExpectedActiveEvents, battlePassEnd: ExpectedBattlePassEnd, eventValues: ExpectedEventValues,
+                        calendarValidated: true);
                 else
                 {
                     int expectedLength = 113 + 15 * ExpectedOpenEvents.Length + 50 * ExpectedActiveEvents.Length;
-                    TestCheck.That(length == expectedLength + (ExpectedBattlePassEnd.HasValue ? 50 : 0),
-                        ExpectedBattlePassEnd.HasValue && length == expectedLength
+                    TestCheck.That(legacyEvents.Length == expectedLength + (ExpectedBattlePassEnd.HasValue ? 50 : 0),
+                        ExpectedBattlePassEnd.HasValue && legacyEvents.Length == expectedLength
                             ? "EVENT2520_VALUE_ROW_MISSING" : "无促销页事件正文长度完整");
-                    TestCheck.Bytes(EventInfoPayload, Build(writer =>
+                    TestCheck.Bytes(legacyEvents, Build(writer =>
                     {
                         writer.Write((ushort)(4 + ExpectedOpenEvents.Length));
                         foreach (ushort id in (ushort[])[2037, 2378, 2395, .. ExpectedOpenEvents.TakeWhile(id => id is 282 or 2449 or 414 or 181), 333, .. ExpectedOpenEvents.SkipWhile(id => id is 282 or 2449 or 414 or 181)])

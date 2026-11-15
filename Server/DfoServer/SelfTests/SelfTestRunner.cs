@@ -15,6 +15,7 @@ internal static class SelfTestRunner
     {
         DevelopmentProficiencyTests.RunCore();
         DevelopmentCapacityTests.RunCore();
+        NativePeerConnectionTests.RunCore();
         await PreyGuideWaitingReturnTests.RunCoreAsync();
         ServerDefaultsUpgradeTests.RunCore();
         SaveImportGuardTests.RunCore();
@@ -488,6 +489,7 @@ internal static class SelfTestRunner
         GriefTowerPersistenceTests.RunCore();
         DungeonClassExperienceTests.RunCore();
         DungeonPracticeTests.RunCore();
+        DungeonPracticeCounterTests.RunCore();
         DungeonResourceSurveyTests.RunCore();
         DungeonMonsterPlanTests.RunCore();
         DungeonMonsterPacketsTests.RunCore();

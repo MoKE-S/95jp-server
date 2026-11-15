@@ -94,6 +94,9 @@ internal static partial class TownPackets
             // 0267DA80读取116B状态；偏移51为17B CP936冒险团昵称，最后一字节保留NUL。
             byte[] state = new byte[116];
             state[7] = 1;
+            // 0267F9AE将头部+58h安装到Data+4A1；角色重建和外观刷新均恢复真实礼遇资格。
+            state[88] = character.Inventory.PrivilegeService.IsActive(
+                utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds()) ? (byte)1 : (byte)0;
             // 0267F6FB只接受1；与名册tail34同源，不在ACK4或Player追加未证字段。
             state[43] = character.IsPvpPrivate ? (byte)1 : (byte)0;
             // 0267FB8B读取头部+17h/+18h并覆盖Data+3E8/+3EA；刷新不能清掉已婚状态和婚戒。
@@ -224,7 +227,22 @@ internal static partial class TownPackets
     }
 
     public static byte[] Player(Character character, CharacterStats attributes, int adventureLevel,
-        ChannelIdentity channel = default, DateTimeOffset? utcNow = null)
+        ChannelIdentity channel = default, DateTimeOffset? utcNow = null) =>
+        PlayerBody(character, attributes, adventureLevel, channel, utcNow, character.DungeonState?.PracticeUsed ?? 0);
+
+    // 只用于已提交练习入场的28前展示；角色快照和revision始终是最终提交结果。
+    public static byte[] PlayerBeforePracticeEntry(Character character, CharacterStats attributes, int adventureLevel,
+        DungeonPracticeTransition transition, ChannelIdentity channel = default, DateTimeOffset? utcNow = null)
+    {
+        if (character.DungeonState is not { } state || state.PracticeDay != transition.Day ||
+            state.PracticeUsed != transition.AfterUsed || transition.AfterUsed != transition.BeforeUsed + 1 ||
+            transition.AfterUsed > DungeonPracticeAdmission.Maximum)
+            throw new InvalidDataException("练习入场显示必须绑定本次实际提交结果");
+        return PlayerBody(character, attributes, adventureLevel, channel, utcNow, transition.BeforeUsed);
+    }
+
+    static byte[] PlayerBody(Character character, CharacterStats attributes, int adventureLevel,
+        ChannelIdentity channel, DateTimeOffset? utcNow, byte practiceUsed)
     {
         using (var stream = new MemoryStream())
         using (var writer = new BinaryWriter(stream))
@@ -277,7 +295,9 @@ internal static partial class TownPackets
             }
 
             writer.Write((byte)0);
-            writer.Write(new byte[4]); // Direct byte, then 02676300 count plus three bytes.
+            writer.Write((byte)0); // 02676300的空列表数量。
+            writer.Write(practiceUsed); // 02676398读独立u8，026763A7写Actor+6BCC。
+            writer.Write((ushort)0); // 其余两个独立尾字段保持原布局。
             writer.Write((byte)0);
             writer.Write(0u); // 02676410 / 02676510 empty lists.
             // tail[10..13]：0267C8B6读u32后交02B644B0安装本人冒险团等级，02BE4710据等级重建常驻效果；

@@ -91,11 +91,16 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         // 108替换整张活动目录；积分入口更新不能清掉其他活动和各自数值段。
         var now = timer.GetUtcNow();
         long promotionRevision = events?.PromotionRevision ?? 0;
+        long calendarRevision = context.ServerEvents?.CalendarRevision ?? 0;
         var openEvents = BeastChannel.EntryEvents(true, DfoServer.Game.Raids.RaidEntryEvents.OpenEvents(RaidWindows, now));
+        openEvents = [.. openEvents, PrivilegeServicePackets.WindowEventId];
         bool seriaLuck = events?.Read(ServerEventService.SeriaLuckId).Active ?? true;
         bool hongbao = events?.Read(ServerEventService.GuildHongbaoId).Active ?? true;
         bool jonathan = events?.Read(ServerEventService.JonathanVisibilityId).Active ?? true;
         bool weeklyDungeon = events?.Read(ServerEventService.WeeklyDungeonVisibilityId).Active ?? true;
+        bool pumpkinball = events?.Read(ServerEventService.PumpkinballAmplifierId).Active == true;
+        bool doubleGold = events?.Read(ServerEventService.DoubleGoldCardId).Active == true;
+        if (pumpkinball) openEvents = [.. openEvents, ServerEventService.PumpkinballAmplifierId];
         // 关闭只阻止新购买和新发放；保留原入口供已付费红包领取、退款和查询。
         if (jonathan) openEvents = [JonathanVisibleEvent, .. openEvents];
         if (weeklyDungeon) openEvents = [.. openEvents, ServerEventService.WeeklyDungeonVisibilityId];
@@ -119,7 +124,9 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         bool epicRoad = EpicRoadAvailable && events?.Read(ServerEventService.EpicRoadId).Active == true;
         if (epicRoad) openEvents = [.. openEvents, ServerEventService.EpicRoadId];
         IReadOnlyList<EventInfoDesignPage> designPages = [];
-        Func<bool>? publish = () => canSend?.Invoke() != false && context.Session.EndlessAdventureActive == endless;
+        bool CalendarCurrent() => canSend?.Invoke() != false &&
+            (context.ServerEvents?.CalendarRevision ?? 0) == calendarRevision && context.Session.EndlessAdventureActive == endless;
+        Func<bool>? publish = CalendarCurrent;
         if (promotionCatalog is not null && promotionPages is not null)
         {
             if (canSend?.Invoke() == false) return;
@@ -128,14 +135,31 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             if (capture is null) return;
             // 页面On独立于购买资格；Disabled仍由同一只读服务校验真实账本。
             var snapshot = promotionPages.Read(context.Owner, catalog, 10000);
-            bool Current() => canSend?.Invoke() != false && context.Session.EndlessAdventureActive == endless && context.Session.CanPublishNativePromotionPage(
+            bool Current() => CalendarCurrent() && context.Session.CanPublishNativePromotionPage(
                 capture, promotionCatalog(), snapshot, minimumPromotionRevision);
             if (!Current()) return;
             designPages = PromotionNativeDesignPage.Create(snapshot) is { } page ? [page] : [];
             publish = Current;
         }
         if (endless) designPages = [.. designPages, EndlessAdventurePackets.Page()];
+        List<ushort> calendarEvents = [PrivilegeServicePackets.WindowEventId];
+        if (seriaLuck) calendarEvents.Add(ServerEventService.SeriaLuckId);
+        if (hongbao) calendarEvents.Add(ServerEventService.GuildHongbaoId);
+        if (jonathan) calendarEvents.Add(JonathanVisibleEvent);
+        if (weeklyDungeon) calendarEvents.Add(ServerEventService.WeeklyDungeonVisibilityId);
+        if (pumpkinball) calendarEvents.Add(ServerEventService.PumpkinballAmplifierId);
+        if (mileage) calendarEvents.Add(ServerEventService.MileageShopId);
+        if (nolanVisible && context.MonsterMockBattle?.Enabled == true) calendarEvents.Add(ServerEventService.NolanVisibilityId);
+        if (onlineEnabled) calendarEvents.Add(ServerEventService.PcRoomTimePointId);
+        if (attendanceEnabled) calendarEvents.Add(ServerEventService.DailyAttendanceId);
+        if (weeklyEnabled) calendarEvents.Add(ServerEventService.WeeklyAttendanceId);
+        if (battlePass) calendarEvents.Add(BattlePassEventId);
+        if (epicRoad) calendarEvents.Add(ServerEventService.EpicRoadId);
+        if (doubleGold) calendarEvents.Add(ServerEventService.DoubleGoldCardId);
+        if (events?.Read(ServerEventService.Strongway2019Id).Active == true) calendarEvents.Add(ServerEventService.Strongway2019Id);
+        designPages = [.. designPages, .. ActivityCalendarPages.Create(calendarEvents)];
         List<ushort> activeEvents = [];
+        if (pumpkinball) activeEvents.Add(ServerEventService.PumpkinballAmplifierId);
         if (endless) activeEvents.Add(Game.Events.EndlessAdventurePolicy.EventId);
         if (jonathan) activeEvents.Add(JonathanVisibleEvent);
         if (weeklyDungeon) activeEvents.Add(ServerEventService.WeeklyDungeonVisibilityId);
@@ -205,7 +229,8 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
                 throw new IOException("Strongway NPC send queue unavailable");
         }
         if (NpcCurrent() && context.Session.EndlessAdventureActive == endless) context.ServerEvents?.Queued(mileage, strongway?.Active == true, npcEpoch, npcRevision ?? 0,
-            nolanVisible, seriaLuck, hongbao, jonathan, promotionRevision, attendanceEnabled, epicRoadValue: epicRoad);
+            nolanVisible, seriaLuck, hongbao, jonathan, promotionRevision, attendanceEnabled, epicRoadValue: epicRoad, pumpkinball: pumpkinball,
+            calendarRevision: calendarRevision, doubleGold: doubleGold);
     }
     internal DfoServer.Game.Guild.GuildPanelService? GuildPanels { get; set; }
     internal GuildEconomyProjection? GuildEconomy { get; set; }
@@ -745,10 +770,20 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             await quests.RefreshAsync(context, receipt.Character, CanSend);
         if (context.Premiums is { } premiums) await premiums.StaminaAsync(receipt.Character, CanSend);
         if (mailbox is not null) await mailbox.RestoreAsync(context, CanSend);
+        await PublishExitEnterCountsAsync(context, receipt.EnterCounts, CanSend);
         Join(context, CanSend);
         // 先安装城镇场景，再启动本阶段演出，避免24重建场景清掉刚收到的601/587。
         if (receipt.RaidBattleChange is not null && CanSend()) context.Session.PublishRaidCombat();
         RaidCombatProjection.RestoreStatusForScene(context, CanSend);
+    }
+
+    internal static async Task PublishExitEnterCountsAsync(GameConnectionContext context,
+        System.Collections.Immutable.ImmutableArray<DungeonEnterCount> counts, Func<bool> guard)
+    {
+        if (counts.IsDefaultOrEmpty) return;
+        foreach (var count in counts)
+            await context.Notify(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Remaining(count),
+                "dungeon_enter_count_after_exit", guard);
     }
 
     internal static async Task RestoreFreeConsumablesAsync(GameConnectionContext context,

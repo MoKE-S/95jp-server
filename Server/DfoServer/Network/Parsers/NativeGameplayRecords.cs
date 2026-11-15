@@ -11,6 +11,21 @@ internal static class NativeGameplayRecords
 {
     public const int MaximumLength = 8192 - 13;
 
+    // 036B0BE0写CHECK_CONNECT的槽、阶段、传输类型与自身角色；只开放已确认的5B握手正文。
+    public static bool IsPeerConnection(NativeGameplayRecord record, byte sourceSlot, ushort sourceCharacter)
+    {
+        if (record.Kind != 2 || record.SourceSlot != sourceSlot || record.Wire.Length != 21)
+            return false;
+        var data = record.Wire.Span[9..];
+        if (data[0] > 2 || BinaryPrimitives.ReadUInt16LittleEndian(data[1..]) != (ushort)UdpPacketType.CHECK_CONNECT)
+            return false;
+        byte[] plain = data[7..].ToArray();
+        Transform(plain, false);
+        return GameFrame.Crc(plain) == BinaryPrimitives.ReadUInt32LittleEndian(data[3..]) &&
+            plain[0] == sourceSlot && plain[2] <= 2 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(plain.AsSpan(3)) == sourceCharacter;
+    }
+
     // 03DA1DA0逐条读取：0为位图确认，1/8为可靠数据，2为无序数据；不把整个载荷当单个UDP包。
     public static NativeGameplayRecord[] Read(byte[] body)
     {
