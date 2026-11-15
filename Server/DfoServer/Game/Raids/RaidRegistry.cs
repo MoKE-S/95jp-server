@@ -416,8 +416,10 @@ internal sealed partial class RaidRegistry
             lock (gate)
             {
                 var key = (sourceCharacter, recipient.Character);
+                // CMD10/CMD11各自携带本方数据，原生接受可直接写0；身份由原邀请/双方actor及owner绑定，
+                // 不把它当作必须回显的请求ID，否则非零邀请无法由自然客户端接受。
                 if (!invitations.TryGetValue(key, out var current) || !ReferenceEquals(current, captured) ||
-                    current.Expires <= Now || current.Peer != peer || !current.Source.CanManage || !recipient.CanManage) return new(false);
+                    current.Expires <= Now || !current.Source.CanManage || !recipient.CanManage) return new(false);
                 invitations.Remove(key);
                 if (!accept) return new(true, current);
                 if (!parties.TryGetValue(current.Raid, out var old) || old.Started is not null) return new(false);

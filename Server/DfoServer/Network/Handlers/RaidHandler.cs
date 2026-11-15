@@ -560,6 +560,9 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
         var parsed = RaidRequests.Peer(request.Body, response: true);
         var actor = Actor(context);
         var result = actor is null ? new RaidJoinResult(false) : registry.Respond(actor, parsed.Character, request.Body.Length == 7, parsed.Peer);
+        log.Write("raid_peer_response", new { Connection = context.Id, Self = actor?.Character,
+            Source = parsed.Character, Accept = request.Body.Length == 7, Accepted = result.Accepted,
+            Reason = result.Accepted ? null : "raid-invitation-unavailable" });
         if (!result.Accepted)
         {
             await context.Reply(CmdPacketType.RESPONSE_PEER, PartyPackets.Failure(3, 10), "raid_peer_response_rejected");
