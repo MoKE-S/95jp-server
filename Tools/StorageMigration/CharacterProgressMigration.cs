@@ -16,22 +16,25 @@ internal static class CharacterProgressMigration
         ("character_active_main_quests", "8a80181bdb7914a7ea6bc89631df1969fbd9e0720251e4b07259431a430035a1", "character_id,slot,quest_id,condition_state,acceptance_id", 1, 2)
     ];
     static bool BinaryText(string column) => column is "account" or "account_id" or "name";
-    internal static void Import(string directory, Package package, string config, string receipt, bool includeState = false)
+    internal static void Import(string directory, Package package, string config, string receipt, bool includeState = false, bool includeLearning = false)
     {
         if (File.Exists(receipt) || Directory.Exists(receipt)) throw new IOException("New progress receipt required");
         if (package.UserVersion is not (214 or 215)) throw new InvalidDataException("Progress source business version differs");
         (string Name, string Sha, string Columns, int ForeignKeys, int Indexes)[] sources = package.UserVersion == 214 ? Sources : [.. Sources,
             (Strongway2019EventSchema.Table, CanonicalRows.HashText(Strongway2019EventSchema.Definition.Trim().TrimEnd(';').Replace("\r\n", "\n", StringComparison.Ordinal)),
              "account,spec_id,period,character_id,claimed_at,mail_id", 0, 1)];
+        if (includeLearning) includeState = true;
         if (includeState)
         {
             if (package.UserVersion != 215) throw new InvalidDataException("Character state profile requires reviewed source 215");
             sources = [.. sources, .. CharacterStateSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
         }
+        if (includeLearning) sources = [.. sources, .. CharacterLearningSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
         var stateNames = CharacterStateSchema.Sources.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
-        string mapping = includeState ? CharacterStateSchema.MappingSha256 : CharacterProgressSchema.MappingFor(package.UserVersion);
-        int physical = includeState ? CharacterStateSchema.PhysicalRevision : CharacterProgressSchema.RevisionFor(package.UserVersion);
-        string scope = includeState ? CharacterStateSchema.Scope : CharacterProgressSchema.Scope;
+        if (includeLearning) stateNames.UnionWith(["character_skill_point_sources", "character_tp_sources"]);
+        string mapping = includeLearning ? CharacterLearningSchema.MappingSha256 : includeState ? CharacterStateSchema.MappingSha256 : CharacterProgressSchema.MappingFor(package.UserVersion);
+        int physical = includeLearning ? CharacterLearningSchema.PhysicalRevision : includeState ? CharacterStateSchema.PhysicalRevision : CharacterProgressSchema.RevisionFor(package.UserVersion);
+        string scope = includeLearning ? CharacterLearningSchema.Scope : includeState ? CharacterStateSchema.Scope : CharacterProgressSchema.Scope;
         var tables = sources.Select(source => package.Tables.Single(t => t.Name == source.Name)).ToArray();
         long maxId = 0, sequence = 0;
         for (int n = 0; n < tables.Length; n++)
@@ -77,7 +80,7 @@ internal static class CharacterProgressMigration
         using var db = MariaStage.Open(config); string schema = "r95_progress_" + package.RunId;
         Execute(db, null, "CREATE DATABASE " + MariaStage.Quote(schema)); db.ChangeDatabase(schema);
         Execute(db, null, AccountSchemaDefinition.CreateMetadata);
-        foreach (string ddl in includeState ? CharacterStateSchema.Tables : CharacterProgressSchema.TablesFor(package.UserVersion)) Execute(db, null, ddl);
+        foreach (string ddl in includeLearning ? CharacterLearningSchema.Tables : includeState ? CharacterStateSchema.Tables : CharacterProgressSchema.TablesFor(package.UserVersion)) Execute(db, null, ddl);
         using (var meta = db.CreateCommand())
         {
             meta.CommandText = "INSERT INTO __r95_account_schema VALUES(1,@physical,@business,@scope,'copying',@source,@mapping)";

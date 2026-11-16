@@ -42,4 +42,6 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 
 `import-character-state`只接受已审v215来源，创建独立physical revision 4/character_state_only的16表部分候选。沿原七表再迁入九张角色附属状态表，保留character_id/rowid别名、复合FK、疲劳附属级联、缺失/default、JSON数组与64位值；每张源表全部列与有类型rowid摘要需相等。旧214/215 progress profile继续由原命令处理，不能用state命令改号放行214，不能以16表完成宣称全游戏兼容。
 
+`import-character-learning`只接受215，新增physical revision 5/character_learning_only的24表部分候选，包含前16表与六技能表、钱包元数据/legacy达人契约。明确保留可空账号键、无FK钱包、复合绑定FK、完整keys/children字节与原rowid。旧profile不改号。只读27号权益有统一JSON语义；货币余额/账号材料、完整钱包/资产事务与全部玩法仍未兼容。
+
 源码及发布程序遵循仓库[第三方声明](../../THIRD-PARTY-NOTICES.md)。Linux发布在本机执行，目标只运行已构建产物。后续最终schema、存储适配与切换边界见[迁移设计](../../Docs/开发/MariaDB迁移设计.md)。

@@ -46,6 +46,8 @@ internal static class CharacterProgressStorageTests
                 Execute(admin, null, "GRANT SELECT ON " + schema + ".__r95_account_schema TO '" + user + "'@'%'");
                 foreach (var table in CharacterStateSchema.Sources)
                     if (HasTable(admin, table.Name)) Execute(admin, null, "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + "." + table.Name + " TO '" + user + "'@'%'");
+                foreach (var table in CharacterLearningSchema.Sources)
+                    if (HasTable(admin, table.Name)) Execute(admin, null, "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + "." + table.Name + " TO '" + user + "'@'%'");
                 settings.UserID = user; settings.Password = password;
                 var database = new MariaDbAccountDatabase(settings.ConnectionString);
                 Contract(database.Open, database);
@@ -184,6 +186,9 @@ internal static class CharacterProgressStorageTests
 
         using (var stateDb = open())
             if (HasTable(stateDb, "character_dungeon_state")) CharacterStateStorageTests.Run(open, accounts);
+
+        using (var learningDb = open())
+            if (HasTable(learningDb, "character_skill_points")) CharacterLearningStorageTests.Run(open, accounts);
 
         void CheckRead(DbConnection db, DbTransaction tx)
         {
