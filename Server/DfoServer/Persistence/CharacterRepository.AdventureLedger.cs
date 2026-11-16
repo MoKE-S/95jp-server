@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Buffers.Binary;
 using System.Globalization;
 using Microsoft.Data.Sqlite;
@@ -34,35 +35,35 @@ internal sealed partial class CharacterRepository
     }
 
     // 登录时 InitializeAdventure 已建立账号行；GM离线路径或测试可能没有，这里按初始行补齐。
-    static void EnsureAdventureRow(SqliteConnection db, SqliteTransaction tx, string account, DateTimeOffset now)
+    static void EnsureAdventureRow(DbConnection db, DbTransaction tx, string account, DateTimeOffset now)
     {
         var initial = AdventureState.Initial(account, now);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$name", initial.Name);
-        command.Parameters.AddWithValue("$date", initial.CreatedDate);
-        command.Parameters.AddWithValue("$points", new byte[20]);
-        command.Parameters.AddWithValue("$month", initial.Month);
-        command.CommandText = """
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@name", DirectoryText(db, initial.Name));
+        DirectoryBind(command, "@date", initial.CreatedDate);
+        DirectoryBind(command, "@points", new byte[20]);
+        DirectoryBind(command, "@month", initial.Month);
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO account_adventures(account,revision,name,created_date,level,experience,remainder,
               capsule_experience,brave_experience,points,month,name_initialized,capsule_week,login_streak_days,last_login_day,
               opening_experience,excluded_experience)
-            VALUES($account,0,$name,$date,1,0,'0',0,0,$points,$month,0,0,0,0,'0','0')
+            VALUES(@account,0,@name,@date,1,0,'0',0,0,@points,@month,0,0,0,0,'0','0')
             ON CONFLICT(account) DO NOTHING
-            """;
+            """ : "INSERT INTO account_adventures(account,revision,name,created_date,level,experience,remainder,capsule_experience,brave_experience,points,month,name_initialized,capsule_week,login_streak_days,last_login_day,opening_experience,excluded_experience) SELECT @account,0,@name,@date,1,0,'0',0,0,@points,@month,0,0,0,0,'0','0' WHERE NOT EXISTS(SELECT 1 FROM account_adventures WHERE account=@account)");
         command.ExecuteNonQuery();
     }
 
     // 只读账号进度行本身；不装载名册、购买与远征。周期边界（胶囊周重置、商店月重置）照常投影。
-    static AdventureState? ReadAdventureState(SqliteConnection db, SqliteTransaction tx, string account,
+    static AdventureState? ReadAdventureState(DbConnection db, DbTransaction tx, string account,
         AdventureCatalog catalog, DateTimeOffset now)
     {
-        using var query = db.CreateCommand(); query.Transaction = tx; query.Parameters.AddWithValue("$account", account);
+        using var query = db.CreateCommand(); query.Transaction = tx; DirectoryBind(query, "@account", DirectoryText(db, account));
         query.CommandText = """
             SELECT revision,name,created_date,level,experience,remainder,capsule_experience,brave_experience,points,month,
               name_initialized,capsule_week,login_streak_days,last_login_day,opening_experience,excluded_experience
-            FROM account_adventures WHERE account=$account
+            FROM account_adventures WHERE account=@account
             """;
         AdventureState state;
         using (var reader = query.ExecuteReader())
@@ -71,14 +72,14 @@ internal sealed partial class CharacterRepository
             byte[] bytes = (byte[])reader[8];
             var points = System.Collections.Immutable.ImmutableArray.CreateBuilder<uint>(5);
             for (int i = 0; i < 5; i++) points.Add(BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(i * 4, 4)));
-            state = new AdventureState(reader.GetInt64(0), reader.GetString(1), reader.GetInt32(2), reader.GetInt32(3),
-                checked((ulong)reader.GetInt64(4)), decimal.Parse(reader.GetString(5), CultureInfo.InvariantCulture),
+            state = new AdventureState(reader.GetInt64(0), DirectoryName(reader, 1), reader.GetInt32(2), reader.GetInt32(3),
+                checked((ulong)reader.GetInt64(4)), decimal.Parse(DirectoryName(reader, 5), CultureInfo.InvariantCulture),
                 checked((ulong)reader.GetInt64(6)), checked((ulong)reader.GetInt64(7)), points.ToImmutable(), reader.GetInt32(9))
             {
                 NameInitialized = reader.GetBoolean(10), CapsuleWeek = reader.GetInt32(11),
                 LoginStreakDays = reader.GetInt32(12), LastLoginDay = reader.GetInt32(13),
-                OpeningExperience = decimal.Parse(reader.GetString(14), CultureInfo.InvariantCulture),
-                ExcludedExperience = decimal.Parse(reader.GetString(15), CultureInfo.InvariantCulture)
+                OpeningExperience = decimal.Parse(DirectoryName(reader, 14), CultureInfo.InvariantCulture),
+                ExcludedExperience = decimal.Parse(DirectoryName(reader, 15), CultureInfo.InvariantCulture)
             };
         }
         state = AdventurePeriod.Apply(state, catalog, now);
@@ -90,24 +91,24 @@ internal sealed partial class CharacterRepository
     // effectivePosition 必须是本次业务更新前的有效位置（事务内读到的角色快照）。
     // levelBefore/levelAfter 用于40级门槛：40级前只推进里程，自然升级到40时整段追溯，
     // 直升类跨越40级不追溯历史。
-    AdventureCreditPlan? CreditAdventure(SqliteConnection db, SqliteTransaction tx, string account, uint characterId,
+    AdventureCreditPlan? CreditAdventure(DbConnection db, DbTransaction tx, string account, uint characterId,
         AdventureCreditSource source, ulong amount, ulong effectivePosition, int levelBefore, int levelAfter, DateTimeOffset now)
     {
         if (adventureCatalog is not { } catalog || growthCatalog is null) return null;
         // 专用角色原经验照常提交，但不计入账号冒险团；复用当前事务，不另开写锁。
         using(var identity=db.CreateCommand())
         {
-            identity.Transaction=tx;identity.CommandText="SELECT EXISTS(SELECT 1 FROM account_pvp_private_characters WHERE character_id=$id)";
-            identity.Parameters.AddWithValue("$id",characterId);if(identity.ExecuteScalar() is 1L) return null;
+            identity.Transaction=tx;identity.CommandText="SELECT EXISTS(SELECT 1 FROM account_pvp_private_characters WHERE character_id=@id)";
+            DirectoryBind(identity, "@id",characterId);if(identity.ExecuteScalar() is 1L) return null;
         }
         EnsureAdventureRow(db, tx, account, now);
         var before = ReadAdventureState(db, tx, account, catalog, now) ??
             throw new InvalidOperationException("冒险团账号行缺失");
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.Parameters.AddWithValue("$id", characterId);
-        query.Parameters.AddWithValue("$account", account);
-        query.CommandText = "SELECT baseline_experience,position_experience FROM character_adventure_credits WHERE character_id=$id AND account=$account";
+        DirectoryBind(query, "@id", characterId);
+        DirectoryBind(query, "@account", DirectoryText(db, account));
+        query.CommandText = "SELECT baseline_experience,position_experience FROM character_adventure_credits WHERE character_id=@id AND account=@account";
         ulong stored, storedBaseline;
         using (var reader = query.ExecuteReader())
         {
@@ -123,20 +124,20 @@ internal sealed partial class CharacterRepository
                 stored = effectivePosition;
                 storedBaseline = levelBefore < AdventureCredit.CountingLevel ? 0 : stored;
                 reader.Close();
-                query.CommandText = "INSERT INTO character_adventure_credits(character_id,account,baseline_experience,position_experience) VALUES($id,$account,$baseline,$position)";
-                query.Parameters.AddWithValue("$baseline", checked((long)storedBaseline));
-                query.Parameters.AddWithValue("$position", checked((long)stored));
+                query.CommandText = "INSERT INTO character_adventure_credits(character_id,account,baseline_experience,position_experience) VALUES(@id,@account,@baseline,@position)";
+                DirectoryBind(query, "@baseline", checked((long)storedBaseline));
+                DirectoryBind(query, "@position", checked((long)stored));
                 query.ExecuteNonQuery();
-                query.Parameters.RemoveAt("$baseline"); query.Parameters.RemoveAt("$position");
+                query.Parameters.RemoveAt("@baseline"); query.Parameters.RemoveAt("@position");
             }
         }
         var plan = AdventureCredit.Apply(before, source, stored, storedBaseline, effectivePosition, amount,
             AdventureCap, catalog, levelBefore, levelAfter);
         if (plan.PositionAfter != stored || plan.BaselineAfter != storedBaseline)
         {
-            query.CommandText = "UPDATE character_adventure_credits SET baseline_experience=$baseline,position_experience=$position WHERE character_id=$id AND account=$account";
-            query.Parameters.AddWithValue("$baseline", checked((long)plan.BaselineAfter));
-            query.Parameters.AddWithValue("$position", checked((long)plan.PositionAfter));
+            query.CommandText = "UPDATE character_adventure_credits SET baseline_experience=@baseline,position_experience=@position WHERE character_id=@id AND account=@account";
+            DirectoryBind(query, "@baseline", checked((long)plan.BaselineAfter));
+            DirectoryBind(query, "@position", checked((long)plan.PositionAfter));
             if (query.ExecuteNonQuery() != 1) throw new InvalidOperationException("冒险团角色里程行缺失");
         }
         return plan with { OccurredAt = now };
@@ -154,7 +155,7 @@ internal sealed partial class CharacterRepository
     }
 
     // 计入来源走完整进度写入（等级、经验、余数、结晶、胶囊、排除额）；排除来源只写排除额。
-    AdventureProgressionCommit? WriteAdventureCredit(SqliteConnection db, SqliteTransaction tx, string account,
+    AdventureProgressionCommit? WriteAdventureCredit(DbConnection db, DbTransaction tx, string account,
         AdventureCreditPlan plan, AdventureCreditSource source, AdventureCatalog catalog)
     {
         if (plan.After == plan.Before) return null;
@@ -168,10 +169,10 @@ internal sealed partial class CharacterRepository
                 ? new(plan.After with { Revision = plan.Before.Revision + 1 }, plan.RawOverflow) : null;
         }
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$excluded", plan.After.ExcludedExperience.ToString(CultureInfo.InvariantCulture));
-        command.Parameters.AddWithValue("$before", plan.Before.Revision);
-        command.CommandText = "UPDATE account_adventures SET revision=revision+1,excluded_experience=$excluded WHERE account=$account AND revision=$before";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@excluded", plan.After.ExcludedExperience.ToString(CultureInfo.InvariantCulture));
+        DirectoryBind(command, "@before", plan.Before.Revision);
+        command.CommandText = "UPDATE account_adventures SET revision=revision+1,excluded_experience=@excluded WHERE account=@account AND revision=@before";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("冒险团排除经验版本失配");
         return null;
     }

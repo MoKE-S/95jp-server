@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Guild;
@@ -7,7 +8,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    GuildContributionCommit? CommitGuildDungeonContribution(SqliteConnection db, SqliteTransaction tx,
+    GuildContributionCommit? CommitGuildDungeonContribution(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, PreparedDungeonSettlement prepared, int rewardContribution = 0)
     {
         if (prepared.GuildContributionSource is not { } source || prepared.GuildMemberships.IsDefaultOrEmpty) return null;
@@ -19,14 +20,14 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("通关公会贡献名册无效");
         int count = 0;
         using var command = ManagementCommand(db, tx,
-            "SELECT 1 FROM guild_members WHERE character_id=$id AND guild_id=$guild AND joined_at_unix=$joined",
-            ("$id", 0), ("$guild", frozen.GuildId), ("$joined", 0L));
+            "SELECT 1 FROM guild_members WHERE character_id=@id AND guild_id=@guild AND joined_at_unix=@joined",
+            ("@id", 0), ("@guild", frozen.GuildId), ("@joined", 0L));
         // 人数只计原入场名册、原公会、原入会代次，退会重入不能延续旧队伍倍率。
         foreach (var member in prepared.GuildMemberships)
         {
             if (frozen.GuildId == 0 || member.GuildId != frozen.GuildId) continue;
-            command.Parameters["$id"].Value = member.CharacterId;
-            command.Parameters["$joined"].Value = member.JoinedAtUnix;
+            command.Parameters["@id"].Value = member.CharacterId;
+            command.Parameters["@joined"].Value = member.JoinedAtUnix;
             if (command.ExecuteScalar() is not null) count++;
         }
         if (rewardContribution < 0 || rewardContribution > 0 && source != GuildContributionSource.GuildDungeon)

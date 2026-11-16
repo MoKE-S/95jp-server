@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Guild;
@@ -122,7 +123,7 @@ internal sealed partial class CharacterRepository : IGuildRankingStore
         write.Transaction.Commit();
     }
 
-    static void CommitGuildRankingParty(SqliteConnection db, SqliteTransaction tx, PreparedDungeonSettlement prepared)
+    static void CommitGuildRankingParty(DbConnection db, DbTransaction tx, PreparedDungeonSettlement prepared)
     {
         if (prepared.GuildMemberships.IsDefaultOrEmpty) return;
         // 仅记录本次实际结算者所在公会；不能代替尚未成功结算的另一公会记账。
@@ -131,11 +132,11 @@ internal sealed partial class CharacterRepository : IGuildRankingStore
         int count = prepared.GuildMemberships.Where(m => m.GuildId == own.GuildId &&
             ReadDungeonGuildMembership(db, tx, m.CharacterId) == m).Select(m => m.CharacterId).Distinct().Count();
         if (count < 2) return;
-        using var query = ManagementCommand(db, tx, """
+        using var query = ManagementCommand(db, tx, (db is SqliteConnection ? """
             INSERT INTO guild_ranking_party_clears(guild_id,instance_id,dungeon_id,members,created_at)
-            VALUES($guild,$instance,$dungeon,$members,$now) ON CONFLICT(guild_id,instance_id) DO NOTHING
-            """, ("$guild", own.GuildId), ("$instance", prepared.Fact.Identity.InstanceId.ToString("N")),
-            ("$dungeon", prepared.Fact.DungeonId), ("$members", count), ("$now", DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+            VALUES(@guild,@instance,@dungeon,@members,@now) ON CONFLICT(guild_id,instance_id) DO NOTHING
+            """ : "INSERT INTO guild_ranking_party_clears(guild_id,instance_id,dungeon_id,members,created_at) SELECT @guild,@instance,@dungeon,@members,@now WHERE NOT EXISTS(SELECT 1 FROM guild_ranking_party_clears WHERE guild_id=@guild AND instance_id=@instance)"), ("@guild", own.GuildId), ("@instance", prepared.Fact.Identity.InstanceId.ToString("N")),
+            ("@dungeon", prepared.Fact.DungeonId), ("@members", count), ("@now", DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
         query.ExecuteNonQuery();
     }
 }

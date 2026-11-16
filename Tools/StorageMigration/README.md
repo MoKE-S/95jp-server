@@ -57,3 +57,8 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 `import-character-write`提供215/physical8/character_write_inventory的91表候选，覆盖建角、保存和完整库存事务闭包。条件写入/来源幂等保留零命中，完整自然键、促销衔接约束、全部列/rowid/历史序列保留；当前季键512码点、促销作用域128码点为索引预算，超限输入保留源并拒绝。其它玩法仓储、GM与全游戏provider仍未完成。
 
 `DfoServer --selftest-character-write [私有JSON]`无配置验证SQLite；Maria配置Purpose为`isolated-r95-character-write-tests`，ConnectionString只指向自有隔离r95_progress_库。它运行建角/保存/完整库存参与者及相关约束，调用方持有真实外层事务，不启动游戏监听或访问玩家运行库。
+
+
+`import-character-growth`提供215/physical9/character_growth_quests的143表候选，追加成长/任务/结算、掉落与公会/活动回执依赖。事件/操作/接取FK键当前预算256码点，源超限拒绝且保留；全部列/rowid/序列及部分索引、NULL安全JSON约束单独映射。旧profile保持，不据此启动全游戏。
+
+`DfoServer --selftest-character-growth <私有JSON>`要求Purpose为`isolated-r95-character-growth-tests`、PvfPath指向可只读解析的资源；无ConnectionString测试SQLite，有ConnectionString则仅允许自有r95_progress_隔离Maria库。它复用必要目录、冻结事实与原事务参与者，不计算整包PVF哈希，不监听游戏、不访问玩家运行库。

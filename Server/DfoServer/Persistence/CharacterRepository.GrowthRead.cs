@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Quests;
 using Microsoft.Data.Sqlite;
@@ -6,7 +7,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    Character ReadDungeonGrowthCharacter(SqliteConnection db, SqliteTransaction tx, string account,
+    Character ReadDungeonGrowthCharacter(DbConnection db, DbTransaction tx, string account,
         Character expected, QuestDropPlan? drops)
     {
         // 命中掉落声明但未中奖/已满上限也依赖库存；寻物任务会在击杀末尾按实时持有量刷新。
@@ -18,15 +19,21 @@ internal sealed partial class CharacterRepository
 
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.Parameters.AddWithValue("$account", account);
-        query.Parameters.AddWithValue("$name", expected.Name);
-        query.CommandText = """
+        DirectoryBind(query, "@account", DirectoryText(db, account));
+        DirectoryBind(query, "@name", DirectoryText(db, expected.Name));
+        query.CommandText = db is SqliteConnection ? """
             SELECT c.*,COALESCE(w.revision,0) AS wallet_revision,COALESCE(a.revision,0) AS cargo_revision,
               COALESCE(e.revision,0) AS epic_revision,COALESCE(a.inventory_items_revision,0) AS account_items_revision
             FROM characters c LEFT JOIN account_wallets w ON w.account=c.account
             LEFT JOIN account_cargo a ON a.account=c.account LEFT JOIN account_epic_books e ON e.account=c.account
-            WHERE c.account=$account AND c.name=$name
-            """;
+            WHERE c.account=@account AND c.name=@name
+            """ : """
+            SELECT c.*,COALESCE(w.revision,0) AS wallet_revision,COALESCE(a.revision,0) AS cargo_revision,
+              COALESCE(e.revision,0) AS epic_revision,COALESCE(a.inventory_items_revision,0) AS account_items_revision
+            FROM characters c LEFT JOIN account_wallets w ON w.account=c.account
+            LEFT JOIN account_cargo a ON a.account=c.account LEFT JOIN account_epic_books e ON e.account=c.account
+            WHERE c.account=@account AND c.__r95_name_key=
+            """ + CharacterDirectorySchema.NameKey("@name");
         Character stored;
         bool reload;
         using (var reader = query.ExecuteReader())
@@ -37,7 +44,7 @@ internal sealed partial class CharacterRepository
             var inventory = expected.Inventory;
             // 正常角色资产写入推进角色revision，共享资产另有账号版本。任一不符都读实际状态再复验。
             reload = stored.Id != expected.Id || stored.Revision != expected.Revision ||
-                !CanReuseInventoryItems(inventory, new(db.DataSource, account, expected.Id,
+                !CanReuseInventoryItems(inventory, new(InventoryDatabaseIdentity(db), account, expected.Id,
                     Value("inventory_items_revision"), Value("account_items_revision"))) ||
                 Value("wallet_revision") != inventory.AccountWallet.Revision ||
                 Value("cargo_revision") != inventory.AccountCargo.Revision || Value("epic_revision") != inventory.EpicPieces.Revision ||

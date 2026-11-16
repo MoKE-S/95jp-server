@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Dungeons;
 using Microsoft.Data.Sqlite;
@@ -6,7 +7,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    uint CommitGuildDungeonMileage(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    uint CommitGuildDungeonMileage(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         SinglePlayerDungeonRun run, PreparedDungeonSettlement prepared)
     {
         var entry = run.Entry;
@@ -26,11 +27,11 @@ internal sealed partial class CharacterRepository
     static string GuildDungeonMileageEvent(PreparedDungeonSettlement prepared) =>
         $"dungeon:{prepared.Fact.Identity.CharacterId}:{prepared.Fact.Identity.InstanceId:N}:{prepared.EventId:N}";
 
-    static uint ReadGuildDungeonMileage(SqliteConnection db, SqliteTransaction tx, PreparedDungeonSettlement prepared)
+    static uint ReadGuildDungeonMileage(DbConnection db, DbTransaction tx, PreparedDungeonSettlement prepared)
     {
         using var command = ManagementCommand(db, tx,
-            "SELECT guild_id FROM guild_economy_events WHERE event_id=$event AND character_id=$id",
-            ("$event", GuildDungeonMileageEvent(prepared)), ("$id", prepared.Fact.Identity.CharacterId));
+            "SELECT guild_id FROM guild_economy_events WHERE event_id=@event AND character_id=@id",
+            ("@event", GuildDungeonMileageEvent(prepared)), ("@id", prepared.Fact.Identity.CharacterId));
         return Convert.ToUInt32(command.ExecuteScalar() ?? 0L);
     }
 }

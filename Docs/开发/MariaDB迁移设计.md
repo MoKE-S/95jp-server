@@ -2,7 +2,7 @@
 
 # MariaDB迁移设计与验收边界
 
-默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选，钱包/材料/审计另有28表的account_wallet_only候选，完整角色读取与物品写入参与者使用69表的character_read_inventory候选，建角/保存/完整库存事务闭包使用91表的character_write_inventory候选；全游戏schema、其余玩法写仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
+默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选，钱包/材料/审计另有28表的account_wallet_only候选，完整角色读取与物品写入参与者使用69表的character_read_inventory候选，建角/保存/完整库存事务闭包使用91表的character_write_inventory候选，成长/任务/结算回执使用143表的character_growth_quests候选；全游戏schema、其余玩法写仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
 
 游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`server-master-sqlite`至`897ff7663d68a7d779fa2ce3e0d4d2eb3fa8dfff`（SQLite215）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 
@@ -107,6 +107,16 @@ SQLite与Maria使用明确的静态SQL分支。条件upsert在Maria按同事务�
 新表仍逐列保留源rowid和历史序列。Maria无法将LONGTEXT直接用于复合主键时，以独立rowid为物理主键、完整自然键为唯一约束，来源ID不截断、不替换。促销衔接的部分唯一索引利用原CHECK保证非衔接规则carry键全NULL，映射为同一五列的完整唯一约束；冻结规则不可更新/删除，前驱版本和完整快照仍由触发器验证。季键使用512个Unicode码点、促销作用域键128码点的当前索引预算；导入预检超限保留源并拒绝，不是任意无限长SQLite键的通用映射，正式装配前须确认配置也满足此profile。
 
 定向入口`--selftest-character-write [私有JSON]`覆盖真实建角、共享初装保全、元数据/钱包/共享仓/皮肤/制作/图鉴/限购/持续状态/礼遇/邮件、晚失败回滚、旧角色与共享快照拒绝、普通保存、修理来源幂等和任务条件更新、网吧资格及专用角色建角。规则不可变、衔接唯一与复合FK、整数身份范围另按真实DB验证。全游戏运行和GM兼容不能由这些事务参与者通过推定。
+
+## 成长、任务与结算回执
+
+`character_growth_quests`为physical revision 9/215，共143表。成长（含祭坛事务分支）、普通结算、任务生命周期/完成/快清和日切的存储参与者接受显式ADO连接/事务；掉落、熟练度、冒险团、公会及活动资格继续沿同一事务传递。原SQLite公开入口仍先校验、再取得写准入，最后提交；显式参与者也复用原校验保护其独立调用边界。它们不内部COMMIT、不提前确认副本内存；物品证明和冻结掉落缓存留在公开入口确认提交后处理。
+
+相同事件/实例/接取/操作身份首先读取原receipt，核对原attempt/epoch、来源、完整报告/规划和奖励，再返回当前持久结果；不以新ID或旧expected重加经验、奖励或资格。条件upsert仍保持0/1语义。任务日切保留同日自动每日规划、回拨零变化与非法日期拒绝，不能用过宽的零变化判断遮蔽原校验。未修改全局writer准入、锁内计算或COMMIT未知结果的业务恢复机制。
+
+新52表逐列保留类型、NULL、JSON/BLOB、rowid和历史序列。新增回执外键使用一致的256码点事件/操作/接取键预算（正常GUID仍32位），超限源保留并拒绝；不是任意无限长SQLite身份键的通用映射。两个部分唯一索引分别以有效模拟战账号、每日公会来源1/2的生成判别列表达；其它历史/非每日来源仍可并存。SQLite名称NOCASE索引复用完整名称键，非唯一长文本访问索引使用前缀、完整值继续比较。碎片/账号材料回执的JSON整数类型以NULL安全比较表达，缺失字段不能因SQL NULL而绕过CHECK。
+
+`--selftest-character-growth <私有JSON>`只读复用PVF中的必要成长/奖励目录，以真实冻结死亡/结算及任务规划验证新提交、精确回放、篡改/错误角色拒绝、晚失败整笔回滚、内存确认边界、手册回滚和日切；不启动游戏监听、不修改资源。特殊玩法/活动未逐条实机验证；其它外层事务及统一provider、GM和无损回退继续迁移。
 
 ## 优化顺序与锁合同
 

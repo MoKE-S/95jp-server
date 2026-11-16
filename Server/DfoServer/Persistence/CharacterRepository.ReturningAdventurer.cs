@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -131,7 +132,7 @@ internal sealed partial class CharacterRepository : IReturningAdventurerStore
         }).ToImmutableArray());
     }
 
-    void RecordReturningEvent(SqliteConnection db, SqliteTransaction tx, string account, int level,
+    void RecordReturningEvent(DbConnection db, DbTransaction tx, string account, int level,
         string type, int condition = 0)
     {
         long until = ReturningPeriod(account);
@@ -140,17 +141,17 @@ internal sealed partial class CharacterRepository : IReturningAdventurerStore
             SetReturningProgress(db, tx, account, until, mission.Id, mission.Count, true);
     }
 
-    static void SetReturningProgress(SqliteConnection db, SqliteTransaction tx, string account, long until, int id, int maximum, bool increment)
+    static void SetReturningProgress(DbConnection db, DbTransaction tx, string account, long until, int id, int maximum, bool increment)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = """
-            INSERT INTO account_returning_mission_progress(account,period_until,mission_id,progress) VALUES($account,$until,$id,$value)
-            ON CONFLICT(account,period_until,mission_id) DO UPDATE SET progress=min($maximum,progress+$value)
-            WHERE progress<$maximum
-            """;
-        command.Parameters.AddWithValue("$account", account); command.Parameters.AddWithValue("$until", until);
-        command.Parameters.AddWithValue("$id", id); command.Parameters.AddWithValue("$maximum", maximum);
-        command.Parameters.AddWithValue("$value", increment ? 1 : maximum);
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO account_returning_mission_progress(account,period_until,mission_id,progress) VALUES(@account,@until,@id,@value)
+            ON CONFLICT(account,period_until,mission_id) DO UPDATE SET progress=min(@maximum,progress+@value)
+            WHERE progress<@maximum
+            """ : "UPDATE account_returning_mission_progress SET progress=min(@maximum,progress+@value) WHERE account=@account AND period_until=@until AND mission_id=@id AND (progress<@maximum); INSERT INTO account_returning_mission_progress(account,period_until,mission_id,progress) SELECT @account,@until,@id,@value WHERE NOT EXISTS(SELECT 1 FROM account_returning_mission_progress WHERE account=@account AND period_until=@until AND mission_id=@id)");
+        DirectoryBind(command, "@account", DirectoryText(db, account)); DirectoryBind(command, "@until", until);
+        DirectoryBind(command, "@id", id); DirectoryBind(command, "@maximum", maximum);
+        DirectoryBind(command, "@value", increment ? 1 : maximum);
         command.ExecuteNonQuery();
     }
 }

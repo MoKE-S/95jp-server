@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Pvp;
@@ -7,7 +8,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository : IPvpRatingStore
 {
-    static void VerifyQuestPvpRating(SqliteConnection db, SqliteTransaction tx, string account, ushort characterId,
+    static void VerifyQuestPvpRating(DbConnection db, DbTransaction tx, string account, ushort characterId,
         PvpRatingSnapshot? expected)
     {
         if (expected is null) return;
@@ -22,15 +23,15 @@ internal sealed partial class CharacterRepository : IPvpRatingStore
         return ReadPvpRating(db, null, owner.Account, characterId);
     });
 
-    static PvpRatingSnapshot? ReadPvpRating(SqliteConnection db, SqliteTransaction? tx, string account, ushort characterId)
+    static PvpRatingSnapshot? ReadPvpRating(DbConnection db, DbTransaction? tx, string account, ushort characterId)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = "SELECT revision,state_json FROM character_pvp_ratings WHERE account=$account AND character_id=$id";
-        query.Parameters.AddWithValue("$account", account);
-        query.Parameters.AddWithValue("$id", characterId);
+        query.CommandText = "SELECT revision,state_json FROM character_pvp_ratings WHERE account=@account AND character_id=@id";
+        DirectoryBind(query, "@account", DirectoryText(db, account));
+        DirectoryBind(query, "@id", characterId);
         using var reader = query.ExecuteReader();
-        return reader.Read() ? new(reader.GetInt64(0), DecodePvpRating<PvpRatingState>(reader.GetString(1))) : null;
+        return reader.Read() ? new(reader.GetInt64(0), DecodePvpRating<PvpRatingState>(DirectoryName(reader, 1))) : null;
     }
 
     public PvpRatingClaim? ReadPvpRatingClaim(AccountOwners.Lease owner, ushort characterId, Guid matchId) => owner.Execute(() =>
@@ -156,13 +157,13 @@ internal sealed partial class CharacterRepository : IPvpRatingStore
         return receipt;
     }
 
-    static void RequirePvpRatingCharacter(SqliteConnection db, SqliteTransaction? tx, string account, ushort characterId)
+    static void RequirePvpRatingCharacter(DbConnection db, DbTransaction? tx, string account, ushort characterId)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = "SELECT EXISTS(SELECT 1 FROM characters WHERE account=$account AND id=$id)";
-        query.Parameters.AddWithValue("$account", account);
-        query.Parameters.AddWithValue("$id", characterId);
+        query.CommandText = "SELECT EXISTS(SELECT 1 FROM characters WHERE account=@account AND id=@id)";
+        DirectoryBind(query, "@account", DirectoryText(db, account));
+        DirectoryBind(query, "@id", characterId);
         if (query.ExecuteScalar() is not 1L) throw new InvalidOperationException("决斗评分角色不存在或不属于本账号");
     }
 

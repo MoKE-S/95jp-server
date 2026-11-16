@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -63,7 +64,7 @@ internal sealed partial class CharacterRepository
     });
 
     // 清图事实与末次死亡经验共用事务；C2S33及诊断状态不能进入此入口。
-    private void SaveOrVerifyQuestClear(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    private void SaveOrVerifyQuestClear(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, Character current, bool verifyOnly)
     {
         var entry = run.Entry;
@@ -74,22 +75,22 @@ internal sealed partial class CharacterRepository
         uint? clearDungeon = clear?.DungeonId ?? roomClear?.DungeonId;
         var clearDeaths = clear?.ConfirmedDeathEvents ?? roomClear?.ConfirmedDeathEvents;
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", current.Id);
-        command.Parameters.AddWithValue("$event", prepared.Death.EventId.ToString("N"));
+        DirectoryBind(command, "@id", current.Id);
+        DirectoryBind(command, "@event", prepared.Death.EventId.ToString("N"));
         command.CommandText = """
             SELECT account,acceptance_id,quest_id,quest_slot,instance_id,task_attempt,epoch,dungeon_id,map_id,source_type
-            FROM character_quest_clear_receipts WHERE character_id=$id AND event_id=$event
+            FROM character_quest_clear_receipts WHERE character_id=@id AND event_id=@event
             """;
         var saved = new HashSet<Guid>();
         using (var reader = command.ExecuteReader())
         {
             while (reader.Read())
             {
-                Guid acceptance = Guid.ParseExact(reader.GetString(1), "N");
-                if (clearIdentity is null || reader.GetString(0) != owner.Account || !entry.QuestAcceptances.Any(row =>
+                Guid acceptance = Guid.ParseExact(DirectoryName(reader, 1), "N");
+                if (clearIdentity is null || DirectoryName(reader, 0) != owner.Account || !entry.QuestAcceptances.Any(row =>
                     row.AcceptanceId == acceptance && row.QuestId == reader.GetInt32(2) && row.Slot == reader.GetInt32(3)) ||
-                    reader.GetString(9) != nameof(QuestClearSourceType.MonsterDeath) ||
-                    reader.GetString(4) != clearIdentity.InstanceId.ToString("N") || reader.GetInt64(5) != clearIdentity.TaskAttempt ||
+                    DirectoryName(reader, 9) != nameof(QuestClearSourceType.MonsterDeath) ||
+                    DirectoryName(reader, 4) != clearIdentity.InstanceId.ToString("N") || reader.GetInt64(5) != clearIdentity.TaskAttempt ||
                     reader.GetInt64(6) != clearIdentity.Epoch || reader.GetInt32(7) != clearDungeon || reader.GetInt32(8) != clearMap?.Id)
                     throw new InvalidDataException("清图重放的接取身份、实例或地图不一致");
                 saved.Add(acceptance);
@@ -117,59 +118,59 @@ internal sealed partial class CharacterRepository
             return;
         }
         if (saved.Count != 0) throw new InvalidDataException("新死亡不能覆盖已有清图账本");
-        command.Parameters.AddWithValue("$instance", clearIdentity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$attempt", clearIdentity.TaskAttempt);
+        DirectoryBind(command, "@instance", clearIdentity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@attempt", clearIdentity.TaskAttempt);
         command.CommandText = """
             SELECT event_id FROM character_dungeon_growth_receipts
-            WHERE character_id=$id AND instance_id=$instance AND task_attempt=$attempt
+            WHERE character_id=@id AND instance_id=@instance AND task_attempt=@attempt
             """;
         var committedDeaths = new HashSet<Guid>();
         using (var reader = command.ExecuteReader())
-            while (reader.Read()) committedDeaths.Add(Guid.ParseExact(reader.GetString(0), "N"));
+            while (reader.Read()) committedDeaths.Add(Guid.ParseExact(DirectoryName(reader, 0), "N"));
         if (!committedDeaths.SetEquals(clearDeaths!))
             throw new InvalidDataException("清图事件集合与本实例已提交死亡不一致");
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$epoch", clearIdentity.Epoch);
-        command.Parameters.AddWithValue("$generation", owner.Generation);
-        command.Parameters.AddWithValue("$revision", checked(current.Revision + 1));
-        command.Parameters.AddWithValue("$dungeon", clearDungeon!.Value);
-        command.Parameters.AddWithValue("$map", clearMap!.Id);
-        command.Parameters.AddWithValue("$slot", 0); command.Parameters.AddWithValue("$quest", 0);
-        command.Parameters.AddWithValue("$before", 0L); command.Parameters.AddWithValue("$remaining", 0L);
-        command.Parameters.AddWithValue("$acceptance", "");
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@epoch", clearIdentity.Epoch);
+        DirectoryBind(command, "@generation", owner.Generation);
+        DirectoryBind(command, "@revision", checked(current.Revision + 1));
+        DirectoryBind(command, "@dungeon", clearDungeon!.Value);
+        DirectoryBind(command, "@map", clearMap!.Id);
+        DirectoryBind(command, "@slot", 0); DirectoryBind(command, "@quest", 0);
+        DirectoryBind(command, "@before", 0L); DirectoryBind(command, "@remaining", 0L);
+        DirectoryBind(command, "@acceptance", "");
         foreach (var target in targets)
         {
             if (QuestDungeonClearProgress.CountOncePerDay(quests!.Get(target.QuestId)))
             {
                 using var daily = db.CreateCommand(); daily.Transaction = tx;
-                daily.Parameters.AddWithValue("$id",current.Id); daily.Parameters.AddWithValue("$account",owner.Account);
-                daily.Parameters.AddWithValue("$quest",target.QuestId); daily.Parameters.AddWithValue("$day",current.QuestCycleDay);
-                daily.Parameters.AddWithValue("$event",prepared.Death.EventId.ToString("N"));
-                daily.Parameters.AddWithValue("$revision",checked(current.Revision+1));
+                DirectoryBind(daily, "@id",current.Id); DirectoryBind(daily, "@account", DirectoryText(db, owner.Account));
+                DirectoryBind(daily, "@quest",target.QuestId); DirectoryBind(daily, "@day",current.QuestCycleDay);
+                DirectoryBind(daily, "@event",prepared.Death.EventId.ToString("N"));
+                DirectoryBind(daily, "@revision",checked(current.Revision+1));
                 // 角色级账本不随放弃或重接删除；与原死亡和scalar共用事务，重登不能重置当天资格。
-                daily.CommandText = """
+                daily.CommandText = (db is SqliteConnection ? """
                     INSERT INTO character_quest_daily_clear(character_id,account,quest_id,day,event_id,revision)
-                    VALUES($id,$account,$quest,$day,$event,$revision)
+                    VALUES(@id,@account,@quest,@day,@event,@revision)
                     ON CONFLICT(character_id,quest_id) DO UPDATE SET day=excluded.day,event_id=excluded.event_id,revision=excluded.revision
                     WHERE account=excluded.account AND day<excluded.day
-                    """;
+                    """ : "UPDATE character_quest_daily_clear SET day=@day,event_id=@event,revision=@revision WHERE character_id=@id AND quest_id=@quest AND (account=@account AND day<@day); INSERT INTO character_quest_daily_clear(character_id,account,quest_id,day,event_id,revision) SELECT @id,@account,@quest,@day,@event,@revision WHERE NOT EXISTS(SELECT 1 FROM character_quest_daily_clear WHERE character_id=@id AND quest_id=@quest)");
                 if (daily.ExecuteNonQuery() == 0) continue;
             }
-            command.Parameters["$slot"].Value = target.Slot; command.Parameters["$quest"].Value = target.QuestId;
-            command.Parameters["$acceptance"].Value = target.AcceptanceId.ToString("N");
-            command.Parameters["$before"].Value = (long)target.ConditionState;
-            command.Parameters["$remaining"].Value = (long)target.ConditionState - 1;
+            command.Parameters["@slot"].Value = target.Slot; command.Parameters["@quest"].Value = target.QuestId;
+            command.Parameters["@acceptance"].Value = target.AcceptanceId.ToString("N");
+            command.Parameters["@before"].Value = (long)target.ConditionState;
+            command.Parameters["@remaining"].Value = (long)target.ConditionState - 1;
             command.CommandText = """
-                UPDATE character_active_main_quests SET condition_state=$remaining
-                WHERE character_id=$id AND slot=$slot AND quest_id=$quest AND condition_state=$before AND acceptance_id=$acceptance
+                UPDATE character_active_main_quests SET condition_state=@remaining
+                WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND condition_state=@before AND acceptance_id=@acceptance
                 """;
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("原任务条件不能原子达成");
             if (target.ConditionState != 1) continue;
             command.CommandText = """
                 INSERT INTO character_quest_clear_receipts(character_id,account,acceptance_id,quest_id,quest_slot,event_id,
                   instance_id,task_attempt,epoch,dungeon_id,map_id,generation,revision,source_type,growth_event_id,scene_operation_id)
-                VALUES($id,$account,$acceptance,$quest,$slot,$event,$instance,$attempt,$epoch,$dungeon,$map,$generation,$revision,
-                  'MonsterDeath',$event,NULL)
+                VALUES(@id,@account,@acceptance,@quest,@slot,@event,@instance,@attempt,@epoch,@dungeon,@map,@generation,@revision,
+                  'MonsterDeath',@event,NULL)
                 """;
             command.ExecuteNonQuery();
         }

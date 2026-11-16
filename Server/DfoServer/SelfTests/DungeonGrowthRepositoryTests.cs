@@ -521,19 +521,19 @@ internal static partial class DungeonGrowthRepositoryTests
             disabledReward with { Amount = 1 },growth), "原禁经验副本仍拒绝非零奖励");
     }
 
-    private static (SinglePlayerDungeonRun Run, FixtureAuthority Authority) CreateRun(Character character,
-        float experienceWeight = 1, bool disableExperience = false)
+    internal static (SinglePlayerDungeonRun Run, FixtureAuthority Authority) CreateRun(Character character,
+        float experienceWeight = 1, bool disableExperience = false, ushort firstMonsterKey = 20)
     {
         var map = new DungeonMap("boss", new(0, 0), 76126, "map/growth-fixture.map");
         var maze = new DungeonMaze(0, 1, 1, "fixture-only", [map.Position], [map.Position], [map], []);
         var entry = new DungeonEntryPlan(character.Id, character.Revision, 3, 3145, 0, 0, maze, map, map)
         { QuestAcceptances = character.ActiveMainQuests.ToImmutableArray(), ExperienceWeight = experienceWeight,
             DisableMonsterAndClearExperience = disableExperience };
-        var sources = new ushort[] { 20, 21 }.Select(_ => new DungeonRoomMonster(1,
+        var sources = new ushort[] { firstMonsterKey, checked((ushort)(firstMonsterKey + 1)) }.Select(_ => new DungeonRoomMonster(1,
             Array.AsReadOnly(new[] { 1, 0, 3, 100, 100, 0, 1, 1 }), "[fixed]", "[normal]", "monster/growth-fixture.mob")).ToArray();
         var room = new DungeonRoomDefinition(map, Array.AsReadOnly(sources), [], []);
         var plan = new DungeonMonsterPlan(room, Array.AsReadOnly(sources.Select((source, index) =>
-            new DungeonPlannedMonster(index, checked((ushort)(20 + index)), 1, 3, source)).ToArray()));
+            new DungeonPlannedMonster(index, checked((ushort)(firstMonsterKey + index)), 1, 3, source)).ToArray()));
         var authority = new FixtureAuthority();
         if (!SinglePlayerDungeonRun.TryCreate(entry, 1, 1, new([plan], []), authority, out var run, out _))
             throw new InvalidOperationException("成长fixture实例未建立");
@@ -542,7 +542,7 @@ internal static partial class DungeonGrowthRepositoryTests
     }
 
     // 只为隔离仓储测试签发合成死亡，不是正式战斗实现。
-    private sealed class FixtureAuthority : DungeonCombatAuthority
+    internal sealed class FixtureAuthority : DungeonCombatAuthority
     {
         public ConfirmedDungeonMonsterDeath Death(DungeonRunIdentity identity, ushort key, long sequence, Guid? eventId = null)
             => ConfirmDeath(identity, eventId ?? Guid.NewGuid(), key, sequence);

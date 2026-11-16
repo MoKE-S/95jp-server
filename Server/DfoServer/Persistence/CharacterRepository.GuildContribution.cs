@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Guild;
@@ -22,20 +23,20 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         });
 
     // 结算调用方与资产共用一个事务；回执先记录零归属，防止事后入会重放旧事件。
-    internal GuildContributionCommit CreditGuildContributionInTransaction(SqliteConnection db, SqliteTransaction tx,
+    internal GuildContributionCommit CreditGuildContributionInTransaction(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, ushort id, GuildContributionSource source, string eventId, long now,
         int? awardedPoints = null, GuildDungeonMembership? expectedMembership = null)
         => CreditGuildContributionInTransaction(db, tx, owner.Account, id, source, eventId, now, awardedPoints, expectedMembership);
 
     // 团本终局只持原生命周期事务，不在这里重新取得在线账号或嵌套写事务。
-    GuildContributionCommit CreditGuildContributionInTransaction(SqliteConnection db, SqliteTransaction tx,
+    GuildContributionCommit CreditGuildContributionInTransaction(DbConnection db, DbTransaction tx,
         string account, ushort id, GuildContributionSource source, string eventId, long now,
         int? awardedPoints, GuildDungeonMembership? expectedMembership)
     {
         if (eventId.Length is < 1 or > 256 || now is <= 0 or > int.MaxValue)
             throw new InvalidDataException("公会贡献事件无效");
-        using (var ownership = ManagementCommand(db, tx, "SELECT 1 FROM characters WHERE id=$id AND account=$account",
-            ("$id", id), ("$account", account)))
+        using (var ownership = ManagementCommand(db, tx, "SELECT 1 FROM characters WHERE id=@id AND account=@account",
+            ("@id", id), ("@account", account)))
             if (ownership.ExecuteScalar() is null) return new(3);
         int amount = awardedPoints ?? GuildContributionRules.Points(source);
         if (amount <= 0 || expectedMembership is { } expected && expected.CharacterId != id)
@@ -43,8 +44,8 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         long day = GuildAttendanceDay.Start(now), week = GuildContributionRules.WeekStart(now);
         using var command = ManagementCommand(db, tx, """
             SELECT character_id,source FROM guild_contribution_events
-            WHERE event_id=$event OR (character_id=$id AND business_day_unix=$day AND source=$source AND source IN (1,2))
-            """, ("$event", eventId), ("$id", id), ("$day", day), ("$source", (byte)source));
+            WHERE event_id=@event OR (character_id=@id AND business_day_unix=@day AND source=@source AND source IN (1,2))
+            """, ("@event", eventId), ("@id", id), ("@day", day), ("@source", (byte)source));
         using (var row = command.ExecuteReader())
             if (row.Read())
             {
@@ -59,8 +60,8 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         long joined = 0;
         if (state is not null)
         {
-            command.CommandText = "SELECT joined_at_unix FROM guild_members WHERE character_id=$id AND guild_id=$guild";
-            command.Parameters.AddWithValue("$guild", state.Guild.Id);
+            command.CommandText = "SELECT joined_at_unix FROM guild_members WHERE character_id=@id AND guild_id=@guild";
+            DirectoryBind(command, "@guild", state.Guild.Id);
             joined = Convert.ToInt64(command.ExecuteScalar());
             if (joined > now) return new(3);
             if (expectedMembership is { } frozen && (frozen.GuildId != state.Guild.Id || frozen.JoinedAtUnix != joined))
@@ -70,23 +71,23 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         {
             // 累计展示值按存储上限封顶，真实事件分值继续用于周结算及任务推进。
             command.CommandText = """
-                UPDATE guild_members SET contribution=MIN(contribution+$amount,$maximum)
-                WHERE character_id=$id AND guild_id=$guild AND joined_at_unix=$joined AND contribution BETWEEN 0 AND $maximum
+                UPDATE guild_members SET contribution=MIN(contribution+@amount,@maximum)
+                WHERE character_id=@id AND guild_id=@guild AND joined_at_unix=@joined AND contribution BETWEEN 0 AND @maximum
                 """;
-            command.Parameters.AddWithValue("$amount", amount); command.Parameters.AddWithValue("$joined", joined);
-            command.Parameters.AddWithValue("$maximum", int.MaxValue);
+            DirectoryBind(command, "@amount", amount); DirectoryBind(command, "@joined", joined);
+            DirectoryBind(command, "@maximum", int.MaxValue);
             if (command.ExecuteNonQuery() != 1) return new(22);
         }
         command.CommandText = """
             INSERT INTO guild_contribution_events(event_id,character_id,guild_id,joined_at_unix,source,
                 business_day_unix,week_start_unix,points,created_at_unix)
-            SELECT $event,$id,$guildId,$joinedAt,$source,$day,$week,$points,$now
-            WHERE EXISTS(SELECT 1 FROM characters WHERE id=$id AND account=$account)
+            SELECT @event,@id,@guildId,@joinedAt,@source,@day,@week,@points,@now
+            WHERE EXISTS(SELECT 1 FROM characters WHERE id=@id AND account=@account)
             """;
-        command.Parameters.AddWithValue("$guildId", state is null ? DBNull.Value : state.Guild.Id);
-        command.Parameters.AddWithValue("$joinedAt", joined); command.Parameters.AddWithValue("$week", week);
-        command.Parameters.AddWithValue("$points", state is null ? 0 : amount); command.Parameters.AddWithValue("$now", now);
-        command.Parameters.AddWithValue("$account", account);
+        DirectoryBind(command, "@guildId", state is null ? DBNull.Value : state.Guild.Id);
+        DirectoryBind(command, "@joinedAt", joined); DirectoryBind(command, "@week", week);
+        DirectoryBind(command, "@points", state is null ? 0 : amount); DirectoryBind(command, "@now", now);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
         if (command.ExecuteNonQuery() != 1) return new(3);
         if (state is null) return new(0);
         long revision = TouchManagement(db, tx, state.Guild.Id);

@@ -34,17 +34,17 @@ internal sealed partial class CharacterRepository
     /// 或角色行已被删除时**不能插托管行** —— 先插再等约束报错会把整笔成交回滚。
     /// 查不到返回 null，由调用方按「机器人卖家 / 收件人缺失」跳过金币托管（成交照常）。
     /// </summary>
-    internal static MailboxRecipient? FindMailRecipientById(SqliteConnection db, SqliteTransaction? tx, long characterId) =>
-        FindRecipient(db, tx, "id=$key", characterId);
+    internal static MailboxRecipient? FindMailRecipientById(DbConnection db, DbTransaction? tx, long characterId) =>
+        FindRecipient(db, tx, "id=@key", characterId);
 
-    static MailboxRecipient? FindRecipient(SqliteConnection db, SqliteTransaction? tx, string condition, object key)
+    static MailboxRecipient? FindRecipient(DbConnection db, DbTransaction? tx, string condition, object key)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = $"SELECT {RecipientColumns} FROM characters WHERE {condition}";
-        command.Parameters.AddWithValue("$key", key);
+        DirectoryBind(command, "@key", key);
         using var reader = command.ExecuteReader();
-        return reader.Read() ? new(checked((ushort)reader.GetInt32(0)), reader.GetString(1), reader.GetString(2),
+        return reader.Read() ? new(checked((ushort)reader.GetInt32(0)), DirectoryName(reader, 1), DirectoryName(reader, 2),
             checked((byte)reader.GetInt32(3)), checked((byte)reader.GetInt32(4)), checked((byte)reader.GetInt32(5))) : null;
     }
 
@@ -490,7 +490,7 @@ internal sealed partial class CharacterRepository
     ///
     /// 幂等键命中时**只读**：内容不同直接抛异常（同一 key 不可能有两种资产），内容相同返回既有邮件 id。
     /// </summary>
-    internal static (MailboxError Error, uint MailId) DeliverMailInTransaction(SqliteConnection db, SqliteTransaction tx, MailboxDelivery delivery)
+    internal static (MailboxError Error, uint MailId) DeliverMailInTransaction(DbConnection db, DbTransaction tx, MailboxDelivery delivery)
     {
         if (!ValidDelivery(delivery))
             return (MailboxError.InvalidRequest, 0);
@@ -498,12 +498,12 @@ internal sealed partial class CharacterRepository
         string content = MailDeliveryContent(delivery);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$key", delivery.Key);
-        command.CommandText = "SELECT mail_id,delivery_content FROM mailbox_messages WHERE delivery_key=$key";
+        DirectoryBind(command, "@key", delivery.Key);
+        command.CommandText = "SELECT mail_id,delivery_content FROM mailbox_messages WHERE delivery_key=@key";
         using (var reader = command.ExecuteReader())
             if (reader.Read())
             {
-                if (reader.GetString(1) != content)
+                if (DirectoryName(reader, 1) != content)
                     throw new InvalidOperationException("同一系统邮件 key 的资产或接收者已变化");
                 return (MailboxError.None, checked((uint)reader.GetInt64(0)));
             }

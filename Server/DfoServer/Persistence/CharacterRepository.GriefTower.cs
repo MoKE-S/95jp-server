@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -14,7 +15,7 @@ internal sealed partial class CharacterRepository
         return ReadGriefTower(db, tx, owner.Account, characterId);
     });
 
-    static GriefTowerProgress ReadGriefTower(SqliteConnection db, SqliteTransaction tx, string account, ushort characterId)
+    static GriefTowerProgress ReadGriefTower(DbConnection db, DbTransaction tx, string account, ushort characterId)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
@@ -23,14 +24,14 @@ internal sealed partial class CharacterRepository
               COALESCE(g.layer,1),COALESCE(v.level,1),g.instance_id,COALESCE(g.task_attempt,0)
             FROM characters c LEFT JOIN account_grief_tower a ON a.account=c.account
             LEFT JOIN character_grief_tower g ON g.character_id=c.id AND g.account=c.account
-            LEFT JOIN account_adventures v ON v.account=c.account WHERE c.id=$id AND c.account=$account
+            LEFT JOIN account_adventures v ON v.account=c.account WHERE c.id=@id AND c.account=@account
             """;
-        query.Parameters.AddWithValue("$id", characterId);
-        query.Parameters.AddWithValue("$account", account);
+        DirectoryBind(query, "@id", characterId);
+        DirectoryBind(query, "@account", DirectoryText(db, account));
         using var reader = query.ExecuteReader();
         if (!reader.Read()) throw new InvalidOperationException("悲叹状态不属于当前账号角色");
         return new(new(reader.GetInt32(0),reader.GetInt32(1),reader.GetInt32(2),reader.GetInt32(3)!=0,reader.GetInt32(4)),
-            reader.GetInt32(5),reader.IsDBNull(6) ? Guid.Empty : Guid.ParseExact(reader.GetString(6),"N"),reader.GetInt64(7));
+            reader.GetInt32(5),reader.IsDBNull(6) ? Guid.Empty : Guid.ParseExact(DirectoryName(reader, 6),"N"),reader.GetInt64(7));
     }
 
     static void CommitGriefEntry(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,

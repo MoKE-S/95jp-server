@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
 using DfoServer.Game.Characters;
@@ -18,6 +19,17 @@ internal sealed partial class CharacterRepository
         InventoryPlan? cardInventory = null, bool mailCardItem = false, DungeonCardDelivery? premiumDelivery = null,
         bool grantLuckyStar = false, int luckyStarLimit = 0, bool recommendedClear = false) => owner.Execute(() =>
     {
+        ValidateCommitDungeonSettlement(owner, expected, run, prepared, catalog, cardInventory, mailCardItem, premiumDelivery, grantLuckyStar, luckyStarLimit, recommendedClear);
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.CommitDungeonSettlement", deferred: true);
+        using var tx = write.Transaction;
+        var result = CommitDungeonSettlementInTransaction(db, tx, owner, expected, run, prepared, catalog, cardInventory, mailCardItem, premiumDelivery, grantLuckyStar, luckyStarLimit, recommendedClear);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateCommitDungeonSettlement(AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonSettlement prepared, CharacterGrowthCatalog catalog, InventoryPlan? cardInventory, bool mailCardItem, DungeonCardDelivery? premiumDelivery, bool grantLuckyStar, int luckyStarLimit, bool recommendedClear)
+    {
         ArgumentNullException.ThrowIfNull(expected);
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(prepared);
@@ -37,41 +49,52 @@ internal sealed partial class CharacterRepository
         string bonusJson = reward.BonusParts.IsDefault ? "[]" : JsonSerializer.Serialize(reward.BonusParts);
         byte[] deaths = prepared.Fact.ConfirmedDeathEvents.SelectMany(value => value.ToByteArray()).ToArray();
         string? sceneOperation = prepared.Fact.PassiveSource?.OperationId.ToString("N");
-        using var db = database.Open();
-        // 同份冻结报告的恢复只读账本；新报告在同一事务保存经验、双树SP和receipt。
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonSettlement", deferred: true);
-        using var tx = write.Transaction;
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal DungeonSettlementCommit CommitDungeonSettlementInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonSettlement prepared, CharacterGrowthCatalog catalog, InventoryPlan? cardInventory, bool mailCardItem, DungeonCardDelivery? premiumDelivery, bool grantLuckyStar, int luckyStarLimit, bool recommendedClear)
+    {
+        ValidateCommitDungeonSettlement(owner, expected, run, prepared, catalog, cardInventory, mailCardItem, premiumDelivery, grantLuckyStar, luckyStarLimit, recommendedClear);
+        var identity = prepared.Fact.Identity;
+        var reward = prepared.Reward;
+        // 合并后账本仍保留秘药与冒险团分项列，CHECK 为六项之和：
+        // other_bonus 只能放除成长契约、秘药、冒险团之外的分项，否则会重复计入秘药。
+        uint otherBonus = checked(reward.ExtraExperience - reward.GrowthContractExperience -
+            reward.PotionExperience - reward.AdventureExperience);
+        string bonusJson = reward.BonusParts.IsDefault ? "[]" : JsonSerializer.Serialize(reward.BonusParts);
+        byte[] deaths = prepared.Fact.ConfirmedDeathEvents.SelectMany(value => value.ToByteArray()).ToArray();
+        string? sceneOperation = prepared.Fact.PassiveSource?.OperationId.ToString("N");
         VerifySettlementSceneClear(db,tx,owner,prepared.Fact);
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.DungeonState?.LastAttempt != identity.TaskAttempt)
             throw new InvalidOperationException("通关角色、账号或副本尝试已变化");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$instance", identity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@id", expected.Id);
+        DirectoryBind(command, "@instance", identity.InstanceId.ToString("N"));
         command.CommandText = """
             SELECT account,event_id,quest_id,task_attempt,epoch,dungeon_id,map_id,death_events,report_body,
               base_experience,rank_experience,total_experience,rank_bonus_index,rule_id,resource_source,before_experience,after_experience,
               scene_operation_id,growth_contract_experience,potion_experience,adventure_experience,
               other_bonus_experience,bonus_json,proficiency_gain
-            FROM character_dungeon_settlement_receipts WHERE character_id=$id AND instance_id=$instance
+            FROM character_dungeon_settlement_receipts WHERE character_id=@id AND instance_id=@instance
             """;
         bool duplicate;
         uint gained = 0, proficiencyGained = 0;
         using (var reader = command.ExecuteReader())
         {
             duplicate = reader.Read();
-            if (duplicate && (reader.GetString(0) != owner.Account || reader.GetString(1) != prepared.EventId.ToString("N") ||
+            if (duplicate && (DirectoryName(reader, 0) != owner.Account || DirectoryName(reader, 1) != prepared.EventId.ToString("N") ||
                 reader.GetInt64(2) != identity.QuestId || reader.GetInt64(3) != identity.TaskAttempt ||
                 reader.GetInt64(4) != identity.Epoch || reader.GetInt64(5) != prepared.Fact.DungeonId ||
                 reader.GetInt64(6) != prepared.MapId || !((byte[])reader[7]).AsSpan().SequenceEqual(deaths) ||
                 !((byte[])reader[8]).AsSpan().SequenceEqual(prepared.ReportBody) ||
                 reader.GetInt64(9) != reward.BaseExperience || reader.GetInt64(10) != reward.RankExperience ||
                 reader.GetInt64(11) != reward.TotalExperience || reader.GetInt64(12) != reward.RankBonusIndex ||
-                reader.GetString(13) != reward.RuleId || reader.GetString(14) != reward.ResourceSource ||
-                (reader.IsDBNull(17) ? null : reader.GetString(17)) != sceneOperation || reader.GetInt64(18) != reward.GrowthContractExperience ||
+                DirectoryName(reader, 13) != reward.RuleId || DirectoryName(reader, 14) != reward.ResourceSource ||
+                (reader.IsDBNull(17) ? null : DirectoryName(reader, 17)) != sceneOperation || reader.GetInt64(18) != reward.GrowthContractExperience ||
                 reader.GetInt64(19) != reward.PotionExperience || reader.GetInt64(20) != reward.AdventureExperience ||
-                reader.GetInt64(21) != otherBonus || reader.GetString(22) != bonusJson))
+                reader.GetInt64(21) != otherBonus || DirectoryName(reader, 22) != bonusJson))
                 throw new InvalidDataException("同一通关实例的事实、报告或奖励被修改");
             if (duplicate)
             {
@@ -99,7 +122,6 @@ internal sealed partial class CharacterRepository
                 restored = restored with { MailId = mockMail };
             if (prepared.MockBattle?.Inventory.Changed == true)
                 restored = restored with { Inventory = new(expected.Inventory, current.Inventory, "monster_mock_battle_reward") };
-            tx.Commit();
             return restored;
         }
         if (prepared.EkernDay is { } ekernDay)
@@ -137,14 +159,14 @@ internal sealed partial class CharacterRepository
             current.GrowType != plan.GrowType || !SameLearning(current.Learning, plan.Before) ||
             !current.Skills.OrderBy(skill => skill.Id).SequenceEqual(expected.Skills.OrderBy(skill => skill.Id)))
             throw new InvalidOperationException("通关成长revision或完整学习前提已变化");
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", plan.Revision);
-        command.Parameters.AddWithValue("$level", plan.TargetLevel);
-        command.Parameters.AddWithValue("$experience", checked((long)plan.Learning.Experience));
-        command.Parameters.AddWithValue("$dailyBooster", JsonSerializer.Serialize(prepared.AncientGate?.After ?? current.Inventory.DailyBoosterUses));
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@revision", plan.Revision);
+        DirectoryBind(command, "@level", plan.TargetLevel);
+        DirectoryBind(command, "@experience", checked((long)plan.Learning.Experience));
+        DirectoryBind(command, "@dailyBooster", JsonSerializer.Serialize(prepared.AncientGate?.After ?? current.Inventory.DailyBoosterUses));
         command.CommandText = """
-            UPDATE characters SET level=$level,experience=$experience,revision=revision+1,daily_booster_usage=$dailyBooster
-            WHERE id=$id AND account=$account AND revision=$revision
+            UPDATE characters SET level=@level,experience=@experience,revision=revision+1,daily_booster_usage=@dailyBooster
+            WHERE id=@id AND account=@account AND revision=@revision
             """;
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("通关成长revision或账号已变化");
@@ -178,11 +200,11 @@ internal sealed partial class CharacterRepository
         {
             RecordWeeklyAttendanceClear(db, tx, owner);
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$id", expected.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
+            DirectoryBind(command, "@id", expected.Id);
+            DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
             command.CommandText = """
                 UPDATE character_dungeon_state SET recommended_dungeon_clears=min(recommended_dungeon_clears+1,65535)
-                WHERE character_id=$id AND account=$account
+                WHERE character_id=@id AND account=@account
                 """;
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("推荐地下城计数缺少角色副本状态");
         }
@@ -190,44 +212,44 @@ internal sealed partial class CharacterRepository
             WriteQuestConditions(db,tx,current.Id,current.ActiveMainQuests,DfoServer.Game.Quests.QuestStateProgress.Refresh(
                 current.ActiveMainQuests,current with { Level = plan.TargetLevel, Learning = plan.Learning },quests));
         command.Parameters.Clear();
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$event", prepared.EventId.ToString("N"));
-        command.Parameters.AddWithValue("$instance", identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$quest", identity.QuestId);
-        command.Parameters.AddWithValue("$attempt", identity.TaskAttempt);
-        command.Parameters.AddWithValue("$epoch", identity.Epoch);
-        command.Parameters.AddWithValue("$dungeon", prepared.Fact.DungeonId);
-        command.Parameters.AddWithValue("$map", prepared.MapId);
-        command.Parameters.AddWithValue("$deaths", deaths);
-        command.Parameters.AddWithValue("$report", prepared.ReportBody.ToArray());
-        command.Parameters.AddWithValue("$generation", owner.Generation);
-        command.Parameters.AddWithValue("$base", reward.BaseExperience);
-        command.Parameters.AddWithValue("$rank", reward.RankExperience);
-        command.Parameters.AddWithValue("$total", reward.TotalExperience);
-        command.Parameters.AddWithValue("$sceneOperation", (object?)sceneOperation ?? DBNull.Value);
-        command.Parameters.AddWithValue("$growthContract", reward.GrowthContractExperience);
-        command.Parameters.AddWithValue("$potion", reward.PotionExperience);
-        command.Parameters.AddWithValue("$adventure", reward.AdventureExperience);
-        command.Parameters.AddWithValue("$otherBonus", otherBonus);
-        command.Parameters.AddWithValue("$bonusJson", bonusJson);
-        command.Parameters.AddWithValue("$proficiencyGained", proficiencyGained);
-        command.Parameters.AddWithValue("$bonus", reward.RankBonusIndex);
-        command.Parameters.AddWithValue("$rule", reward.RuleId);
-        command.Parameters.AddWithValue("$resource", reward.ResourceSource);
-        command.Parameters.AddWithValue("$beforeLevel", plan.PreviousLevel);
-        command.Parameters.AddWithValue("$afterLevel", plan.TargetLevel);
-        command.Parameters.AddWithValue("$beforeExperience", checked((long)plan.Before.Experience));
-        command.Parameters.AddWithValue("$afterExperience", checked((long)plan.Learning.Experience));
-        command.Parameters.AddWithValue("$revision", checked(plan.Revision + 1));
+        DirectoryBind(command, "@id", expected.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@event", prepared.EventId.ToString("N"));
+        DirectoryBind(command, "@instance", identity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@quest", identity.QuestId);
+        DirectoryBind(command, "@attempt", identity.TaskAttempt);
+        DirectoryBind(command, "@epoch", identity.Epoch);
+        DirectoryBind(command, "@dungeon", prepared.Fact.DungeonId);
+        DirectoryBind(command, "@map", prepared.MapId);
+        DirectoryBind(command, "@deaths", deaths);
+        DirectoryBind(command, "@report", prepared.ReportBody.ToArray());
+        DirectoryBind(command, "@generation", owner.Generation);
+        DirectoryBind(command, "@base", reward.BaseExperience);
+        DirectoryBind(command, "@rank", reward.RankExperience);
+        DirectoryBind(command, "@total", reward.TotalExperience);
+        DirectoryBind(command, "@sceneOperation", (object?)sceneOperation ?? DBNull.Value);
+        DirectoryBind(command, "@growthContract", reward.GrowthContractExperience);
+        DirectoryBind(command, "@potion", reward.PotionExperience);
+        DirectoryBind(command, "@adventure", reward.AdventureExperience);
+        DirectoryBind(command, "@otherBonus", otherBonus);
+        DirectoryBind(command, "@bonusJson", bonusJson);
+        DirectoryBind(command, "@proficiencyGained", proficiencyGained);
+        DirectoryBind(command, "@bonus", reward.RankBonusIndex);
+        DirectoryBind(command, "@rule", reward.RuleId);
+        DirectoryBind(command, "@resource", reward.ResourceSource);
+        DirectoryBind(command, "@beforeLevel", plan.PreviousLevel);
+        DirectoryBind(command, "@afterLevel", plan.TargetLevel);
+        DirectoryBind(command, "@beforeExperience", checked((long)plan.Before.Experience));
+        DirectoryBind(command, "@afterExperience", checked((long)plan.Learning.Experience));
+        DirectoryBind(command, "@revision", checked(plan.Revision + 1));
         command.CommandText = """
             INSERT INTO character_dungeon_settlement_receipts(character_id,account,event_id,instance_id,quest_id,
               task_attempt,epoch,dungeon_id,map_id,death_events,report_body,generation,base_experience,rank_experience,
               total_experience,rank_bonus_index,rule_id,resource_source,before_level,after_level,
               before_experience,after_experience,revision,scene_operation_id,growth_contract_experience,potion_experience,adventure_experience,
               other_bonus_experience,bonus_json,proficiency_gain)
-            VALUES($id,$account,$event,$instance,$quest,$attempt,$epoch,$dungeon,$map,$deaths,$report,$generation,
-              $base,$rank,$total,$bonus,$rule,$resource,$beforeLevel,$afterLevel,$beforeExperience,$afterExperience,$revision,$sceneOperation,$growthContract,$potion,$adventure,$otherBonus,$bonusJson,$proficiencyGained)
+            VALUES(@id,@account,@event,@instance,@quest,@attempt,@epoch,@dungeon,@map,@deaths,@report,@generation,
+              @base,@rank,@total,@bonus,@rule,@resource,@beforeLevel,@afterLevel,@beforeExperience,@afterExperience,@revision,@sceneOperation,@growthContract,@potion,@adventure,@otherBonus,@bonusJson,@proficiencyGained)
             """;
         command.ExecuteNonQuery();
         ApplyBattlePassTayberrsClear(db, tx, owner.Account, run, prepared);
@@ -258,23 +280,23 @@ internal sealed partial class CharacterRepository
         {
             frozen.Validate();
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$id", expected.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$instance", identity.InstanceId.ToString("N"));
-            command.Parameters.AddWithValue("$plan", JsonSerializer.Serialize(frozen));
-            command.Parameters.AddWithValue("$reward", JsonSerializer.Serialize(frozen));
-            command.Parameters.AddWithValue("$revision", committed.Revision);
+            DirectoryBind(command, "@id", expected.Id);
+            DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+            DirectoryBind(command, "@instance", identity.InstanceId.ToString("N"));
+            DirectoryBind(command, "@plan", JsonSerializer.Serialize(frozen));
+            DirectoryBind(command, "@reward", JsonSerializer.Serialize(frozen));
+            DirectoryBind(command, "@revision", committed.Revision);
             command.CommandText = """
                 INSERT INTO character_dungeon_card_rewards(character_id,account,instance_id,plan_json,reward_json,revision,claimed)
-                VALUES($id,$account,$instance,$plan,$reward,$revision,0)
+                VALUES(@id,@account,@instance,@plan,@reward,@revision,0)
                 """;
             command.ExecuteNonQuery();
             if (prepared.Options is { } options)
             {
-                command.Parameters.AddWithValue("$options",JsonSerializer.Serialize(options));
+                DirectoryBind(command, "@options",JsonSerializer.Serialize(options));
                 command.CommandText = """
                     INSERT INTO character_dungeon_card_options(character_id,account,instance_id,options_json)
-                    VALUES($id,$account,$instance,$options)
+                    VALUES(@id,@account,@instance,@options)
                     """;
                 command.ExecuteNonQuery();
             }
@@ -288,7 +310,6 @@ internal sealed partial class CharacterRepository
             ? ApplyDailyAttendance(db, tx, owner.Account, committed, attendance, claim: false).MailId : 0;
         var mockBattle = CommitMockBattleVictory(db, tx, owner, committed, run, prepared);
         committed = mockBattle.Character;
-        tx.Commit();
         return new DungeonSettlementCommit(committed, false, reward)
         {
             DailyAttendanceMailId = attendanceMail,
@@ -310,40 +331,40 @@ internal sealed partial class CharacterRepository
                 ? new(expected.Inventory, committed.Inventory, prepared.MockBattle is not null ? "monster_mock_battle_reward" : prepared.Grief is not null ? "grief_tower_reward" :
                     prepared.BossRush is not null ? "boss_rush_reward" : endlessAdventureAmount > 0 ? "endless_adventure" : "creature_experience") : null
         };
-    });
+    }
 
-    static DungeonLuckyStarGrant GrantDungeonLuckyStar(SqliteConnection db, SqliteTransaction tx, string account, int limit)
+    static DungeonLuckyStarGrant GrantDungeonLuckyStar(DbConnection db, DbTransaction tx, string account, int limit)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.CommandText = "INSERT INTO account_wallets(account) VALUES($account) ON CONFLICT(account) DO NOTHING";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        command.CommandText = (db is SqliteConnection ? "INSERT INTO account_wallets(account) VALUES(@account) ON CONFLICT(account) DO NOTHING" : "INSERT INTO account_wallets(account) SELECT @account WHERE NOT EXISTS(SELECT 1 FROM account_wallets WHERE account=@account)");
         command.ExecuteNonQuery();
         var wallet = ReadAccountWallet(db, account, tx);
         var grant = DungeonLuckyStarPolicy.Apply(wallet, limit);
         if (!grant.Granted) return grant;
-        command.Parameters.AddWithValue("$revision", wallet.Revision);
-        command.Parameters.AddWithValue("$points", grant.Total);
-        command.CommandText = "UPDATE account_wallets SET revision=revision+1,rental_points=$points WHERE account=$account AND revision=$revision AND rental_points < $points";
+        DirectoryBind(command, "@revision", wallet.Revision);
+        DirectoryBind(command, "@points", grant.Total);
+        command.CommandText = "UPDATE account_wallets SET revision=revision+1,rental_points=@points WHERE account=@account AND revision=@revision AND rental_points < @points";
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("通关幸运星账号钱包版本变化");
         return grant;
     }
 
-    static DungeonSettlementCommit ReadCardCommit(SqliteConnection db, SqliteTransaction tx, string account,
+    static DungeonSettlementCommit ReadCardCommit(DbConnection db, DbTransaction tx, string account,
         PreparedDungeonSettlement prepared, Character current, Character expected, bool duplicate, uint gained, uint proficiencyGained)
     {
         if (prepared.Card is null) return new(current, duplicate, prepared.Reward)
             { GainedExperience = gained, ProficiencyGained = proficiencyGained };
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.Parameters.AddWithValue("$id", current.Id);
-        query.Parameters.AddWithValue("$instance", prepared.Fact.Identity.InstanceId.ToString("N"));
-        query.CommandText = "SELECT account,plan_json,reward_json,mail_id FROM character_dungeon_card_rewards WHERE character_id=$id AND instance_id=$instance";
+        DirectoryBind(query, "@id", current.Id);
+        DirectoryBind(query, "@instance", prepared.Fact.Identity.InstanceId.ToString("N"));
+        query.CommandText = "SELECT account,plan_json,reward_json,mail_id FROM character_dungeon_card_rewards WHERE character_id=@id AND instance_id=@instance";
         using var reader = query.ExecuteReader();
-        if (!reader.Read() || reader.GetString(0) != account || reader.GetString(1) != JsonSerializer.Serialize(prepared.Card))
+        if (!reader.Read() || DirectoryName(reader, 0) != account || DirectoryName(reader, 1) != JsonSerializer.Serialize(prepared.Card))
             throw new InvalidDataException("通关免费牌回执缺失或冻结奖励被修改");
-        var card = JsonSerializer.Deserialize<DungeonCardReward>(reader.GetString(2)) ?? throw new InvalidDataException("翻牌回执为空");
+        var card = JsonSerializer.Deserialize<DungeonCardReward>(DirectoryName(reader, 2)) ?? throw new InvalidDataException("翻牌回执为空");
         card.Validate();
         if (card.Gold > prepared.Card.Gold || card with { Gold = prepared.Card.Gold } != prepared.Card)
             throw new InvalidDataException("翻牌实际回执与冻结来源不一致");
@@ -352,7 +373,7 @@ internal sealed partial class CharacterRepository
         DungeonCardReward? bonus = null;
         if (prepared.Options is { } options)
         {
-            query.CommandText = "SELECT options_json,black_diamond_reward_json FROM character_dungeon_card_options WHERE character_id=$id AND instance_id=$instance";
+            query.CommandText = "SELECT options_json,black_diamond_reward_json FROM character_dungeon_card_options WHERE character_id=@id AND instance_id=@instance";
             using var extra = query.ExecuteReader();
             if (!extra.Read() || extra.GetString(0) != JsonSerializer.Serialize(options)) throw new InvalidDataException("付费及会员冻结计划缺失或变化");
             if (!extra.IsDBNull(1))

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text.Json;
@@ -34,46 +35,46 @@ internal sealed partial class CharacterRepository
         tx.Commit(); return new AdventureShopCommit(committed, character);
     });
 
-    static void WriteAdventureBalances(SqliteConnection db, SqliteTransaction tx, string account, AdventureState before,
+    static void WriteAdventureBalances(DbConnection db, DbTransaction tx, string account, AdventureState before,
         AdventureState after, AdventureCatalog catalog)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.CommandText = "SELECT month FROM account_adventures WHERE account=$account";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        command.CommandText = "SELECT month FROM account_adventures WHERE account=@account";
         int storedMonth = Convert.ToInt32(command.ExecuteScalar());
         byte[] points = new byte[20];
         for (int index = 0; index < 5; index++) BinaryPrimitives.WriteUInt32LittleEndian(points.AsSpan(index * 4), after.Points[index]);
-        command.Parameters.AddWithValue("$points", points); command.Parameters.AddWithValue("$month", after.Month);
-        command.Parameters.AddWithValue("$capsule", checked((long)after.CapsuleExperience));
-        command.Parameters.AddWithValue("$week", after.CapsuleWeek);
-        command.Parameters.AddWithValue("$level", after.Level);
-        command.Parameters.AddWithValue("$experience", checked((long)after.Experience));
-        command.Parameters.AddWithValue("$remainder", after.Remainder.ToString(CultureInfo.InvariantCulture));
-        command.Parameters.AddWithValue("$brave", checked((long)after.BraveExperience));
-        command.Parameters.AddWithValue("$excluded", after.ExcludedExperience.ToString(CultureInfo.InvariantCulture));
-        command.Parameters.AddWithValue("$before", before.Revision);
+        DirectoryBind(command, "@points", points); DirectoryBind(command, "@month", after.Month);
+        DirectoryBind(command, "@capsule", checked((long)after.CapsuleExperience));
+        DirectoryBind(command, "@week", after.CapsuleWeek);
+        DirectoryBind(command, "@level", after.Level);
+        DirectoryBind(command, "@experience", checked((long)after.Experience));
+        DirectoryBind(command, "@remainder", after.Remainder.ToString(CultureInfo.InvariantCulture));
+        DirectoryBind(command, "@brave", checked((long)after.BraveExperience));
+        DirectoryBind(command, "@excluded", after.ExcludedExperience.ToString(CultureInfo.InvariantCulture));
+        DirectoryBind(command, "@before", before.Revision);
         // 等级、经验、勇者经验与排除额随余额一并写入：冒险团经验来源与购买/胶囊/远征共用一次 revision 递增。
         command.CommandText = """
-            UPDATE account_adventures SET revision=revision+1,level=$level,experience=$experience,remainder=$remainder,
-              brave_experience=$brave,excluded_experience=$excluded,points=$points,month=$month,
-              capsule_experience=$capsule,capsule_week=$week
-            WHERE account=$account AND revision=$before
+            UPDATE account_adventures SET revision=revision+1,level=@level,experience=@experience,remainder=@remainder,
+              brave_experience=@brave,excluded_experience=@excluded,points=@points,month=@month,
+              capsule_experience=@capsule,capsule_week=@week
+            WHERE account=@account AND revision=@before
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("冒险团余额或周期版本失配");
-        command.Parameters.Clear(); command.Parameters.AddWithValue("$account", account); command.Parameters.AddWithValue("$item", 0);
+        command.Parameters.Clear(); DirectoryBind(command, "@account", DirectoryText(db, account)); DirectoryBind(command, "@item", 0);
         // ReadAdventure已投影周期；必须比较数据库原月份，不能保存新月份却遗漏清空旧限购。
         if (storedMonth < after.Month)
             foreach (int id in catalog.Products.Values.Where(row => row.ResetType == 3).Select(row => row.ItemId).Distinct())
             {
-                command.Parameters["$item"].Value = id;
-                command.CommandText = "DELETE FROM account_adventure_purchases WHERE account=$account AND item_id=$item";
+                command.Parameters["@item"].Value = id;
+                command.CommandText = "DELETE FROM account_adventure_purchases WHERE account=@account AND item_id=@item";
                 command.ExecuteNonQuery();
             }
         foreach (var pair in after.Purchases.Where(pair => before.Purchases.GetValueOrDefault(pair.Key) != pair.Value))
         {
-            command.Parameters["$item"].Value = pair.Key; command.Parameters.AddWithValue("$count", pair.Value);
-            command.CommandText = "INSERT INTO account_adventure_purchases VALUES($account,$item,$count) ON CONFLICT(account,item_id) DO UPDATE SET count=$count";
-            command.ExecuteNonQuery(); command.Parameters.RemoveAt("$count");
+            command.Parameters["@item"].Value = pair.Key; DirectoryBind(command, "@count", pair.Value);
+            command.CommandText = (db is SqliteConnection ? "INSERT INTO account_adventure_purchases VALUES(@account,@item,@count) ON CONFLICT(account,item_id) DO UPDATE SET count=@count" : "INSERT INTO account_adventure_purchases VALUES(@account,@item,@count) ON DUPLICATE KEY UPDATE count=@count");
+            command.ExecuteNonQuery(); command.Parameters.RemoveAt("@count");
         }
     }
 }

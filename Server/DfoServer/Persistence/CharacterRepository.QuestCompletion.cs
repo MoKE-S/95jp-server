@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -18,9 +19,18 @@ internal sealed partial class CharacterRepository
 {
     public QuestCompletionCommit CommitQuestCompletion(AccountOwners.Lease owner, QuestCompletionPlan plan) => owner.Execute(() =>
     {
+        ValidateCommitQuestCompletion(owner, plan);
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.CommitQuestCompletion", deferred: true);
+        using var tx = write.Transaction;
+        var result = CommitQuestCompletionInTransaction(db, tx, owner, plan);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateCommitQuestCompletion(AccountOwners.Lease owner, QuestCompletionPlan plan)
+    {
         var expected = plan.Expected; var clear = plan.AuthoritativeClear; var reward = plan.ExperienceReward;
-        uint? goldMailId = null, resourceMailId = null;
-        AdventureProgressionCommit? adventureCommit = null;
         var accepted = expected.ActiveMainQuests.SingleOrDefault(row => row.AcceptanceId == plan.AcceptanceId);
         var active = accepted ?? plan.CouponActive;
         var closed = plan.ClosedChildren.Select(row => row.AcceptanceId).ToHashSet();
@@ -72,44 +82,52 @@ internal sealed partial class CharacterRepository
                 plan.Consumed.Length!=0 || !SameInventory(coupon.Inventory.After,new(verified.Inventory.After,verified.Inventory.After,"quest_coupon_source")))
                 throw new InvalidDataException("单任务券只能消费真实110源并完成一项主线");
         }
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitQuestCompletion", deferred: true);
-        using var tx = write.Transaction;
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal QuestCompletionCommit CommitQuestCompletionInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, QuestCompletionPlan plan)
+    {
+        ValidateCommitQuestCompletion(owner, plan);
+        var expected = plan.Expected; var clear = plan.AuthoritativeClear; var reward = plan.ExperienceReward;
+        uint? goldMailId = null, resourceMailId = null;
+        AdventureProgressionCommit? adventureCommit = null;
+        var accepted = expected.ActiveMainQuests.SingleOrDefault(row => row.AcceptanceId == plan.AcceptanceId);
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id) throw new InvalidOperationException("领奖角色或账号已变化");
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id); command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$acceptance", plan.AcceptanceId.ToString("N"));
-        command.Parameters.AddWithValue("$quest", plan.QuestId);
+        DirectoryBind(command, "@id", expected.Id); DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@acceptance", plan.AcceptanceId.ToString("N"));
+        DirectoryBind(command, "@quest", plan.QuestId);
         if (clear is not null) VerifyClear(clear);
         if (plan.TerminalClear is { } childClear) VerifyClear(childClear);
-        command.Parameters["$acceptance"].Value = plan.AcceptanceId.ToString("N");
-        command.Parameters["$quest"].Value = plan.QuestId;
+        command.Parameters["@acceptance"].Value = plan.AcceptanceId.ToString("N");
+        command.Parameters["@quest"].Value = plan.QuestId;
 
         void VerifyClear(QuestClearReceipt fact)
         {
-            command.Parameters["$acceptance"].Value = fact.AcceptanceId.ToString("N");
-            command.Parameters["$quest"].Value = fact.QuestId;
+            command.Parameters["@acceptance"].Value = fact.AcceptanceId.ToString("N");
+            command.Parameters["@quest"].Value = fact.QuestId;
             command.CommandText = """
                 SELECT event_id,instance_id,task_attempt,epoch,quest_slot,revision,dungeon_id,map_id,source_type FROM character_quest_clear_receipts
-                WHERE character_id=$id AND account=$account AND acceptance_id=$acceptance AND quest_id=$quest
+                WHERE character_id=@id AND account=@account AND acceptance_id=@acceptance AND quest_id=@quest
                 """;
             using var reader = command.ExecuteReader();
-            if (!reader.Read() || reader.GetString(0) != fact.EventId.ToString("N") || reader.GetString(1) != fact.InstanceId.ToString("N") ||
+            if (!reader.Read() || DirectoryName(reader, 0) != fact.EventId.ToString("N") || DirectoryName(reader, 1) != fact.InstanceId.ToString("N") ||
                 reader.GetInt64(2) != fact.TaskAttempt || reader.GetInt64(3) != fact.Epoch || reader.GetInt32(4) != fact.QuestSlot || reader.GetInt64(5) != fact.Revision ||
-                reader.GetInt32(6) != fact.DungeonId || reader.GetInt32(7) != fact.MapId || reader.GetString(8) != fact.SourceType.ToString())
+                reader.GetInt32(6) != fact.DungeonId || reader.GetInt32(7) != fact.MapId || DirectoryName(reader, 8) != fact.SourceType.ToString())
                 throw new InvalidDataException("领奖资格不是原持久接取的权威清图事实");
             reader.Close();
             if (fact.SourceType == QuestClearSourceType.PassiveObject)
                 VerifySceneDeathLedger(db,tx,owner.Account,current.Id,fact.EventId,fact.InstanceId,fact.TaskAttempt);
         }
         string consumed = JsonSerializer.Serialize(plan.Consumed);
-        command.CommandText = "SELECT * FROM character_quest_completion_receipts WHERE character_id=$id AND account=$account AND acceptance_id=$acceptance";
+        command.CommandText = "SELECT * FROM character_quest_completion_receipts WHERE character_id=@id AND account=@account AND acceptance_id=@acceptance";
         using (var reader = command.ExecuteReader())
         {
             if (reader.Read())
             {
                 long I(string column) => reader.GetInt64(reader.GetOrdinal(column));
-                string? S(string column) { int at = reader.GetOrdinal(column); return reader.IsDBNull(at) ? null : reader.GetString(at); }
+                string? S(string column) { int at = reader.GetOrdinal(column); return reader.IsDBNull(at) ? null : DirectoryName(reader, at); }
                 if (I("quest_id") != plan.QuestId || S("event_id") != clear?.EventId.ToString("N") || S("instance_id") != clear?.InstanceId.ToString("N") ||
                     clear is not null && (I("task_attempt") != clear.TaskAttempt || I("epoch") != clear.Epoch) ||
                     S("resource_source") != reward.ResourcePath || S("quest_source") != reward.QuestPath ||
@@ -177,26 +195,26 @@ internal sealed partial class CharacterRepository
         var inventoryCommit = CommitInventoryInTransaction(db, tx, owner, expected, plan.Inventory);
         if (!plan.Inventory.Changed)
         {
-            command.Parameters.AddWithValue("$beforeRevision", expected.Revision);
-            command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$beforeRevision";
+            DirectoryBind(command, "@beforeRevision", expected.Revision);
+            command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@beforeRevision";
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("领奖revision已变化");
-            command.Parameters.RemoveAt("$beforeRevision");
+            command.Parameters.RemoveAt("@beforeRevision");
         }
-        command.Parameters.AddWithValue("$level", plan.TargetLevel);
-        command.Parameters.AddWithValue("$experience", checked((long)plan.TargetLearning.Experience));
-        command.Parameters.AddWithValue("$revision", expected.Revision + 1);
-        command.Parameters.AddWithValue("$grow", plan.TargetGrowType);
-        command.Parameters.AddWithValue("$equipmentSlots",plan.TargetEquipmentSlotFlags);
-        command.CommandText = "UPDATE characters SET level=$level,experience=$experience,grow_type=$grow,equipment_slot_flags=$equipmentSlots WHERE id=$id AND account=$account AND revision=$revision";
+        DirectoryBind(command, "@level", plan.TargetLevel);
+        DirectoryBind(command, "@experience", checked((long)plan.TargetLearning.Experience));
+        DirectoryBind(command, "@revision", expected.Revision + 1);
+        DirectoryBind(command, "@grow", plan.TargetGrowType);
+        DirectoryBind(command, "@equipmentSlots",plan.TargetEquipmentSlotFlags);
+        command.CommandText = "UPDATE characters SET level=@level,experience=@experience,grow_type=@grow,equipment_slot_flags=@equipmentSlots WHERE id=@id AND account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("领奖资产提交revision已变化");
         if (plan.GrantedExpertJob is { } expertJob)
         {
-            command.Parameters.AddWithValue("$expertJob", expertJob);
-            command.CommandText = """
-                INSERT INTO character_expert_job(character_id,account,job_type) VALUES($id,$account,$expertJob)
+            DirectoryBind(command, "@expertJob", expertJob);
+            command.CommandText = (db is SqliteConnection ? """
+                INSERT INTO character_expert_job(character_id,account,job_type) VALUES(@id,@account,@expertJob)
                 ON CONFLICT(character_id) DO UPDATE SET account=excluded.account, job_type=excluded.job_type
-                WHERE character_expert_job.account=$account
-                """;
+                WHERE character_expert_job.account=@account
+                """ : "UPDATE character_expert_job SET account=@account, job_type=@expertJob WHERE character_id=@id AND (character_expert_job.account=@account); INSERT INTO character_expert_job(character_id,account,job_type) SELECT @id,@account,@expertJob WHERE NOT EXISTS(SELECT 1 FROM character_expert_job WHERE character_id=@id)");
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("副职业类型没有写入当前角色");
         }
         ResetSkillSwitchProfession(db, tx, current.Id, current.GrowType, plan.TargetGrowType);
@@ -207,55 +225,55 @@ internal sealed partial class CharacterRepository
                 EffectivePosition(expected.Level, expected.Learning.Experience), expected.Level, plan.TargetLevel,
                 DateTimeOffset.UtcNow) is { } credit)
             adventureCommit = WriteAdventureCredit(db, tx, owner.Account, credit, AdventureCreditSource.Earned, adventureCatalog!);
-        command.Parameters.AddWithValue("$slot", plan.QuestSlot);
-        command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=$id AND slot=$slot AND quest_id=$quest AND acceptance_id=$acceptance";
+        DirectoryBind(command, "@slot", plan.QuestSlot);
+        command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND acceptance_id=@acceptance";
         if (command.ExecuteNonQuery() != (accepted is null ? 0 : 1)) throw new InvalidOperationException("原接取活动任务不能原子清槽");
         foreach (var child in plan.ClosedChildren.Concat(plan.CompletedChild is { } completed ? new[] { completed } : []))
         {
-            command.Parameters.AddWithValue("$childSlot",child.Slot);
-            command.Parameters.AddWithValue("$childQuest",child.QuestId);
-            command.Parameters.AddWithValue("$childAcceptance",child.AcceptanceId.ToString("N"));
-            command.Parameters.AddWithValue("$childScalar",(long)child.ConditionState);
-            command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=$id AND slot=$childSlot AND quest_id=$childQuest AND acceptance_id=$childAcceptance AND condition_state=$childScalar";
+            DirectoryBind(command, "@childSlot",child.Slot);
+            DirectoryBind(command, "@childQuest",child.QuestId);
+            DirectoryBind(command, "@childAcceptance",child.AcceptanceId.ToString("N"));
+            DirectoryBind(command, "@childScalar",(long)child.ConditionState);
+            command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=@id AND slot=@childSlot AND quest_id=@childQuest AND acceptance_id=@childAcceptance AND condition_state=@childScalar";
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("父任务不能原子关闭子任务原接取");
-            foreach (string key in new[] { "$childSlot","$childQuest","$childAcceptance","$childScalar" }) command.Parameters.RemoveAt(key);
+            foreach (string key in new[] { "@childSlot","@childQuest","@childAcceptance","@childScalar" }) command.Parameters.RemoveAt(key);
         }
         WriteQuestConditions(db, tx, current.Id, expected.ActiveMainQuests, plan.ActiveAfter);
-        command.Parameters.AddWithValue("$period", plan.DailyPeriod);
-        command.Parameters.AddWithValue("$answer",(object?)plan.Answer ?? DBNull.Value);
-        command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period,answer) VALUES($id,$quest,$period,$answer)";
+        DirectoryBind(command, "@period", plan.DailyPeriod);
+        DirectoryBind(command, "@answer",(object?)plan.Answer ?? DBNull.Value);
+        command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period,answer) VALUES(@id,@quest,@period,@answer)";
         command.ExecuteNonQuery();
         if (plan.CompletedChild is { } finishedChild)
         {
-            command.Parameters.AddWithValue("$finishedChild",finishedChild.QuestId);
-            command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period,answer) VALUES($id,$finishedChild,0,NULL)";
+            DirectoryBind(command, "@finishedChild",finishedChild.QuestId);
+            command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period,answer) VALUES(@id,@finishedChild,0,NULL)";
             command.ExecuteNonQuery();
-            command.Parameters.RemoveAt("$finishedChild");
+            command.Parameters.RemoveAt("@finishedChild");
         }
         if (plan.CascadeMarkerQuestId is { } markerQuest && plan.NewCompletedQuestIds.Contains(markerQuest))
         {
-            command.Parameters.AddWithValue("$marker",markerQuest);
-            command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period,answer) VALUES($id,$marker,0,NULL)";
+            DirectoryBind(command, "@marker",markerQuest);
+            command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period,answer) VALUES(@id,@marker,0,NULL)";
             command.ExecuteNonQuery();
-            command.Parameters.RemoveAt("$marker");
+            command.Parameters.RemoveAt("@marker");
         }
         WriteAccountSyncMarkers(db,tx,owner.Account,plan.SyncedQuestIds,plan.AcceptanceId);
         if (plan.AccountQuest)
         {
-            command.CommandText = "INSERT INTO account_completed_quests(account,quest_id,character_id,acceptance_id,daily_period,answer) VALUES($account,$quest,$id,$acceptance,$period,$answer)";
+            command.CommandText = "INSERT INTO account_completed_quests(account,quest_id,character_id,acceptance_id,daily_period,answer) VALUES(@account,@quest,@id,@acceptance,@period,@answer)";
             command.ExecuteNonQuery();
             // 同账号只有一个在线owner；另一角色留下的同任务槽在这一事务结束，不能再领取账号奖励。
-            command.CommandText = "SELECT DISTINCT q.character_id FROM character_active_main_quests q JOIN characters c ON c.id=q.character_id WHERE c.account=$account AND q.quest_id=$quest AND c.id<>$id";
+            command.CommandText = "SELECT DISTINCT q.character_id FROM character_active_main_quests q JOIN characters c ON c.id=q.character_id WHERE c.account=@account AND q.quest_id=@quest AND c.id<>@id";
             var otherCharacters = new List<int>();
             using (var reader = command.ExecuteReader()) while (reader.Read()) otherCharacters.Add(reader.GetInt32(0));
             foreach (int id in otherCharacters)
             {
-                command.Parameters.AddWithValue("$other",id);
-                command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=$other AND quest_id=$quest";
+                DirectoryBind(command, "@other",id);
+                command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=@other AND quest_id=@quest";
                 command.ExecuteNonQuery();
-                command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$other AND account=$account";
+                command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@other AND account=@account";
                 if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("账号任务的关联角色已变化");
-                command.Parameters.RemoveAt("$other");
+                command.Parameters.RemoveAt("@other");
             }
         }
         var grantedItems = plan.Rewards.Select(row => new QuestGrantedItem(
@@ -263,22 +281,22 @@ internal sealed partial class CharacterRepository
         VerifyQuestGrantedItems(plan, grantedItems);
         var changedItems = plan.Inventory.ChangedSlots.Select(inventoryCommit.Inventory.Find).Where(item => item is not null).Cast<InventoryItem>().ToImmutableArray();
         foreach (var (name, value) in new (string, object?)[] {
-            ("$event", clear?.EventId.ToString("N")), ("$instance", clear?.InstanceId.ToString("N")), ("$attempt", clear?.TaskAttempt), ("$epoch", clear?.Epoch),
-            ("$clear", clear?.AcceptanceId.ToString("N")), ("$generation", owner.Generation), ("$rule", ""), ("$resource", reward.ResourcePath),
-            ("$questPath", reward.QuestPath), ("$index", reward.NativeIndex), ("$basis", reward.BaseExperience), ("$additional", reward.RawAdditionalPercent),
-            ("$difficulty", reward.DifficultyKey), ("$weight", reward.DifficultyWeight), ("$amount", plan.TotalRequestedExperience), ("$gold", plan.GoldAmount),
-            ("$beforeLevel", expected.Level), ("$beforeExperience", checked((long)expected.Learning.Experience)), ("$beforeRevision", expected.Revision),
-            ("$rewards", JsonSerializer.Serialize(grantedItems)), ("$condition", plan.ConditionType), ("$selector", plan.RewardSelector), ("$multiplier",plan.Multiplier),
-            ("$consumed", consumed), ("$changed", JsonSerializer.Serialize(changedItems)), ("$snapshot", plan.Snapshot)
-        }) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+            ("@event", clear?.EventId.ToString("N")), ("@instance", clear?.InstanceId.ToString("N")), ("@attempt", clear?.TaskAttempt), ("@epoch", clear?.Epoch),
+            ("@clear", clear?.AcceptanceId.ToString("N")), ("@generation", owner.Generation), ("@rule", ""), ("@resource", reward.ResourcePath),
+            ("@questPath", reward.QuestPath), ("@index", reward.NativeIndex), ("@basis", reward.BaseExperience), ("@additional", reward.RawAdditionalPercent),
+            ("@difficulty", reward.DifficultyKey), ("@weight", reward.DifficultyWeight), ("@amount", plan.TotalRequestedExperience), ("@gold", plan.GoldAmount),
+            ("@beforeLevel", expected.Level), ("@beforeExperience", checked((long)expected.Learning.Experience)), ("@beforeRevision", expected.Revision),
+            ("@rewards", JsonSerializer.Serialize(grantedItems)), ("@condition", plan.ConditionType), ("@selector", plan.RewardSelector), ("@multiplier",plan.Multiplier),
+            ("@consumed", consumed), ("@changed", JsonSerializer.Serialize(changedItems)), ("@snapshot", plan.Snapshot)
+        }) DirectoryBind(command, name, value ?? DBNull.Value);
         command.CommandText = """
             INSERT INTO character_quest_completion_receipts(character_id,account,acceptance_id,quest_id,event_id,instance_id,
               task_attempt,epoch,generation,rule_id,resource_source,quest_source,native_index,base_experience,raw_additional_percent,
               difficulty_key,difficulty_weight,experience_amount,gold_amount,before_level,after_level,before_experience,after_experience,
               before_revision,revision,rewards,clear_acceptance_id,condition_type,selector,multiplier,consumed,changed_items,plan_snapshot)
-            VALUES($id,$account,$acceptance,$quest,$event,$instance,$attempt,$epoch,$generation,$rule,$resource,$questPath,$index,$basis,$additional,
-              $difficulty,$weight,$amount,$gold,$beforeLevel,$level,$beforeExperience,$experience,$beforeRevision,$revision,$rewards,
-              $clear,$condition,$selector,$multiplier,$consumed,$changed,$snapshot)
+            VALUES(@id,@account,@acceptance,@quest,@event,@instance,@attempt,@epoch,@generation,@rule,@resource,@questPath,@index,@basis,@additional,
+              @difficulty,@weight,@amount,@gold,@beforeLevel,@level,@beforeExperience,@experience,@beforeRevision,@revision,@rewards,
+              @clear,@condition,@selector,@multiplier,@consumed,@changed,@snapshot)
             """;
         command.ExecuteNonQuery();
         if (plan.StagePlan is { } stage) WriteQuestStage(db, tx, owner.Account, expected, stage);
@@ -312,7 +330,6 @@ internal sealed partial class CharacterRepository
             ApplyBattlePassExperienceGain(db, tx, owner.Account, "quest_completion",
                 FormattableString.Invariant($"{expected.Id}:{plan.AcceptanceId:N}"), plan.TotalRequestedExperience,
                 plan.BattlePassCompletion?.Clock.GetUtcNow());
-        tx.Commit();
         return Result(committed, grantedItems, false, true, checked((uint)(plan.TargetLearning.Experience - expected.Learning.Experience)));
 
         QuestCompletionCommit Result(Character character, ImmutableArray<QuestGrantedItem> rows, bool duplicate, bool projection, uint gained) =>
@@ -329,7 +346,7 @@ internal sealed partial class CharacterRepository
                 PreviousGrowType = expected.GrowType, ProfessionGrowType = plan.ProfessionGrowType, ExpertJobType = plan.GrantedExpertJob,
                 PreviousEquipmentSlotFlags = expected.EquipmentSlotFlags
             };
-    });
+    }
 
     static MailboxDelivery QuestResourceMail(AccountOwners.Lease owner, Character character, QuestCompletionPlan plan)
     {
@@ -347,14 +364,14 @@ internal sealed partial class CharacterRepository
         "任务奖励", "本次任务金币因携带空间不足已保存在永久邮件，可腾出空间后领取。",
         plan.MailedGoldAmount, [], plan.FrozenAt.ToUnixTimeSeconds());
 
-    static uint ReadQuestDeliveryMail(SqliteConnection db, SqliteTransaction tx, MailboxDelivery delivery)
+    static uint ReadQuestDeliveryMail(DbConnection db, DbTransaction tx, MailboxDelivery delivery)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = "SELECT mail_id,delivery_content FROM mailbox_messages WHERE delivery_key=$key";
-        query.Parameters.AddWithValue("$key", delivery.Key);
+        query.CommandText = "SELECT mail_id,delivery_content FROM mailbox_messages WHERE delivery_key=@key";
+        DirectoryBind(query, "@key", delivery.Key);
         using var reader = query.ExecuteReader();
-        if (!reader.Read() || reader.GetString(1) != MailDeliveryContent(delivery))
+        if (!reader.Read() || DirectoryName(reader, 1) != MailDeliveryContent(delivery))
             throw new InvalidDataException("领奖回执的原邮件缺失或冻结内容已变化");
         // 重放只恢复既有结果；已领取或删除的邮件也不重建、不补发。
         return checked((uint)reader.GetInt64(0));

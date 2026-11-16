@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Characters;
@@ -13,30 +14,30 @@ internal sealed partial class CharacterRepository
         return ReadOrdinaryLukeProgress(db, null, owner.Account, characterId);
     });
 
-    static OrdinaryLukeProgress ReadOrdinaryLukeProgress(SqliteConnection db, SqliteTransaction? tx, string account, ushort characterId)
+    static OrdinaryLukeProgress ReadOrdinaryLukeProgress(DbConnection db, DbTransaction? tx, string account, ushort characterId)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = "SELECT day,progress FROM character_luke_normal_progress WHERE character_id=$id AND account=$account";
-        query.Parameters.AddWithValue("$id", characterId);
-        query.Parameters.AddWithValue("$account", account);
+        query.CommandText = "SELECT day,progress FROM character_luke_normal_progress WHERE character_id=@id AND account=@account";
+        DirectoryBind(query, "@id", characterId);
+        DirectoryBind(query, "@account", DirectoryText(db, account));
         using var reader = query.ExecuteReader();
         return reader.Read() ? new(reader.GetInt32(0), reader.GetInt32(1)) : default;
     }
 
-    static void WriteOrdinaryLukeProgress(SqliteConnection db, SqliteTransaction tx, string account, ushort characterId, OrdinaryLukeProgress progress)
+    static void WriteOrdinaryLukeProgress(DbConnection db, DbTransaction tx, string account, ushort characterId, OrdinaryLukeProgress progress)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = """
-            INSERT INTO character_luke_normal_progress(character_id,account,day,progress) VALUES($id,$account,$day,$progress)
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO character_luke_normal_progress(character_id,account,day,progress) VALUES(@id,@account,@day,@progress)
             ON CONFLICT(character_id) DO UPDATE SET day=excluded.day,progress=excluded.progress
             WHERE character_luke_normal_progress.account=excluded.account AND character_luke_normal_progress.day<=excluded.day
-            """;
-        command.Parameters.AddWithValue("$id", characterId);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$day", progress.Day);
-        command.Parameters.AddWithValue("$progress", progress.Completed);
+            """ : "UPDATE character_luke_normal_progress SET day=@day,progress=@progress WHERE character_id=@id AND (character_luke_normal_progress.account=@account AND character_luke_normal_progress.day<=@day); INSERT INTO character_luke_normal_progress(character_id,account,day,progress) SELECT @id,@account,@day,@progress WHERE NOT EXISTS(SELECT 1 FROM character_luke_normal_progress WHERE character_id=@id)");
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@day", progress.Day);
+        DirectoryBind(command, "@progress", progress.Completed);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("普通卢克进度归属或业务日已变化");
     }
 
@@ -55,7 +56,7 @@ internal sealed partial class CharacterRepository
             new(day, before.Day == day ? before.Completed : 0));
     }
 
-    static void ClearOrdinaryLuke(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, SinglePlayerDungeonRun run)
+    static void ClearOrdinaryLuke(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, SinglePlayerDungeonRun run)
     {
         if (run.Entry.OrdinaryLukeDay is not { } day) return;
         if (!OrdinaryLukeProgress.Applies(run.Entry)) throw new InvalidDataException("普通卢克进度缺少正式资源身份");

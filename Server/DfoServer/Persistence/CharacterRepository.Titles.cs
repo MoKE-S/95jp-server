@@ -93,7 +93,7 @@ internal sealed partial class CharacterRepository
         return current with { TitleProgress = plan.Progress, TitleSections = plan.Sections };
     }
 
-    void WriteTitleRewardsInTransaction(SqliteConnection db, SqliteTransaction tx,
+    void WriteTitleRewardsInTransaction(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, Character current, TitleAchievementPlan plan)
     {
         var expected = plan.Before;
@@ -103,23 +103,23 @@ internal sealed partial class CharacterRepository
             if (expected.TitleProgress.GetValueOrDefault(id) == value) continue;
             if (expected.TitleProgress.GetValueOrDefault(id)?.Remaining.Complete == true)
                 throw new InvalidOperationException("已完成称号不能重写进度");
-            command.Parameters.Clear(); command.Parameters.AddWithValue("$id", current.Id); command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$quest", id); command.Parameters.AddWithValue("$first", value.Remaining.First);
-            command.Parameters.AddWithValue("$second", value.Remaining.Second); command.Parameters.AddWithValue("$third", value.Remaining.Third);
-            command.Parameters.AddWithValue("$revision", value.Remaining.Complete ? current.Revision : 0);
-            command.CommandText = """
+            command.Parameters.Clear(); DirectoryBind(command, "@id", current.Id); DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+            DirectoryBind(command, "@quest", id); DirectoryBind(command, "@first", value.Remaining.First);
+            DirectoryBind(command, "@second", value.Remaining.Second); DirectoryBind(command, "@third", value.Remaining.Third);
+            DirectoryBind(command, "@revision", value.Remaining.Complete ? current.Revision : 0);
+            command.CommandText = (db is SqliteConnection ? """
                 INSERT INTO character_title_progress(character_id,account,quest_id,remaining1,remaining2,remaining3,completed_revision)
-                VALUES($id,$account,$quest,$first,$second,$third,$revision)
+                VALUES(@id,@account,@quest,@first,@second,@third,@revision)
                 ON CONFLICT(character_id,quest_id) DO UPDATE SET remaining1=excluded.remaining1,remaining2=excluded.remaining2,
                   remaining3=excluded.remaining3,completed_revision=excluded.completed_revision;
-                """;
+                """ : "UPDATE character_title_progress SET remaining1=@first,remaining2=@second, remaining3=@third,completed_revision=@revision WHERE character_id=@id AND quest_id=@quest; INSERT INTO character_title_progress(character_id,account,quest_id,remaining1,remaining2,remaining3,completed_revision) SELECT @id,@account,@quest,@first,@second,@third,@revision WHERE NOT EXISTS(SELECT 1 FROM character_title_progress WHERE character_id=@id AND quest_id=@quest)");
             command.ExecuteNonQuery();
         }
         foreach (int section in plan.Sections.Except(expected.TitleSections))
         {
-            command.Parameters.Clear(); command.Parameters.AddWithValue("$id", current.Id); command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$section", section); command.Parameters.AddWithValue("$revision", current.Revision);
-            command.CommandText = "INSERT INTO character_title_sections(character_id,account,section_key,revision) VALUES($id,$account,$section,$revision)";
+            command.Parameters.Clear(); DirectoryBind(command, "@id", current.Id); DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+            DirectoryBind(command, "@section", section); DirectoryBind(command, "@revision", current.Revision);
+            command.CommandText = "INSERT INTO character_title_sections(character_id,account,section_key,revision) VALUES(@id,@account,@section,@revision)";
             command.ExecuteNonQuery();
         }
         if (plan.Postals.Length != plan.PostalItems.Length) throw new InvalidDataException("称号邮件与完整附件规划不一致");

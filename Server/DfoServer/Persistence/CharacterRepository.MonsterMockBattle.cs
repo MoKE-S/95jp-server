@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -19,15 +20,15 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
         return ReadMockBattle(db, tx, owner.Account);
     });
 
-    static MockBattleAccount? ReadMockBattle(SqliteConnection db, SqliteTransaction tx, string account)
+    static MockBattleAccount? ReadMockBattle(DbConnection db, DbTransaction tx, string account)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT revision,state FROM account_monster_mock_battle WHERE account=$account";
-        command.Parameters.AddWithValue("$account", account);
+        command.CommandText = "SELECT revision,state FROM account_monster_mock_battle WHERE account=@account";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
-        return ReadMockBattle(reader.GetInt64(0), reader.GetString(1));
+        return ReadMockBattle(reader.GetInt64(0), DirectoryName(reader, 1));
     }
 
     static MockBattleAccount ReadMockBattle(long revision, string json)
@@ -62,22 +63,22 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
         return new MockBattleCommit(after, character);
     });
 
-    static void WriteMockBattle(SqliteConnection db, SqliteTransaction tx, string account, long before, MockBattleAccount after)
+    static void WriteMockBattle(DbConnection db, DbTransaction tx, string account, long before, MockBattleAccount after)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO account_monster_mock_battle(account,revision,display_name,lineup_stars,state)
-            VALUES($account,$revision,$name,$stars,$state)
+            VALUES(@account,@revision,@name,@stars,@state)
             ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,display_name=excluded.display_name,
-              lineup_stars=excluded.lineup_stars,state=excluded.state WHERE revision=$before
-            """;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$revision", after.Revision);
-        command.Parameters.AddWithValue("$before", before);
-        command.Parameters.AddWithValue("$name", after.DisplayName);
-        command.Parameters.AddWithValue("$stars", after.Snapshot.Cards.Where(card => card.Position >= 0).Sum(card => card.Stars));
-        command.Parameters.AddWithValue("$state", JsonSerializer.Serialize(after));
+              lineup_stars=excluded.lineup_stars,state=excluded.state WHERE revision=@before
+            """ : "UPDATE account_monster_mock_battle SET revision=@revision,display_name=@name, lineup_stars=@stars,state=@state WHERE account=@account AND (revision=@before); INSERT INTO account_monster_mock_battle(account,revision,display_name,lineup_stars,state) SELECT @account,@revision,@name,@stars,@state WHERE NOT EXISTS(SELECT 1 FROM account_monster_mock_battle WHERE account=@account)");
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@revision", after.Revision);
+        DirectoryBind(command, "@before", before);
+        DirectoryBind(command, "@name", DirectoryText(db, after.DisplayName));
+        DirectoryBind(command, "@stars", after.Snapshot.Cards.Where(card => card.Position >= 0).Sum(card => card.Stars));
+        DirectoryBind(command, "@state", JsonSerializer.Serialize(after));
         if (command.ExecuteNonQuery() != 1) throw new MockBattleRejectedException("活动状态提交冲突");
     }
 
@@ -107,7 +108,7 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
         command.ExecuteNonQuery();
     }
 
-    (Character Character, uint Mail) CommitMockBattleVictory(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    (Character Character, uint Mail) CommitMockBattleVictory(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character character, SinglePlayerDungeonRun run, PreparedDungeonSettlement prepared)
     {
         if (run.Entry.MockBattle is not { } admission) return (character, 0);
@@ -117,15 +118,15 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
             throw new InvalidOperationException("怪物模拟战胜利缺少原入场卡册与冻结奖励");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$run", prepared.Fact.Identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$character", character.Id);
-        command.Parameters.AddWithValue("$world", admission.World.Id);
-        command.Parameters.AddWithValue("$revision", victory.Before.Revision);
+        DirectoryBind(command, "@run", prepared.Fact.Identity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@character", character.Id);
+        DirectoryBind(command, "@world", admission.World.Id);
+        DirectoryBind(command, "@revision", victory.Before.Revision);
         command.CommandText = """
             UPDATE account_monster_mock_battle_runs SET state=1
-            WHERE run_id=$run AND account=$account AND character_id=$character AND world_id=$world
-              AND paid_revision=$revision AND state=0
+            WHERE run_id=@run AND account=@account AND character_id=@character AND world_id=@world
+              AND paid_revision=@revision AND state=0
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("怪物模拟战实例已结算或入场身份不符");
         WriteMockBattle(db, tx, owner.Account, victory.Before.Revision,
@@ -137,13 +138,13 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
         return (character, delivery.MailId);
     }
 
-    static uint? ReadMockBattleVictoryMail(SqliteConnection db, SqliteTransaction tx, PreparedDungeonSettlement prepared)
+    static uint? ReadMockBattleVictoryMail(DbConnection db, DbTransaction tx, PreparedDungeonSettlement prepared)
     {
         if (prepared.MockBattle?.Mail is not { } mail) return null;
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT mail_id FROM mailbox_messages WHERE delivery_key=$key";
-        command.Parameters.AddWithValue("$key", mail.Key);
+        command.CommandText = "SELECT mail_id FROM mailbox_messages WHERE delivery_key=@key";
+        DirectoryBind(command, "@key", mail.Key);
         return command.ExecuteScalar() is long id ? checked((uint)id) : null;
     }
 

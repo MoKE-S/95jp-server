@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -12,7 +13,7 @@ internal sealed partial class CharacterRepository
 {
     internal MarriageCatalog? MarriageResources { get; set; }
     // 必须在末次死亡成长回执写入后、原任务清图账本之前调用，参与同一个外层事务。
-    Character ObserveMarriageClearInTransaction(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    Character ObserveMarriageClearInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, Character current, MarriageCatalog? catalog, bool verifyOnly = false)
     {
         if (prepared.Result.ClearFact is not { } clear || !QuestMarriageProgress.NormalDungeon(run.Entry)) return current;
@@ -33,12 +34,12 @@ internal sealed partial class CharacterRepository
         query.Transaction = tx;
         query.CommandText = """
             SELECT event_id FROM character_dungeon_growth_receipts
-            WHERE character_id=$id AND account=$account AND instance_id=$instance AND task_attempt=$attempt
+            WHERE character_id=@id AND account=@account AND instance_id=@instance AND task_attempt=@attempt
             """;
-        query.Parameters.AddWithValue("$id", current.Id);
-        query.Parameters.AddWithValue("$account", owner.Account);
-        query.Parameters.AddWithValue("$instance", clear.Identity.InstanceId.ToString("N"));
-        query.Parameters.AddWithValue("$attempt", clear.Identity.TaskAttempt);
+        DirectoryBind(query, "@id", current.Id);
+        DirectoryBind(query, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(query, "@instance", clear.Identity.InstanceId.ToString("N"));
+        DirectoryBind(query, "@attempt", clear.Identity.TaskAttempt);
         var deaths = new HashSet<Guid>();
         using (var rows = query.ExecuteReader())
             while (rows.Read()) deaths.Add(Guid.ParseExact(rows.GetString(0), "N"));

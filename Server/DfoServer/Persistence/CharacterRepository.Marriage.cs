@@ -150,12 +150,12 @@ internal sealed partial class CharacterRepository : IMarriageStore
         return record;
     }
 
-    static MarriageRecord? ReadMarriageById(SqliteConnection db, SqliteTransaction? tx, Guid id)
+    static MarriageRecord? ReadMarriageById(DbConnection db, DbTransaction? tx, Guid id)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = $"SELECT {MarriageColumns} FROM marriage_records r WHERE r.marriage_id=$id";
-        command.Parameters.AddWithValue("$id", id.ToString("N"));
+        command.CommandText = $"SELECT {MarriageColumns} FROM marriage_records r WHERE r.marriage_id=@id";
+        DirectoryBind(command, "@id", id.ToString("N"));
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadMarriageRow(reader) : null;
     }
@@ -246,7 +246,7 @@ internal sealed partial class CharacterRepository : IMarriageStore
     }
 
     // 只参与外层事务；副本冻结结算可共用相同CAS，不另开连接、writer或提交。
-    internal static void SaveMarriageInTransaction(SqliteConnection db, SqliteTransaction tx, MarriageRecord? before, MarriageRecord after)
+    internal static void SaveMarriageInTransaction(DbConnection db, DbTransaction tx, MarriageRecord? before, MarriageRecord after)
     {
         ValidateMarriageChange(before, after);
         WriteMarriage(db, tx, before, after);
@@ -255,11 +255,11 @@ internal sealed partial class CharacterRepository : IMarriageStore
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
-            DELETE FROM character_active_main_quests WHERE character_id IN($first,$second) AND quest_id IN(20737,20738);
-            DELETE FROM character_completed_quests WHERE character_id IN($first,$second) AND quest_id IN(20737,20738);
+            DELETE FROM character_active_main_quests WHERE character_id IN(@first,@second) AND quest_id IN(20737,20738);
+            DELETE FROM character_completed_quests WHERE character_id IN(@first,@second) AND quest_id IN(20737,20738);
             """;
-        command.Parameters.AddWithValue("$first", after.FirstId);
-        command.Parameters.AddWithValue("$second", after.SecondId);
+        DirectoryBind(command, "@first", after.FirstId);
+        DirectoryBind(command, "@second", after.SecondId);
         command.ExecuteNonQuery();
     }
 
@@ -307,7 +307,7 @@ internal sealed partial class CharacterRepository : IMarriageStore
             throw new InvalidDataException("婚礼支付、邀请或礼金账本无效");
     }
 
-    static void WriteMarriage(SqliteConnection db, SqliteTransaction tx, MarriageRecord? before, MarriageRecord after)
+    static void WriteMarriage(DbConnection db, DbTransaction tx, MarriageRecord? before, MarriageRecord after)
     {
         var current = ReadMarriageById(db, tx, after.Id);
         if (before is null ? current is not null : current is null || !SameMarriage(current, before))
@@ -316,33 +316,33 @@ internal sealed partial class CharacterRepository : IMarriageStore
         ValidateMarriageWeddingHall(db, tx, after);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", after.Id.ToString("N"));
-        command.Parameters.AddWithValue("$context", (long)after.ContextId);
-        command.Parameters.AddWithValue("$revision", after.Revision);
-        command.Parameters.AddWithValue("$first", after.FirstId);
-        command.Parameters.AddWithValue("$second", after.SecondId);
-        command.Parameters.AddWithValue("$firstAccount", identities.First);
-        command.Parameters.AddWithValue("$secondAccount", identities.Second);
-        command.Parameters.AddWithValue("$state", after.State);
-        command.Parameters.AddWithValue("$created", after.CreatedAt);
-        command.Parameters.AddWithValue("$ended", after.EndedAt);
-        command.Parameters.AddWithValue("$json", JsonSerializer.Serialize(after));
+        DirectoryBind(command, "@id", after.Id.ToString("N"));
+        DirectoryBind(command, "@context", (long)after.ContextId);
+        DirectoryBind(command, "@revision", after.Revision);
+        DirectoryBind(command, "@first", after.FirstId);
+        DirectoryBind(command, "@second", after.SecondId);
+        DirectoryBind(command, "@firstAccount", identities.First);
+        DirectoryBind(command, "@secondAccount", identities.Second);
+        DirectoryBind(command, "@state", after.State);
+        DirectoryBind(command, "@created", after.CreatedAt);
+        DirectoryBind(command, "@ended", after.EndedAt);
+        DirectoryBind(command, "@json", JsonSerializer.Serialize(after));
         if (before is null)
         {
             using (var active = db.CreateCommand())
             {
                 active.Transaction = tx;
-                active.CommandText = "SELECT count(*) FROM marriage_active_members WHERE character_id=$first OR character_id=$second";
-                active.Parameters.AddWithValue("$first", after.FirstId);
-                active.Parameters.AddWithValue("$second", after.SecondId);
+                active.CommandText = "SELECT count(*) FROM marriage_active_members WHERE character_id=@first OR character_id=@second";
+                DirectoryBind(active, "@first", after.FirstId);
+                DirectoryBind(active, "@second", after.SecondId);
                 if (Convert.ToInt64(active.ExecuteScalar()) != 0) throw new InvalidOperationException("参与角色已有有效婚姻关系");
             }
             command.CommandText = """
                 INSERT INTO marriage_records(marriage_id,context_id,revision,first_id,second_id,first_account,second_account,state,created_at,ended_at,aggregate_json)
-                VALUES($id,$context,$revision,$first,$second,$firstAccount,$secondAccount,$state,$created,$ended,$json)
+                VALUES(@id,@context,@revision,@first,@second,@firstAccount,@secondAccount,@state,@created,@ended,@json)
                 """;
             command.ExecuteNonQuery();
-            command.CommandText = "INSERT INTO marriage_active_members(character_id,marriage_id) VALUES($first,$id),($second,$id)";
+            command.CommandText = "INSERT INTO marriage_active_members(character_id,marriage_id) VALUES(@first,@id),(@second,@id)";
             if (command.ExecuteNonQuery() != 2) throw new InvalidOperationException("婚姻双方有效索引写入失败");
         }
         else
@@ -350,61 +350,61 @@ internal sealed partial class CharacterRepository : IMarriageStore
             using (var active = db.CreateCommand())
             {
                 active.Transaction = tx;
-                active.CommandText = "SELECT character_id FROM marriage_active_members WHERE marriage_id=$id ORDER BY character_id";
-                active.Parameters.AddWithValue("$id", before.Id.ToString("N"));
+                active.CommandText = "SELECT character_id FROM marriage_active_members WHERE marriage_id=@id ORDER BY character_id";
+                DirectoryBind(active, "@id", before.Id.ToString("N"));
                 using var rows = active.ExecuteReader();
                 var members = new List<ushort>();
                 while (rows.Read()) members.Add(checked((ushort)rows.GetInt32(0)));
                 if (!members.SequenceEqual(new[] { after.FirstId, after.SecondId }.Order()))
                     throw new InvalidOperationException("婚姻有效成员索引已变化");
             }
-            command.Parameters.AddWithValue("$before", before.Revision);
+            DirectoryBind(command, "@before", before.Revision);
             command.CommandText = """
-                UPDATE marriage_records SET revision=$revision,state=$state,ended_at=$ended,aggregate_json=$json
-                WHERE marriage_id=$id AND context_id=$context AND revision=$before AND first_id=$first AND second_id=$second
-                  AND first_account=$firstAccount AND second_account=$secondAccount
+                UPDATE marriage_records SET revision=@revision,state=@state,ended_at=@ended,aggregate_json=@json
+                WHERE marriage_id=@id AND context_id=@context AND revision=@before AND first_id=@first AND second_id=@second
+                  AND first_account=@firstAccount AND second_account=@secondAccount
                 """;
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("婚姻关系CAS提交失败");
             if (!after.Active)
             {
-                command.CommandText = "DELETE FROM marriage_active_members WHERE marriage_id=$id";
+                command.CommandText = "DELETE FROM marriage_active_members WHERE marriage_id=@id";
                 if (command.ExecuteNonQuery() != 2) throw new InvalidOperationException("婚姻结束未释放双方有效成员索引");
             }
         }
     }
 
-    static void ValidateMarriageWeddingHall(SqliteConnection db, SqliteTransaction tx, MarriageRecord record)
+    static void ValidateMarriageWeddingHall(DbConnection db, DbTransaction tx, MarriageRecord record)
     {
         if (record.State is not (2 or 3) || record.Wedding is not { State: 1 } wedding) return;
         using var query = db.CreateCommand();
         query.Transaction = tx;
         query.CommandText = """
-            SELECT 1 FROM marriage_records WHERE marriage_id<>$id AND state IN(2,3)
+            SELECT 1 FROM marriage_records WHERE marriage_id<>@id AND state IN(2,3)
               AND json_extract(aggregate_json,'$.Wedding.State')=1
-              AND json_extract(aggregate_json,'$.Wedding.ServerIndex')=$server
-              AND json_extract(aggregate_json,'$.Wedding.ChannelNumber')=$channel
-              AND json_extract(aggregate_json,'$.Wedding.HallArea')=$hall LIMIT 1
+              AND json_extract(aggregate_json,'$.Wedding.ServerIndex')=@server
+              AND json_extract(aggregate_json,'$.Wedding.ChannelNumber')=@channel
+              AND json_extract(aggregate_json,'$.Wedding.HallArea')=@hall LIMIT 1
             """;
-        query.Parameters.AddWithValue("$id", record.Id.ToString("N"));
-        query.Parameters.AddWithValue("$server", wedding.ServerIndex);
-        query.Parameters.AddWithValue("$channel", wedding.ChannelNumber);
-        query.Parameters.AddWithValue("$hall", wedding.HallArea);
+        DirectoryBind(query, "@id", record.Id.ToString("N"));
+        DirectoryBind(query, "@server", wedding.ServerIndex);
+        DirectoryBind(query, "@channel", wedding.ChannelNumber);
+        DirectoryBind(query, "@hall", wedding.HallArea);
         if (query.ExecuteScalar() is not null) throw new InvalidOperationException("该服务器频道的婚礼区域已被预约");
     }
 
-    static (string First, string Second) MarriageIdentities(SqliteConnection db, SqliteTransaction tx, MarriageRecord record)
+    static (string First, string Second) MarriageIdentities(DbConnection db, DbTransaction tx, MarriageRecord record)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT id,account FROM characters WHERE id=$first OR id=$second";
-        command.Parameters.AddWithValue("$first", record.FirstId);
-        command.Parameters.AddWithValue("$second", record.SecondId);
+        command.CommandText = "SELECT id,account FROM characters WHERE id=@first OR id=@second";
+        DirectoryBind(command, "@first", record.FirstId);
+        DirectoryBind(command, "@second", record.SecondId);
         string? first = null, second = null;
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            if (reader.GetInt32(0) == record.FirstId) first = reader.GetString(1);
-            else second = reader.GetString(1);
+            if (reader.GetInt32(0) == record.FirstId) first = DirectoryName(reader, 1);
+            else second = DirectoryName(reader, 1);
         }
         if (first is null || second is null)
             throw new InvalidOperationException("婚姻角色已删除");

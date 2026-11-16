@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Guild;
 using DfoServer.GameWorld.Channels;
@@ -32,7 +33,7 @@ internal sealed partial class CharacterRepository : IGuildManagementStore
         return command;
     }
 
-    static GuildManagementState? ReadManagement(SqliteConnection db, SqliteTransaction? transaction, string account, ushort characterId)
+    static GuildManagementState? ReadManagement(DbConnection db, DbTransaction? transaction, string account, ushort characterId)
     {
         using var command = ManagementCommand(db, transaction, """
             SELECT g.guild_id,g.master_character_id,m.grade,COALESCE(s.revision,0),COALESCE(s.promotion,''),
@@ -40,8 +41,8 @@ internal sealed partial class CharacterRepository : IGuildManagementStore
             FROM guild_members m JOIN guilds g ON g.guild_id=m.guild_id
             JOIN characters c ON c.id=m.character_id LEFT JOIN guild_settings s ON s.guild_id=g.guild_id
             LEFT JOIN guild_recommended_channels r ON r.guild_id=g.guild_id
-            WHERE c.id=$id AND c.account=$account
-            """, ("$id", characterId), ("$account", account));
+            WHERE c.id=@id AND c.account=@account
+            """, ("@id", characterId), ("@account", account));
         uint guildId;
         ushort master;
         byte grade;
@@ -58,7 +59,7 @@ internal sealed partial class CharacterRepository : IGuildManagementStore
             master = checked((ushort)row.GetInt32(1));
             grade = GuildRoleRules.NormalizeGrade(characterId, master, checked((byte)row.GetInt32(2)));
             revision = row.GetInt64(3);
-            promotion = row.GetString(4);
+            promotion = DirectoryName(row, 4);
             tags = checked((uint)row.GetInt64(5));
             joinMode = checked((byte)row.GetInt32(6));
             webpage = checked((byte)row.GetInt32(7));
@@ -68,33 +69,33 @@ internal sealed partial class CharacterRepository : IGuildManagementStore
         if (guild is null) return null;
         var roles = Enumerable.Range(0, 6).Select(value => new GuildRole((byte)value,
             GuildRoleRules.DefaultPermissions((byte)value), GuildRoleRules.DefaultName((byte)value))).ToArray();
-        command.CommandText = "SELECT grade,permissions,name FROM guild_roles WHERE guild_id=$guild";
+        command.CommandText = "SELECT grade,permissions,name FROM guild_roles WHERE guild_id=@guild";
         command.Parameters.Clear();
-        command.Parameters.AddWithValue("$guild", guildId);
+        DirectoryBind(command, "@guild", guildId);
         using (var row = command.ExecuteReader())
             while (row.Read())
             {
                 byte index = checked((byte)row.GetInt32(0));
-                roles[index] = new(index, checked((uint)row.GetInt64(1)), row.GetString(2));
+                roles[index] = new(index, checked((uint)row.GetInt64(1)), DirectoryName(row, 2));
             }
         command.CommandText = """
             SELECT c.id,c.account,c.name FROM guild_members m JOIN characters c ON c.id=m.character_id
-            WHERE m.guild_id=$guild ORDER BY c.id
+            WHERE m.guild_id=@guild ORDER BY c.id
             """;
         var members = new List<GuildManagementTarget>();
         using (var row = command.ExecuteReader())
-            while (row.Read()) members.Add(new(checked((ushort)row.GetInt32(0)), row.GetString(1), row.GetString(2)));
+            while (row.Read()) members.Add(new(checked((ushort)row.GetInt32(0)), DirectoryName(row, 1), DirectoryName(row, 2)));
         return new(guild, master, grade, roles[grade].Permissions, revision, promotion, tags, joinMode, roles, members.ToArray())
             { Webpage = webpage, RecommendedChannel = recommended };
     }
 
-    static long TouchManagement(SqliteConnection db, SqliteTransaction transaction, uint guildId)
+    static long TouchManagement(DbConnection db, DbTransaction transaction, uint guildId)
     {
-        using var command = ManagementCommand(db, transaction, """
-            INSERT INTO guild_settings(guild_id,revision) VALUES($guild,1)
+        using var command = ManagementCommand(db, transaction, (db is SqliteConnection ? """
+            INSERT INTO guild_settings(guild_id,revision) VALUES(@guild,1)
             ON CONFLICT(guild_id) DO UPDATE SET revision=revision+1;
-            SELECT revision FROM guild_settings WHERE guild_id=$guild
-            """, ("$guild", guildId));
+            SELECT revision FROM guild_settings WHERE guild_id=@guild
+            """ : "UPDATE guild_settings SET revision=revision+1; SELECT revision FROM guild_settings WHERE guild_id=@guild AND (guild_id=@guild); INSERT INTO guild_settings(guild_id,revision) SELECT @guild,1 WHERE NOT EXISTS(SELECT 1 FROM guild_settings WHERE guild_id=@guild)"), ("@guild", guildId));
         return Convert.ToInt64(command.ExecuteScalar());
     }
 

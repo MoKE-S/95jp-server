@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using System.Text.Json;
 using DfoServer.Game.Characters;
@@ -184,12 +185,12 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             { GuildMembership = ReadDungeonGuildMembership(db, tx, expected.Id), Practice = practice };
     }
 
-    static DfoServer.Game.Guild.GuildDungeonMembership ReadDungeonGuildMembership(SqliteConnection db, SqliteTransaction tx, ushort id)
+    static DfoServer.Game.Guild.GuildDungeonMembership ReadDungeonGuildMembership(DbConnection db, DbTransaction tx, ushort id)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT guild_id,joined_at_unix FROM guild_members WHERE character_id=$id";
-        command.Parameters.AddWithValue("$id", id);
+        command.CommandText = "SELECT guild_id,joined_at_unix FROM guild_members WHERE character_id=@id";
+        DirectoryBind(command, "@id", id);
         using var row = command.ExecuteReader();
         return row.Read() ? new(id, checked((uint)row.GetInt64(0)), row.GetInt64(1)) : new(id, 0, 0);
     }

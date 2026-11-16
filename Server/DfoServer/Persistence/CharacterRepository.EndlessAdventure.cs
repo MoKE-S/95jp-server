@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -17,17 +18,17 @@ internal sealed partial class CharacterRepository : IEndlessAdventureStore
         return ReadEndlessAdventure(db, null, owner.Account, day);
     });
 
-    static int ReadEndlessAdventure(SqliteConnection db, SqliteTransaction? tx, string account, int day)
+    static int ReadEndlessAdventure(DbConnection db, DbTransaction? tx, string account, int day)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT earned FROM account_endless_adventure_days WHERE account=$account AND day=$day";
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$day", day);
+        command.CommandText = "SELECT earned FROM account_endless_adventure_days WHERE account=@account AND day=@day";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@day", day);
         return command.ExecuteScalar() is long count ? checked((int)count) : 0;
     }
 
-    int GrantEndlessAdventure(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    int GrantEndlessAdventure(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character expected, PreparedDungeonSettlement prepared)
     {
         if (prepared.EndlessAdventure is not { } reward || EndlessAdventure is not { } policy) return 0;
@@ -46,19 +47,19 @@ internal sealed partial class CharacterRepository : IEndlessAdventureStore
         // 成长已完成唯一角色CAS，材料钱包参与原连接和事务，不能再调用独立CommitInventory。
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.CommandText = "INSERT INTO account_wallets(account) VALUES($account) ON CONFLICT(account) DO NOTHING";
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        command.CommandText = (db is SqliteConnection ? "INSERT INTO account_wallets(account) VALUES(@account) ON CONFLICT(account) DO NOTHING" : "INSERT INTO account_wallets(account) SELECT @account WHERE NOT EXISTS(SELECT 1 FROM account_wallets WHERE account=@account)");
         command.ExecuteNonQuery();
         WriteAccountMaterials(db, tx, owner, expected.Id, new(inventory, after, "endless_adventure"));
-        command.Parameters.AddWithValue("$revision", wallet.Revision);
-        command.CommandText = "UPDATE account_wallets SET revision=revision+1 WHERE account=$account AND revision=$revision";
+        DirectoryBind(command, "@revision", wallet.Revision);
+        command.CommandText = "UPDATE account_wallets SET revision=revision+1 WHERE account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("活动发币账号钱包版本变化");
-        command.CommandText = """
-            INSERT INTO account_endless_adventure_days(account,day,earned) VALUES($account,$day,$earned)
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO account_endless_adventure_days(account,day,earned) VALUES(@account,@day,@earned)
             ON CONFLICT(account,day) DO UPDATE SET earned=excluded.earned
-            """;
-        command.Parameters.AddWithValue("$day", reward.Day);
-        command.Parameters.AddWithValue("$earned", before + amount);
+            """ : "UPDATE account_endless_adventure_days SET earned=@earned WHERE account=@account AND day=@day; INSERT INTO account_endless_adventure_days(account,day,earned) SELECT @account,@day,@earned WHERE NOT EXISTS(SELECT 1 FROM account_endless_adventure_days WHERE account=@account AND day=@day)");
+        DirectoryBind(command, "@day", reward.Day);
+        DirectoryBind(command, "@earned", before + amount);
         command.ExecuteNonQuery();
         return amount;
     }

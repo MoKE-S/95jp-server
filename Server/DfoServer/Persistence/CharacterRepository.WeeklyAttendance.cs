@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -103,7 +104,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
     });
 
     // 只在原通关回执事务的新提交分支调用；重放、经验和周账本共用原提交边界。
-    void RecordWeeklyAttendanceClear(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner)
+    void RecordWeeklyAttendanceClear(DbConnection db, DbTransaction tx, AccountOwners.Lease owner)
     {
         if (weeklyAttendanceCatalog is not { } catalog) return;
         var now = weeklyAttendanceClock.GetUtcNow();
@@ -114,11 +115,11 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
             season = WeeklyAttendanceSeason.Create(now, catalog.Weeks);
             using var create = db.CreateCommand();
             create.Transaction = tx;
-            create.CommandText = "INSERT INTO weekly_attendance_season(id,starts_at,ends_at,activated_at,weeks) VALUES(1,$start,$end,$at,$weeks)";
-            create.Parameters.AddWithValue("$start", season.StartsAt);
-            create.Parameters.AddWithValue("$end", season.EndsAt);
-            create.Parameters.AddWithValue("$at", season.ActivatedAt);
-            create.Parameters.AddWithValue("$weeks", season.Weeks);
+            create.CommandText = "INSERT INTO weekly_attendance_season(id,starts_at,ends_at,activated_at,weeks) VALUES(1,@start,@end,@at,@weeks)";
+            DirectoryBind(create, "@start", season.StartsAt);
+            DirectoryBind(create, "@end", season.EndsAt);
+            DirectoryBind(create, "@at", season.ActivatedAt);
+            DirectoryBind(create, "@weeks", season.Weeks);
             create.ExecuteNonQuery();
         }
         if (season.Weeks != catalog.Weeks) throw new InvalidDataException("周签到已冻结周期与目录不符");
@@ -147,7 +148,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
         if (!ServerEventRepository.Read(db, tx, ServerEventService.WeeklyAttendanceId).IsActive(now))
             throw new WeeklyAttendanceRejectedException("周签到活动已关闭");
     }
-    static WeeklyAttendanceSeason? ReadWeeklyAttendanceSeason(SqliteConnection db, SqliteTransaction tx)
+    static WeeklyAttendanceSeason? ReadWeeklyAttendanceSeason(DbConnection db, DbTransaction tx)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
@@ -155,31 +156,31 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
         using var reader = command.ExecuteReader();
         return reader.Read() ? new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3)) : null;
     }
-    static WeeklyAttendanceState ReadWeeklyAttendanceState(SqliteConnection db, SqliteTransaction tx, string account,
+    static WeeklyAttendanceState ReadWeeklyAttendanceState(DbConnection db, DbTransaction tx, string account,
         WeeklyAttendanceSeason season, WeeklyAttendanceCatalog catalog)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT state FROM account_weekly_attendance WHERE account=$account AND season_start=$start";
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$start", season.StartsAt);
+        command.CommandText = "SELECT state FROM account_weekly_attendance WHERE account=@account AND season_start=@start";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@start", season.StartsAt);
         var state = WeeklyAttendanceState.Parse(command.ExecuteScalar() as string, catalog);
         if (state.LastObserved != 0 && (state.LastObserved < season.ActivatedAt || state.LastObserved >= season.EndsAt))
             throw new InvalidDataException("周签到账本时间超出赛季");
         return state;
     }
-    static void SaveWeeklyAttendanceState(SqliteConnection db, SqliteTransaction tx, string account,
+    static void SaveWeeklyAttendanceState(DbConnection db, DbTransaction tx, string account,
         WeeklyAttendanceSeason season, WeeklyAttendanceState state)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = """
-            INSERT INTO account_weekly_attendance(account,season_start,state) VALUES($account,$start,$state)
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO account_weekly_attendance(account,season_start,state) VALUES(@account,@start,@state)
             ON CONFLICT(account,season_start) DO UPDATE SET state=excluded.state
-            """;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$start", season.StartsAt);
-        command.Parameters.AddWithValue("$state", state.Serialize());
+            """ : "UPDATE account_weekly_attendance SET state=@state WHERE account=@account AND season_start=@start; INSERT INTO account_weekly_attendance(account,season_start,state) SELECT @account,@start,@state WHERE NOT EXISTS(SELECT 1 FROM account_weekly_attendance WHERE account=@account AND season_start=@start)");
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@start", season.StartsAt);
+        DirectoryBind(command, "@state", state.Serialize());
         command.ExecuteNonQuery();
     }
 }

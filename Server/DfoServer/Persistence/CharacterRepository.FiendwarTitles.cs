@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Titles;
@@ -20,21 +21,21 @@ internal sealed partial class CharacterRepository
         return facts.ToImmutable();
     });
 
-    static void AddFiendwarTitleFact(SqliteConnection db, SqliteTransaction tx, ushort character, string account, int quest)
+    static void AddFiendwarTitleFact(DbConnection db, DbTransaction tx, ushort character, string account, int quest)
     {
         if (!FiendwarTitleFacts.IsQuest(quest)) throw new InvalidDataException("非漩涡成就事实");
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO character_fiendwar_title_facts(character_id,account,quest_id,total)
-            VALUES($id,$account,$quest,1)
+            VALUES(@id,@account,@quest,1)
             ON CONFLICT(character_id,quest_id) DO UPDATE SET total=min(65535,total+1)
-            WHERE account=$account AND total<65535;
-            """;
-        command.Parameters.AddWithValue("$id", character); command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$quest", quest); command.ExecuteNonQuery();
+            WHERE account=@account AND total<65535;
+            """ : "UPDATE character_fiendwar_title_facts SET total=min(65535,total+1) WHERE character_id=@id AND quest_id=@quest AND (account=@account AND total<65535); INSERT INTO character_fiendwar_title_facts(character_id,account,quest_id,total) SELECT @id,@account,@quest,1 WHERE NOT EXISTS(SELECT 1 FROM character_fiendwar_title_facts WHERE character_id=@id AND quest_id=@quest)");
+        DirectoryBind(command, "@id", character); DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@quest", quest); command.ExecuteNonQuery();
     }
 
-    static void RecordFiendwarTitleDeath(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void RecordFiendwarTitleDeath(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         AntonRaidBattle.FiendwarTitleDeath? fact)
     {
         if (fact is null) return;

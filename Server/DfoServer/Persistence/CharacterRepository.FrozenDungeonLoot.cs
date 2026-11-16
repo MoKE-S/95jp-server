@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -30,7 +31,7 @@ internal sealed partial class CharacterRepository
         left.Reservation.RecordSlot == right.Reservation.RecordSlot && left.Reservation.Ordinal == right.Reservation.Ordinal &&
         SameFrozenMap(left.Reservation.Map, right.Reservation.Map);
 
-    static void SaveFrozenDungeonLoot(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void SaveFrozenDungeonLoot(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character expected, PreparedDungeonDeath prepared, FrozenDungeonGroundDeath? loot)
     {
         if (loot is null) return;
@@ -41,25 +42,25 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("死亡冻结对象必须保留父来源及合同，不能借用丢弃或被动物件来源");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$event", loot.Death.EventId.ToString("N"));
-        command.Parameters.AddWithValue("$instance", loot.Identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$quest", loot.Identity.QuestId);
-        command.Parameters.AddWithValue("$attempt", loot.Identity.TaskAttempt);
-        command.Parameters.AddWithValue("$epoch", loot.Identity.Epoch);
-        command.Parameters.AddWithValue("$map", loot.Map.Id);
-        command.Parameters.AddWithValue("$monster", loot.Death.MonsterKey);
-        command.Parameters.AddWithValue("$resource", loot.ResourceIdentity);
-        command.Parameters.AddWithValue("$count", loot.Grounds.Length);
-        command.Parameters.AddWithValue("$sequence", loot.Death.CombatSequence);
-        command.Parameters.AddWithValue("$committed", loot.CommittedIdentity.Epoch);
-        command.Parameters.AddWithValue("$mapSnapshot", JsonSerializer.Serialize(loot.Map));
-        command.Parameters.AddWithValue("$collection", loot.UsesCollectionLedger ? 1 : 0);
+        DirectoryBind(command, "@id", expected.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@event", loot.Death.EventId.ToString("N"));
+        DirectoryBind(command, "@instance", loot.Identity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@quest", loot.Identity.QuestId);
+        DirectoryBind(command, "@attempt", loot.Identity.TaskAttempt);
+        DirectoryBind(command, "@epoch", loot.Identity.Epoch);
+        DirectoryBind(command, "@map", loot.Map.Id);
+        DirectoryBind(command, "@monster", loot.Death.MonsterKey);
+        DirectoryBind(command, "@resource", loot.ResourceIdentity);
+        DirectoryBind(command, "@count", loot.Grounds.Length);
+        DirectoryBind(command, "@sequence", loot.Death.CombatSequence);
+        DirectoryBind(command, "@committed", loot.CommittedIdentity.Epoch);
+        DirectoryBind(command, "@mapSnapshot", JsonSerializer.Serialize(loot.Map));
+        DirectoryBind(command, "@collection", loot.UsesCollectionLedger ? 1 : 0);
         command.CommandText = """
             INSERT INTO character_dungeon_drop_batches(character_id,account,event_id,instance_id,quest_id,task_attempt,
               epoch,map_id,monster_key,rule_id,resource_source,object_count,freeze_format,combat_sequence,committed_epoch,map_snapshot,uses_collection)
-            VALUES($id,$account,$event,$instance,$quest,$attempt,$epoch,$map,$monster,'frozen-death-v1',$resource,$count,1,$sequence,$committed,$mapSnapshot,$collection)
+            VALUES(@id,@account,@event,@instance,@quest,@attempt,@epoch,@map,@monster,'frozen-death-v1',@resource,@count,1,@sequence,@committed,@mapSnapshot,@collection)
             """;
         command.ExecuteNonQuery();
         foreach (var ground in loot.Grounds)
@@ -68,36 +69,36 @@ internal sealed partial class CharacterRepository
             item.Transaction = tx;
             item.CommandText = """
                 INSERT INTO character_dungeon_drop_objects(character_id,event_id,instance_id,ordinal,ground_key,core,gold_amount,x,y,record_slot)
-                VALUES($id,$event,$instance,$ordinal,$key,$core,$gold,$x,$y,$slot)
+                VALUES(@id,@event,@instance,@ordinal,@key,@core,@gold,@x,@y,@slot)
                 """;
-            item.Parameters.AddWithValue("$id", expected.Id);
-            item.Parameters.AddWithValue("$event", loot.Death.EventId.ToString("N"));
-            item.Parameters.AddWithValue("$instance", loot.Identity.InstanceId.ToString("N"));
-            item.Parameters.AddWithValue("$ordinal", ground.Reservation.Ordinal);
-            item.Parameters.AddWithValue("$key", ground.Reservation.GroundKey);
-            item.Parameters.AddWithValue("$core", ground.IsGold ? DBNull.Value : JsonSerializer.Serialize(ground.Core));
-            item.Parameters.AddWithValue("$gold", ground.GoldAmount);
-            item.Parameters.AddWithValue("$x", ground.Reservation.X);
-            item.Parameters.AddWithValue("$y", ground.Reservation.Y);
-            item.Parameters.AddWithValue("$slot", ground.Reservation.RecordSlot);
+            DirectoryBind(item, "@id", expected.Id);
+            DirectoryBind(item, "@event", loot.Death.EventId.ToString("N"));
+            DirectoryBind(item, "@instance", loot.Identity.InstanceId.ToString("N"));
+            DirectoryBind(item, "@ordinal", ground.Reservation.Ordinal);
+            DirectoryBind(item, "@key", ground.Reservation.GroundKey);
+            DirectoryBind(item, "@core", ground.IsGold ? DBNull.Value : JsonSerializer.Serialize(ground.Core));
+            DirectoryBind(item, "@gold", ground.GoldAmount);
+            DirectoryBind(item, "@x", ground.Reservation.X);
+            DirectoryBind(item, "@y", ground.Reservation.Y);
+            DirectoryBind(item, "@slot", ground.Reservation.RecordSlot);
             item.ExecuteNonQuery();
         }
     }
 
-    static StoredFrozenDungeonLoot? ReadFrozenDungeonLoot(SqliteConnection db, SqliteTransaction tx,
+    static StoredFrozenDungeonLoot? ReadFrozenDungeonLoot(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, ushort characterId, Guid eventId, uint? groundKey = null)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", characterId);
-        command.Parameters.AddWithValue("$event", eventId.ToString("N"));
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@event", eventId.ToString("N"));
         command.CommandText = """
             SELECT b.account,b.instance_id,b.quest_id,b.task_attempt,b.epoch,b.map_id,b.monster_key,b.resource_source,
               b.object_count,b.freeze_format,b.combat_sequence,b.committed_epoch,b.map_snapshot,b.uses_collection,
               g.account,g.instance_id,g.quest_id,g.task_attempt,g.epoch,g.map_id,g.monster_key,g.combat_sequence
             FROM character_dungeon_drop_batches b JOIN character_dungeon_growth_receipts g
               ON g.character_id=b.character_id AND g.event_id=b.event_id
-            WHERE b.character_id=$id AND b.event_id=$event
+            WHERE b.character_id=@id AND b.event_id=@event
             """;
         DungeonRunIdentity identity;
         DungeonMap map;
@@ -111,16 +112,16 @@ internal sealed partial class CharacterRepository
             if (!reader.Read()) return null;
             if (reader.GetInt32(9) != 1 || reader.IsDBNull(10) || reader.IsDBNull(11) || reader.IsDBNull(12) || reader.IsDBNull(13))
                 throw new InvalidDataException("历史掉落格式不能作为当前冻结资格");
-            identity = new(characterId, checked((uint)reader.GetInt64(2)), reader.GetInt64(3), Guid.ParseExact(reader.GetString(1), "N"), reader.GetInt64(4));
-            map = JsonSerializer.Deserialize<DungeonMap>(reader.GetString(12)) ?? throw new InvalidDataException("持久冻结缺少完整地图");
+            identity = new(characterId, checked((uint)reader.GetInt64(2)), reader.GetInt64(3), Guid.ParseExact(DirectoryName(reader, 1), "N"), reader.GetInt64(4));
+            map = JsonSerializer.Deserialize<DungeonMap>(DirectoryName(reader, 12)) ?? throw new InvalidDataException("持久冻结缺少完整地图");
             monster = checked((ushort)reader.GetInt64(6));
-            resource = reader.GetString(7);
+            resource = DirectoryName(reader, 7);
             count = reader.GetInt32(8);
             sequence = reader.GetInt64(10);
             committedEpoch = reader.GetInt64(11);
             collection = reader.GetInt32(13) == 1;
-            if (reader.GetString(0) != owner.Account || reader.GetString(14) != owner.Account ||
-                reader.GetString(15) != identity.InstanceId.ToString("N") || reader.GetInt64(16) != identity.QuestId ||
+            if (DirectoryName(reader, 0) != owner.Account || DirectoryName(reader, 14) != owner.Account ||
+                DirectoryName(reader, 15) != identity.InstanceId.ToString("N") || reader.GetInt64(16) != identity.QuestId ||
                 reader.GetInt64(17) != identity.TaskAttempt || reader.GetInt64(18) != identity.Epoch ||
                 reader.GetInt64(19) != map.Id || reader.GetInt64(5) != map.Id || reader.GetInt64(20) != monster ||
                 reader.GetInt64(21) != sequence || count is < 0 or > 500 || sequence <= 0 || committedEpoch < identity.Epoch ||
@@ -129,16 +130,16 @@ internal sealed partial class CharacterRepository
         }
         command.CommandText = groundKey is null ? """
             SELECT ordinal,ground_key,core,gold_amount,x,y,record_slot,instance_id
-            FROM character_dungeon_drop_objects WHERE character_id=$id AND event_id=$event ORDER BY ordinal
+            FROM character_dungeon_drop_objects WHERE character_id=@id AND event_id=@event ORDER BY ordinal
             """ : """
             SELECT ordinal,ground_key,core,gold_amount,x,y,record_slot,instance_id
             FROM character_dungeon_drop_objects
-            WHERE character_id=$id AND instance_id=$instance AND ground_key=$key AND event_id=$event
+            WHERE character_id=@id AND instance_id=@instance AND ground_key=@key AND event_id=@event
             """;
         if (groundKey is { } requestedKey)
         {
-            command.Parameters.AddWithValue("$instance", identity.InstanceId.ToString("N"));
-            command.Parameters.AddWithValue("$key", requestedKey);
+            DirectoryBind(command, "@instance", identity.InstanceId.ToString("N"));
+            DirectoryBind(command, "@key", requestedKey);
         }
         // 完整死亡只读一次集合；逐件拾取走实例/key索引，不为每件重读整个批次。
         var grounds = ImmutableArray.CreateBuilder<DungeonGroundObject>(groundKey is null ? count : 1);
@@ -149,12 +150,12 @@ internal sealed partial class CharacterRepository
             {
                 int ordinal = reader.GetInt32(0);
                 uint key = checked((uint)reader.GetInt64(1));
-                var core = reader.IsDBNull(2) ? null : JsonSerializer.Deserialize<ItemCore>(reader.GetString(2))
+                var core = reader.IsDBNull(2) ? null : JsonSerializer.Deserialize<ItemCore>(DirectoryName(reader, 2))
                     ?? throw new InvalidDataException("持久冻结Core缺失");
                 var content = new DungeonGroundContent(core, reader.GetInt32(3));
                 content.Validate();
                 if ((groundKey is null ? ordinal != grounds.Count : ordinal < 0 || ordinal >= count || key != groundKey.Value) ||
-                    reader.GetString(7) != identity.InstanceId.ToString("N") || !keys.Add(key))
+                    DirectoryName(reader, 7) != identity.InstanceId.ToString("N") || !keys.Add(key))
                     throw new InvalidDataException("持久冻结对象的序号或实例不一致");
                 grounds.Add(new(eventId, identity, new(monster, key, map, checked((ushort)reader.GetInt32(4)),
                     checked((ushort)reader.GetInt32(5)), checked((short)reader.GetInt32(6)), ordinal), content)
@@ -165,7 +166,7 @@ internal sealed partial class CharacterRepository
         return new(identity, sequence, committedEpoch, map, monster, resource, collection, grounds.ToImmutable());
     }
 
-    static void VerifyFrozenDungeonLoot(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void VerifyFrozenDungeonLoot(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         ushort characterId, Guid eventId, FrozenDungeonGroundDeath? loot)
     {
         var stored = ReadFrozenDungeonLoot(db, tx, owner, characterId, eventId);
@@ -187,7 +188,7 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("拾取来源不是原死亡事务的完整持久冻结对象");
     }
 
-    static DungeonPickupCommit? ReadFrozenPickup(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static DungeonPickupCommit? ReadFrozenPickup(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character current, DungeonGroundPickupPreparation prepared, EpicPieceCatalog? pieces = null, ItemCatalog? items = null)
     {
         var ground = prepared.Ground;
@@ -196,15 +197,15 @@ internal sealed partial class CharacterRepository
         command.CommandText = """
             SELECT account,event_id,task_attempt,epoch,destination_slot,item_uid,after_core,currency_kind,amount,
               after_balance,account_revision,revision,receipt_format,destination_list,epic_piece,account_material
-            FROM character_dungeon_drop_pickups WHERE character_id=$id AND instance_id=$instance AND ground_key=$key
+            FROM character_dungeon_drop_pickups WHERE character_id=@id AND instance_id=@instance AND ground_key=@key
             """;
-        command.Parameters.AddWithValue("$id", current.Id);
-        command.Parameters.AddWithValue("$instance", prepared.Identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$key", ground.Reservation.GroundKey);
+        DirectoryBind(command, "@id", current.Id);
+        DirectoryBind(command, "@instance", prepared.Identity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@key", ground.Reservation.GroundKey);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
-        if (reader.GetInt32(12) != 1 || reader.GetString(0) != owner.Account ||
-            reader.GetString(1) != ground.DeathEventId.ToString("N") || reader.GetInt64(2) != prepared.Identity.TaskAttempt ||
+        if (reader.GetInt32(12) != 1 || DirectoryName(reader, 0) != owner.Account ||
+            DirectoryName(reader, 1) != ground.DeathEventId.ToString("N") || reader.GetInt64(2) != prepared.Identity.TaskAttempt ||
             reader.GetInt64(3) != prepared.Identity.Epoch || prepared.Identity.QuestId != ground.DeathIdentity.QuestId)
             throw new InvalidDataException("持久拾取回执不属于本次完整来源或当前格式");
         long revision = reader.GetInt64(11);
@@ -221,7 +222,7 @@ internal sealed partial class CharacterRepository
         AccountMaterialPickup? accountMaterial = null;
         if (!reader.IsDBNull(15))
         {
-            accountMaterial = JsonSerializer.Deserialize<AccountMaterialPickup>(reader.GetString(15))
+            accountMaterial = JsonSerializer.Deserialize<AccountMaterialPickup>(DirectoryName(reader, 15))
                 ?? throw new InvalidDataException("持久账号材料回执缺少完整余额结果");
             if (ground.IsGold || currency is not null || !reader.IsDBNull(14) || items is null ||
                 !items.TryGet(ground.Core.ItemId, out var template) || template.AccountMaterial is null ||
@@ -236,7 +237,7 @@ internal sealed partial class CharacterRepository
         }
         else if (!reader.IsDBNull(14))
         {
-            epicPiece = JsonSerializer.Deserialize<EpicPiecePickup>(reader.GetString(14))
+            epicPiece = JsonSerializer.Deserialize<EpicPiecePickup>(DirectoryName(reader, 14))
                 ?? throw new InvalidDataException("持久碎片回执缺少完整图鉴结果");
             var definition = !ground.IsGold ? pieces?.ByPiece.GetValueOrDefault(ground.Core.ItemId) : null;
             if (currency is not null || definition is null || epicPiece.Index != definition.Index ||
@@ -255,14 +256,14 @@ internal sealed partial class CharacterRepository
                 throw new InvalidDataException("持久拾取缺少实际容器");
             destination = new((InventoryListType)reader.GetInt32(13), checked((short)reader.GetInt32(4)));
             uid = reader.GetInt64(5);
-            var core = JsonSerializer.Deserialize<ItemCore>(reader.GetString(6)) ?? throw new InvalidDataException("持久拾取Core缺失");
+            var core = JsonSerializer.Deserialize<ItemCore>(DirectoryName(reader, 6)) ?? throw new InvalidDataException("持久拾取Core缺失");
             core.Validate();
             projection = projection && current.Inventory.Find(destination) is { } actual && actual.Uid == uid && actual.Core == core;
         }
         return new(current, true, destination, uid, projection, currency, amount) { EpicPiece = epicPiece, AccountMaterial = accountMaterial };
     }
 
-    static void SaveFrozenPickup(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void SaveFrozenPickup(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character committed, DungeonGroundPickupPreparation prepared, InventorySlot destination, long uid, ItemCore? core,
         CurrencyKind? currency, int amount, EpicPiecePickup? epicPiece = null, AccountMaterialPickup? accountMaterial = null)
     {
@@ -271,27 +272,27 @@ internal sealed partial class CharacterRepository
         command.CommandText = """
             INSERT INTO character_dungeon_drop_pickups(character_id,account,event_id,ground_key,instance_id,task_attempt,epoch,
               destination_slot,item_uid,after_core,currency_kind,amount,after_balance,account_revision,revision,receipt_format,destination_list,epic_piece,account_material)
-            VALUES($id,$account,$event,$key,$instance,$attempt,$epoch,$slot,$uid,$core,$currency,$amount,$balance,$accountRevision,$revision,1,$list,$epic,$material)
+            VALUES(@id,@account,@event,@key,@instance,@attempt,@epoch,@slot,@uid,@core,@currency,@amount,@balance,@accountRevision,@revision,1,@list,@epic,@material)
             """;
-        command.Parameters.AddWithValue("$id", committed.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$event", prepared.Ground.DeathEventId.ToString("N"));
-        command.Parameters.AddWithValue("$key", prepared.Ground.Reservation.GroundKey);
-        command.Parameters.AddWithValue("$instance", prepared.Identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$attempt", prepared.Identity.TaskAttempt);
-        command.Parameters.AddWithValue("$epoch", prepared.Identity.Epoch);
+        DirectoryBind(command, "@id", committed.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@event", prepared.Ground.DeathEventId.ToString("N"));
+        DirectoryBind(command, "@key", prepared.Ground.Reservation.GroundKey);
+        DirectoryBind(command, "@instance", prepared.Identity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@attempt", prepared.Identity.TaskAttempt);
+        DirectoryBind(command, "@epoch", prepared.Identity.Epoch);
         bool physical = currency is null && epicPiece is null && accountMaterial is null;
-        command.Parameters.AddWithValue("$slot", physical ? destination.Index : DBNull.Value);
-        command.Parameters.AddWithValue("$list", physical ? (int)destination.List : DBNull.Value);
-        command.Parameters.AddWithValue("$uid", physical ? uid : DBNull.Value);
-        command.Parameters.AddWithValue("$core", core is null ? DBNull.Value : JsonSerializer.Serialize(core));
-        command.Parameters.AddWithValue("$currency", currency is { } kind ? (int)kind : DBNull.Value);
-        command.Parameters.AddWithValue("$amount", amount);
-        command.Parameters.AddWithValue("$balance", currency is { } kindOfBalance ? CurrencyWallet.Get(committed.Inventory, kindOfBalance) : DBNull.Value);
-        command.Parameters.AddWithValue("$accountRevision", currency is null ? DBNull.Value : committed.Inventory.AccountWallet.Revision);
-        command.Parameters.AddWithValue("$revision", committed.Revision);
-        command.Parameters.AddWithValue("$epic", epicPiece is null ? DBNull.Value : JsonSerializer.Serialize(epicPiece));
-        command.Parameters.AddWithValue("$material", accountMaterial is null ? DBNull.Value : JsonSerializer.Serialize(accountMaterial));
+        DirectoryBind(command, "@slot", physical ? destination.Index : DBNull.Value);
+        DirectoryBind(command, "@list", physical ? (int)destination.List : DBNull.Value);
+        DirectoryBind(command, "@uid", physical ? uid : DBNull.Value);
+        DirectoryBind(command, "@core", core is null ? DBNull.Value : JsonSerializer.Serialize(core));
+        DirectoryBind(command, "@currency", currency is { } kind ? (int)kind : DBNull.Value);
+        DirectoryBind(command, "@amount", amount);
+        DirectoryBind(command, "@balance", currency is { } kindOfBalance ? CurrencyWallet.Get(committed.Inventory, kindOfBalance) : DBNull.Value);
+        DirectoryBind(command, "@accountRevision", currency is null ? DBNull.Value : committed.Inventory.AccountWallet.Revision);
+        DirectoryBind(command, "@revision", committed.Revision);
+        DirectoryBind(command, "@epic", epicPiece is null ? DBNull.Value : JsonSerializer.Serialize(epicPiece));
+        DirectoryBind(command, "@material", accountMaterial is null ? DBNull.Value : JsonSerializer.Serialize(accountMaterial));
         command.ExecuteNonQuery();
     }
 }

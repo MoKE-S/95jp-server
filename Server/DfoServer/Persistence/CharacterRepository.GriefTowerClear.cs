@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
@@ -14,27 +15,27 @@ internal sealed partial class CharacterRepository
     static string GriefRewardJson(GriefTowerClearReward clear) =>
         JsonSerializer.Serialize(new { clear.Reward, Cores = clear.Delivery.Rewards });
 
-    static uint? ReadGriefClear(SqliteConnection db,SqliteTransaction tx,AccountOwners.Lease owner,
+    static uint? ReadGriefClear(DbConnection db,DbTransaction tx,AccountOwners.Lease owner,
         PreparedDungeonSettlement prepared)
     {
         if (prepared.Grief is not { } clear) return null;
         using var query=db.CreateCommand();query.Transaction=tx;
-        query.Parameters.AddWithValue("$id",prepared.Fact.Identity.CharacterId);
-        query.Parameters.AddWithValue("$instance",prepared.Fact.Identity.InstanceId.ToString("N"));
+        DirectoryBind(query, "@id",prepared.Fact.Identity.CharacterId);
+        DirectoryBind(query, "@instance",prepared.Fact.Identity.InstanceId.ToString("N"));
         query.CommandText="""
             SELECT account,event_id,task_attempt,game_day,layer,dungeon_id,reward_json,mail_id
-            FROM character_grief_tower_clears WHERE character_id=$id AND instance_id=$instance
+            FROM character_grief_tower_clears WHERE character_id=@id AND instance_id=@instance
             """;
         using var reader=query.ExecuteReader();
-        if (!reader.Read() || reader.GetString(0)!=owner.Account || reader.GetString(1)!=prepared.EventId.ToString("N") ||
+        if (!reader.Read() || DirectoryName(reader, 0)!=owner.Account || DirectoryName(reader, 1)!=prepared.EventId.ToString("N") ||
             reader.GetInt64(2)!=prepared.Fact.Identity.TaskAttempt || reader.GetInt32(3)!=clear.Before.State.CharacterDay ||
             reader.GetInt32(4)!=clear.Floor.Layer || reader.GetInt64(5)!=prepared.Fact.DungeonId ||
-            reader.GetString(6)!=GriefRewardJson(clear))
+            DirectoryName(reader, 6)!=GriefRewardJson(clear))
             throw new InvalidDataException("悲叹已提交回执的实例、楼层或冻结奖励不一致");
         return reader.IsDBNull(7) ? null : checked((uint)reader.GetInt64(7));
     }
 
-    uint? CommitGriefClear(SqliteConnection db,SqliteTransaction tx,AccountOwners.Lease owner,
+    uint? CommitGriefClear(DbConnection db,DbTransaction tx,AccountOwners.Lease owner,
         Character expected,PreparedDungeonSettlement prepared)
     {
         if (prepared.Grief is not { } clear) return null;
@@ -67,16 +68,16 @@ internal sealed partial class CharacterRepository
         if (!SameInventory(current.Inventory,delivery.Inventory))
             throw new InvalidOperationException("悲叹奖励背包前提已变化");
         using var command=db.CreateCommand();command.Transaction=tx;
-        command.Parameters.AddWithValue("$id",expected.Id);
-        command.Parameters.AddWithValue("$account",owner.Account);
-        command.Parameters.AddWithValue("$instance",identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$attempt",identity.TaskAttempt);
-        command.Parameters.AddWithValue("$day",before.State.CharacterDay);
-        command.Parameters.AddWithValue("$layer",clear.Floor.Layer);
-        command.Parameters.AddWithValue("$dungeon",prepared.Fact.DungeonId);
+        DirectoryBind(command, "@id",expected.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@instance",identity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@attempt",identity.TaskAttempt);
+        DirectoryBind(command, "@day",before.State.CharacterDay);
+        DirectoryBind(command, "@layer",clear.Floor.Layer);
+        DirectoryBind(command, "@dungeon",prepared.Fact.DungeonId);
         command.CommandText="""
-            SELECT count(*) FROM character_grief_tower_entries WHERE character_id=$id AND account=$account
-              AND instance_id=$instance AND task_attempt=$attempt AND game_day=$day AND layer=$layer AND dungeon_id=$dungeon
+            SELECT count(*) FROM character_grief_tower_entries WHERE character_id=@id AND account=@account
+              AND instance_id=@instance AND task_attempt=@attempt AND game_day=@day AND layer=@layer AND dungeon_id=@dungeon
             """;
         if ((long)command.ExecuteScalar()! !=1) throw new InvalidDataException("悲叹通关没有匹配的已提交准入回执");
         if (delivery.Inventory.Changed)
@@ -93,18 +94,18 @@ internal sealed partial class CharacterRepository
             mail=id;
         }
         command.CommandText="""
-            UPDATE character_grief_tower SET cleared=1,layer=layer+1 WHERE character_id=$id AND account=$account
-              AND instance_id=$instance AND task_attempt=$attempt AND game_day=$day AND layer=$layer AND cleared=0
+            UPDATE character_grief_tower SET cleared=1,layer=layer+1 WHERE character_id=@id AND account=@account
+              AND instance_id=@instance AND task_attempt=@attempt AND game_day=@day AND layer=@layer AND cleared=0
             """;
         if (command.ExecuteNonQuery()!=1) throw new InvalidOperationException("悲叹通关资格已变化");
-        command.Parameters.AddWithValue("$event",prepared.EventId.ToString("N"));
-        command.Parameters.AddWithValue("$reward",GriefRewardJson(clear));
-        command.Parameters.AddWithValue("$mail",(object?)mail ?? DBNull.Value);
-        command.Parameters.AddWithValue("$revision",current.Revision);
+        DirectoryBind(command, "@event",prepared.EventId.ToString("N"));
+        DirectoryBind(command, "@reward",GriefRewardJson(clear));
+        DirectoryBind(command, "@mail",(object?)mail ?? DBNull.Value);
+        DirectoryBind(command, "@revision",current.Revision);
         command.CommandText="""
             INSERT INTO character_grief_tower_clears(character_id,account,instance_id,event_id,task_attempt,game_day,
               layer,dungeon_id,reward_json,mail_id,revision)
-            VALUES($id,$account,$instance,$event,$attempt,$day,$layer,$dungeon,$reward,$mail,$revision)
+            VALUES(@id,@account,@instance,@event,@attempt,@day,@layer,@dungeon,@reward,@mail,@revision)
             """;
         command.ExecuteNonQuery();
         return mail;

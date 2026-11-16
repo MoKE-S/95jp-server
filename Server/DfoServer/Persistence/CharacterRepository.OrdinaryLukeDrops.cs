@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Dungeons;
 using Microsoft.Data.Sqlite;
@@ -12,24 +13,24 @@ internal sealed partial class CharacterRepository
         return ReadOrdinaryLukeDrop(db, null, owner.Account, characterId, day, sourceMonsterId)?.Event;
     });
 
-    static (Guid Event, Guid Instance)? ReadOrdinaryLukeDrop(SqliteConnection db, SqliteTransaction? tx,
+    static (Guid Event, Guid Instance)? ReadOrdinaryLukeDrop(DbConnection db, DbTransaction? tx,
         string account, ushort characterId, int day, int sourceMonsterId)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
         query.CommandText = """
             SELECT first_event_id,first_instance_id FROM character_luke_normal_drop_claims
-            WHERE character_id=$id AND account=$account AND day=$day AND source_monster_id=$monster
+            WHERE character_id=@id AND account=@account AND day=@day AND source_monster_id=@monster
             """;
-        query.Parameters.AddWithValue("$id", characterId);
-        query.Parameters.AddWithValue("$account", account);
-        query.Parameters.AddWithValue("$day", day);
-        query.Parameters.AddWithValue("$monster", sourceMonsterId);
+        DirectoryBind(query, "@id", characterId);
+        DirectoryBind(query, "@account", DirectoryText(db, account));
+        DirectoryBind(query, "@day", day);
+        DirectoryBind(query, "@monster", sourceMonsterId);
         using var reader = query.ExecuteReader();
-        return reader.Read() ? (Guid.ParseExact(reader.GetString(0), "N"), Guid.ParseExact(reader.GetString(1), "N")) : null;
+        return reader.Read() ? (Guid.ParseExact(DirectoryName(reader, 0), "N"), Guid.ParseExact(DirectoryName(reader, 1), "N")) : null;
     }
 
-    static void CommitOrdinaryLukeDrop(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void CommitOrdinaryLukeDrop(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, FrozenDungeonGroundDeath? loot, bool verifyOnly = false)
     {
         if (loot?.OrdinaryLukeDaily is not { } claim) return;
@@ -52,14 +53,14 @@ internal sealed partial class CharacterRepository
         command.Transaction = tx;
         command.CommandText = """
             INSERT INTO character_luke_normal_drop_claims(character_id,account,day,source_monster_id,first_event_id,first_instance_id)
-            VALUES($id,$account,$day,$monster,$event,$instance)
+            VALUES(@id,@account,@day,@monster,@event,@instance)
             """;
-        command.Parameters.AddWithValue("$id", identity.CharacterId);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$day", claim.Day);
-        command.Parameters.AddWithValue("$monster", claim.SourceMonsterId);
-        command.Parameters.AddWithValue("$event", prepared.Death.EventId.ToString("N"));
-        command.Parameters.AddWithValue("$instance", identity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@id", identity.CharacterId);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@day", claim.Day);
+        DirectoryBind(command, "@monster", claim.SourceMonsterId);
+        DirectoryBind(command, "@event", prepared.Death.EventId.ToString("N"));
+        DirectoryBind(command, "@instance", identity.InstanceId.ToString("N"));
         command.ExecuteNonQuery();
     }
 }

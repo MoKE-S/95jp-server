@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.GameWorld.Characters;
@@ -87,23 +88,23 @@ internal sealed partial class CharacterRepository
         };
     });
 
-    private static CharacterSkill[] WriteCanonicalSkills(SqliteConnection db, SqliteTransaction transaction, ushort id, CharacterLearningState learning)
+    private static CharacterSkill[] WriteCanonicalSkills(DbConnection db, DbTransaction transaction, ushort id, CharacterLearningState learning)
     {
         CharacterSkill[] skills = learning.Trees.Single(tree => tree.Context == learning.ActiveContext).Skills
             .Select(skill => new CharacterSkill(skill.Id, skill.Level)).OrderBy(skill => skill.Id).ToArray();
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         command.Parameters.Clear();
-        command.Parameters.AddWithValue("$id", id);
-        command.CommandText = "DELETE FROM character_skills WHERE character_id=$id";
+        DirectoryBind(command, "@id", id);
+        command.CommandText = "DELETE FROM character_skills WHERE character_id=@id";
         command.ExecuteNonQuery();
-        command.CommandText = "INSERT INTO character_skills(character_id,skill_id,level) VALUES($id,$skill,$level)";
-        command.Parameters.AddWithValue("$skill", 0);
-        command.Parameters.AddWithValue("$level", 0);
+        command.CommandText = "INSERT INTO character_skills(character_id,skill_id,level) VALUES(@id,@skill,@level)";
+        DirectoryBind(command, "@skill", 0);
+        DirectoryBind(command, "@level", 0);
         foreach (var skill in skills)
         {
-            command.Parameters["$skill"].Value = skill.Id;
-            command.Parameters["$level"].Value = skill.Level;
+            command.Parameters["@skill"].Value = skill.Id;
+            command.Parameters["@level"].Value = skill.Level;
             command.ExecuteNonQuery();
         }
         return skills;

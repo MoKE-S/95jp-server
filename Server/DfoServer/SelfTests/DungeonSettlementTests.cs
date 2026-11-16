@@ -197,7 +197,7 @@ internal static partial class DungeonSettlementTests
         long Receipts() => Convert.ToInt64(Query("SELECT count(*) FROM character_dungeon_settlement_receipts"));
     }
 
-    private static NewCharacter Fixture(string name) => new(name, Location, Location)
+    internal static NewCharacter Fixture(string name) => new(name, Location, Location)
     {
         InitialLearning = Learning(0), ActiveMainQuests = [new(0, 3145, 1)],
         DungeonState = new(256, 1, 0, 0, 0)
@@ -205,9 +205,9 @@ internal static partial class DungeonSettlementTests
     private static CharacterLearningState Learning(ulong experience, ushort firstSp = 3) =>
         new(experience, Array.AsReadOnly(new[] { new CharacterSkillTree(0, firstSp, 4, []), new CharacterSkillTree(1, 8, 5, []) }));
 
-    private static (SinglePlayerDungeonRun Run, FixtureAuthority Authority) CreateRun(Character character,
+    internal static (SinglePlayerDungeonRun Run, FixtureAuthority Authority) CreateRun(Character character,
         Func<DungeonEntryPlan, DungeonEntryPlan>? configure = null, Guid? partyInstance = null,
-        bool load = true, int accelerationPercent = 0)
+        bool load = true, int accelerationPercent = 0, ushort monsterKey = 20)
     {
         var map = new DungeonMap("boss", new(0, 0), 76126, "map/settlement-fixture.map");
         var maze = new DungeonMaze(0, 1, 1, "fixture-only", [map.Position], [map.Position], [map], []);
@@ -216,7 +216,7 @@ internal static partial class DungeonSettlementTests
         var source = new DungeonRoomMonster(1, Array.AsReadOnly(new[] { 1, 0, 3, 100, 100, 0, 1, 1 }),
             "[fixed]", "[normal]", "monster/settlement-fixture.mob");
         var room = new DungeonRoomDefinition(map, [source], [], []);
-        var plan = new DungeonMonsterPlan(room, [new(0, 20, 1, 3, source)]);
+        var plan = new DungeonMonsterPlan(room, [new(0, monsterKey, 1, 3, source)]);
         var authority = new FixtureAuthority();
         if (!SinglePlayerDungeonRun.TryCreate(entry, character.DungeonState?.LastAttempt ?? 1, 1, new([plan], []), authority, out var run, out _))
             throw new InvalidOperationException("通关合成实例未建立");
@@ -225,7 +225,7 @@ internal static partial class DungeonSettlementTests
         if (load) run!.CompleteLoading(run.Snapshot.Identity, Guid.NewGuid());
         return (run!, authority);
     }
-    private sealed class FixtureAuthority : DungeonCombatAuthority
+    internal sealed class FixtureAuthority : DungeonCombatAuthority
     {
         public ConfirmedDungeonMonsterDeath Death(DungeonRunIdentity identity, ushort key)
             => ConfirmDeath(identity, Guid.NewGuid(), key, 1);

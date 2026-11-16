@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 using DfoServer.Game.Accounts;
@@ -38,7 +39,7 @@ internal sealed partial class CharacterRepository : IDailyAttendanceStore
         return result;
     });
 
-    internal static DailyAttendanceCommit ApplyDailyAttendance(SqliteConnection db, SqliteTransaction tx,
+    internal static DailyAttendanceCommit ApplyDailyAttendance(DbConnection db, DbTransaction tx,
         string account, Character character, DailyAttendancePlan plan, bool claim)
     {
         var before = ReadDailyAttendance(db, tx, account, plan.Before.Day);
@@ -54,14 +55,14 @@ internal sealed partial class CharacterRepository : IDailyAttendanceStore
         if (claim && reward is null) return new(before);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$day", before.Day);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@day", before.Day);
         if (!claim)
         {
-            command.CommandText = """
-                INSERT INTO account_daily_attendance_days(account,day,clears) VALUES($account,$day,1)
+            command.CommandText = (db is SqliteConnection ? """
+                INSERT INTO account_daily_attendance_days(account,day,clears) VALUES(@account,@day,1)
                 ON CONFLICT(account,day) DO UPDATE SET clears=clears+1 WHERE clears<2
-                """;
+                """ : "UPDATE account_daily_attendance_days SET clears=clears+1 WHERE account=@account AND day=@day AND (clears<2); INSERT INTO account_daily_attendance_days(account,day,clears) SELECT @account,@day,1 WHERE NOT EXISTS(SELECT 1 FROM account_daily_attendance_days WHERE account=@account AND day=@day)");
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("日签到当天次数已改变");
         }
         uint mail = 0;
@@ -80,16 +81,16 @@ internal sealed partial class CharacterRepository : IDailyAttendanceStore
             var (error, id) = DeliverMailInTransaction(db, tx, delivery);
             if (error != MailboxError.None) throw new InvalidOperationException("日签到奖励邮件投递失败: " + error);
             mail = id;
-            command.Parameters.AddWithValue("$kind", kind);
-            command.Parameters.AddWithValue("$index", reward.Index);
-            command.Parameters.AddWithValue("$recipient", character.Id);
-            command.Parameters.AddWithValue("$mail", mail);
-            command.Parameters.AddWithValue("$item", reward.ItemId);
-            command.Parameters.AddWithValue("$count", reward.Count);
-            command.Parameters.AddWithValue("$at", plan.At.ToUnixTimeSeconds());
+            DirectoryBind(command, "@kind", kind);
+            DirectoryBind(command, "@index", reward.Index);
+            DirectoryBind(command, "@recipient", character.Id);
+            DirectoryBind(command, "@mail", mail);
+            DirectoryBind(command, "@item", reward.ItemId);
+            DirectoryBind(command, "@count", reward.Count);
+            DirectoryBind(command, "@at", plan.At.ToUnixTimeSeconds());
             command.CommandText = """
                 INSERT INTO account_daily_attendance_claims(account,kind,reward_index,day,recipient_id,mail_id,item_id,item_count,claimed_at)
-                VALUES($account,$kind,$index,$day,$recipient,$mail,$item,$count,$at)
+                VALUES(@account,@kind,@index,@day,@recipient,@mail,@item,@count,@at)
                 """;
             command.ExecuteNonQuery();
         }
@@ -97,21 +98,21 @@ internal sealed partial class CharacterRepository : IDailyAttendanceStore
         return new(ReadDailyAttendance(db, tx, account, before.Day), mail);
     }
 
-    static bool DailyAttendanceActive(SqliteConnection db, SqliteTransaction tx, DailyAttendancePlan plan)
+    static bool DailyAttendanceActive(DbConnection db, DbTransaction tx, DailyAttendancePlan plan)
     {
         var schedule = ServerEventRepository.Read(db, tx, ServerEventService.DailyAttendanceId);
         return schedule.Revision == plan.ActivityRevision && schedule.IsActive(plan.At);
     }
 
-    static DailyAttendanceSnapshot ReadDailyAttendance(SqliteConnection db, SqliteTransaction tx, string account, int day)
+    static DailyAttendanceSnapshot ReadDailyAttendance(DbConnection db, DbTransaction tx, string account, int day)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$day", day);
-        command.CommandText = "SELECT clears FROM account_daily_attendance_days WHERE account=$account AND day=$day";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@day", day);
+        command.CommandText = "SELECT clears FROM account_daily_attendance_days WHERE account=@account AND day=@day";
         int clears = command.ExecuteScalar() is long count ? checked((int)count) : 0;
-        command.CommandText = "SELECT kind,reward_index FROM account_daily_attendance_claims WHERE account=$account";
+        command.CommandText = "SELECT kind,reward_index FROM account_daily_attendance_claims WHERE account=@account";
         int total = 0; byte claimed = 0;
         using var reader = command.ExecuteReader();
         while (reader.Read())

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
@@ -20,6 +21,20 @@ internal sealed partial class CharacterRepository
         DungeonDirectPickupPlan? directPickup = null,
         SpecialDungeonClearRewardPlan? specialClearReward = null) => owner.Execute(() =>
     {
+        ValidateCommitDungeonGrowth(owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth, fiendwarTitle, directPickup, specialClearReward);
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.CommitDungeonGrowth", deferred: true);
+        using var tx = write.Transaction;
+        var result = CommitDungeonGrowthInTransaction(db, tx, owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth, fiendwarTitle, directPickup, specialClearReward);
+        var itemRead = ReadInventoryItemRevision(db, tx, owner.Account, result.Character.Id);
+        tx.Commit();
+        if (!result.Duplicate) RememberInventoryItems(result.Character.Inventory, itemRead);
+        if (!run.Entry.IsAltar) CacheDungeonLoot(owner, expected, prepared, loot);
+        return result;
+    });
+
+    internal void ValidateCommitDungeonGrowth(AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, DungeonExperienceReward reward, CharacterGrowthCatalog catalog, FrozenDungeonGroundDeath? loot, QuestDropPlan? questDrops, DfoServer.Game.Inventory.Services.EquipmentGrowthPlan? equipmentGrowth, DfoServer.Game.Raids.AntonRaidBattle.FiendwarTitleDeath? fiendwarTitle, DungeonDirectPickupPlan? directPickup, SpecialDungeonClearRewardPlan? specialClearReward)
+    {
         ArgumentNullException.ThrowIfNull(expected);
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(prepared);
@@ -29,7 +44,7 @@ internal sealed partial class CharacterRepository
         {
             if (loot is not null || equipmentGrowth is not null)
                 throw new InvalidDataException("祭坛任务死亡不接入普通掉落或装备成长");
-            return CommitAltarQuestDeath(owner, expected, run, prepared, reward, catalog, questDrops);
+            ValidateCommitAltarQuestDeath(owner, expected, run, prepared, reward, catalog, questDrops); return;
         }
         ulong amount = reward.Amount;
         bool noKillExperience = run.Entry.DisableMonsterAndClearExperience || run.Entry.ExperienceWeight == 0;
@@ -48,29 +63,36 @@ internal sealed partial class CharacterRepository
         if (questDrops is not null && (!ReferenceEquals(questDrops.Expected,expected) || questDrops.EventId != death.EventId ||
             questDrops.Identity != identity || questDrops.MapId != prepared.Result.Snapshot.CurrentMap.Id))
             throw new InvalidDataException("任务掉落不是原死亡、角色和地图的冻结规划");
-        using var db = database.Open();
-        // 精确重放只读receipt，不申请writer；新事实升级写事务失败时由原ID恢复。
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonGrowth", deferred: true);
-        using var tx = write.Transaction;
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal DungeonGrowthCommit CommitDungeonGrowthInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, DungeonExperienceReward reward, CharacterGrowthCatalog catalog, FrozenDungeonGroundDeath? loot, QuestDropPlan? questDrops, DfoServer.Game.Inventory.Services.EquipmentGrowthPlan? equipmentGrowth, DfoServer.Game.Raids.AntonRaidBattle.FiendwarTitleDeath? fiendwarTitle, DungeonDirectPickupPlan? directPickup, SpecialDungeonClearRewardPlan? specialClearReward)
+    {
+        ValidateCommitDungeonGrowth(owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth, fiendwarTitle, directPickup, specialClearReward);
+        if (run.Entry.IsAltar)
+            return CommitAltarQuestDeathInTransaction(db, tx, owner, expected, run, prepared, reward, catalog, questDrops);
+        ulong amount = reward.Amount;
+        var death = prepared.Death;
+        var identity = death.Identity;
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$event", death.EventId.ToString("N"));
+        DirectoryBind(command, "@id", expected.Id);
+        DirectoryBind(command, "@event", death.EventId.ToString("N"));
         command.CommandText = """
             SELECT account,instance_id,quest_id,task_attempt,epoch,map_id,monster_key,combat_sequence,amount,
               rule_id,resource_source,monster_id,monster_level,before_experience,after_experience,proficiency_gain
-            FROM character_dungeon_growth_receipts WHERE character_id=$id AND event_id=$event
+            FROM character_dungeon_growth_receipts WHERE character_id=@id AND event_id=@event
             """;
         bool duplicate;
         uint gained = 0, proficiencyGained = 0;
         using (var reader = command.ExecuteReader())
         {
             duplicate = reader.Read();
-            if (duplicate && (reader.GetString(0) != owner.Account || reader.GetString(1) != identity.InstanceId.ToString("N") ||
+            if (duplicate && (DirectoryName(reader, 0) != owner.Account || DirectoryName(reader, 1) != identity.InstanceId.ToString("N") ||
                 reader.GetInt64(2) != identity.QuestId || reader.GetInt64(3) != identity.TaskAttempt || reader.GetInt64(4) != identity.Epoch ||
                 reader.GetInt64(5) != prepared.Result.Snapshot.CurrentMap.Id || reader.GetInt64(6) != death.MonsterKey ||
                 reader.GetInt64(7) != death.CombatSequence || reader.GetInt64(8) != checked((long)amount) ||
-                reader.GetString(9) != reward.RuleId || reader.GetString(10) != reward.ResourceSource ||
+                DirectoryName(reader, 9) != reward.RuleId || DirectoryName(reader, 10) != reward.ResourceSource ||
                 reader.GetInt64(11) != reward.MonsterId || reader.GetInt64(12) != reward.MonsterLevel))
                 throw new InvalidDataException("同一成长事件ID的来源或奖励被修改");
             if (duplicate)
@@ -94,9 +116,7 @@ internal sealed partial class CharacterRepository
             SaveOrVerifyQuestClear(db, tx, owner, run, prepared, current, verifyOnly: true);
             var replayBonuses = ReadCommittedGuildExperience(db, tx, expected.Id, death.EventId, reward.Bonuses);
             var replayDirectPickup = ReadDirectPickupCommit(db, tx, owner, current, loot, directPickup);
-            tx.Commit();
             // 提交返回丢失时Session仍持有旧装备；仅回放与已落库结果完全一致的成长投影，不再次写资产。
-            CacheDungeonLoot(owner, expected, prepared, loot);
             var replayEquipment = equipmentGrowth?.Changes.Where(change =>
                 current.Inventory.Find(change.After.Position) == change.After).ToImmutableArray() ?? [];
             var replaySpecialSlots = specialClearReward is null ? [] :
@@ -124,7 +144,7 @@ internal sealed partial class CharacterRepository
             !QuestCycle.Same(current,expected) ||
             !current.Skills.OrderBy(skill => skill.Id).SequenceEqual(expected.Skills.OrderBy(skill => skill.Id)))
             throw new InvalidOperationException("成长revision或完整学习前提已变化");
-        command.Parameters.AddWithValue("$account", owner.Account);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
         var inventory = questDrops?.Inventory;
         if (inventory is not null)
             ValidateInventoryPlan(expected, inventory);
@@ -190,13 +210,13 @@ internal sealed partial class CharacterRepository
                 inventoryPlan = inventoryPlan is null ? new(expected.Inventory, after, "various_buff_effect_application", new(expected)) : inventoryPlan.WithAfter(after);
         }
         var inventoryCharacter = inventoryPlan is null ? current : CommitInventoryInTransaction(db,tx,owner,current,expected,inventoryPlan);
-        command.Parameters.AddWithValue("$revision", inventoryCharacter.Revision);
-        command.Parameters.AddWithValue("$increment", inventoryPlan?.Changed == true ? 0 : 1);
-        command.Parameters.AddWithValue("$level", plan.TargetLevel);
-        command.Parameters.AddWithValue("$experience", checked((long)plan.Learning.Experience));
+        DirectoryBind(command, "@revision", inventoryCharacter.Revision);
+        DirectoryBind(command, "@increment", inventoryPlan?.Changed == true ? 0 : 1);
+        DirectoryBind(command, "@level", plan.TargetLevel);
+        DirectoryBind(command, "@experience", checked((long)plan.Learning.Experience));
         command.CommandText = """
-            UPDATE characters SET level=$level,experience=$experience,revision=revision+$increment
-            WHERE id=$id AND account=$account AND revision=$revision
+            UPDATE characters SET level=@level,experience=@experience,revision=revision+@increment
+            WHERE id=@id AND account=@account AND revision=@revision
             """;
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("成长revision或账号已变化");
@@ -249,7 +269,7 @@ internal sealed partial class CharacterRepository
         }
         // 复用本事务实读的角色和库存提交结果，只重读成长及任务实际可变的字段。
         // 不能使用调用方旧expected替代current，也不能发布带临时UID的库存规划。
-        command.CommandText = "SELECT level,revision,experience FROM characters WHERE id=$id AND account=$account";
+        command.CommandText = "SELECT level,revision,experience FROM characters WHERE id=@id AND account=@account";
         byte committedLevel;
         long committedRevision;
         ulong committedExperience;
@@ -280,11 +300,7 @@ internal sealed partial class CharacterRepository
             ApplyBattlePassExperienceGain(db, tx, owner.Account, "dungeon_growth",
                 FormattableString.Invariant($"{expected.Id}:{death.EventId:N}"), amount,
                 prepared.BattlePassActivity?.Clock.GetUtcNow());
-        var itemRead = PrepareInventoryItemRead(db, tx, owner.Account, committed.Id, current.Inventory, committed.Inventory);
         var directPickupCommit = SaveDirectPickupCommit(db, tx, owner, committed, appliedDirectPickup);
-        tx.Commit();
-        RememberInventoryItems(committed.Inventory, itemRead);
-        CacheDungeonLoot(owner, expected, prepared, loot);
         return new DungeonGrowthCommit(committed, false, checked((uint)plan.GainedExperience), proficiencyGained)
         {
             Adventure = adventureCommit,
@@ -294,9 +310,9 @@ internal sealed partial class CharacterRepository
             SpecialClearRewardSlots = specialClearReward?.Plan.ChangedSlots ?? [],
             SpecialClearRewardMailOverflow = specialClearReward is { Plan.OverflowItems.IsEmpty: false }
         };
-    });
+    }
 
-    static void WriteDungeonGrowthReceipt(Microsoft.Data.Sqlite.SqliteConnection db, Microsoft.Data.Sqlite.SqliteTransaction tx,
+    static void WriteDungeonGrowthReceipt(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, Character expected, PreparedDungeonDeath prepared,
         DungeonExperienceReward reward, CharacterGrowthPlan plan, uint proficiencyGained)
     {
@@ -305,36 +321,36 @@ internal sealed partial class CharacterRepository
         ulong amount = reward.Amount;
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$event", death.EventId.ToString("N"));
-        command.Parameters.AddWithValue("$instance", identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$quest", identity.QuestId);
-        command.Parameters.AddWithValue("$attempt", identity.TaskAttempt);
-        command.Parameters.AddWithValue("$epoch", identity.Epoch);
-        command.Parameters.AddWithValue("$map", prepared.Result.Snapshot.CurrentMap.Id);
-        command.Parameters.AddWithValue("$key", death.MonsterKey);
-        command.Parameters.AddWithValue("$sequence", death.CombatSequence);
-        command.Parameters.AddWithValue("$generation", owner.Generation);
-        command.Parameters.AddWithValue("$amount", checked((long)amount));
-        command.Parameters.AddWithValue("$rule", reward.RuleId);
-        command.Parameters.AddWithValue("$resource", reward.ResourceSource);
-        command.Parameters.AddWithValue("$monster", reward.MonsterId);
-        command.Parameters.AddWithValue("$monsterLevel", reward.MonsterLevel);
-        command.Parameters.AddWithValue("$beforeLevel", plan.PreviousLevel);
-        command.Parameters.AddWithValue("$afterLevel", plan.TargetLevel);
-        command.Parameters.AddWithValue("$beforeExperience", checked((long)plan.Before.Experience));
-        command.Parameters.AddWithValue("$afterExperience", checked((long)plan.Learning.Experience));
-        command.Parameters.AddWithValue("$revision", checked(plan.Revision + 1));
-        command.Parameters.AddWithValue("$proficiencyGained", proficiencyGained);
+        DirectoryBind(command, "@id", expected.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@event", death.EventId.ToString("N"));
+        DirectoryBind(command, "@instance", identity.InstanceId.ToString("N"));
+        DirectoryBind(command, "@quest", identity.QuestId);
+        DirectoryBind(command, "@attempt", identity.TaskAttempt);
+        DirectoryBind(command, "@epoch", identity.Epoch);
+        DirectoryBind(command, "@map", prepared.Result.Snapshot.CurrentMap.Id);
+        DirectoryBind(command, "@key", death.MonsterKey);
+        DirectoryBind(command, "@sequence", death.CombatSequence);
+        DirectoryBind(command, "@generation", owner.Generation);
+        DirectoryBind(command, "@amount", checked((long)amount));
+        DirectoryBind(command, "@rule", reward.RuleId);
+        DirectoryBind(command, "@resource", reward.ResourceSource);
+        DirectoryBind(command, "@monster", reward.MonsterId);
+        DirectoryBind(command, "@monsterLevel", reward.MonsterLevel);
+        DirectoryBind(command, "@beforeLevel", plan.PreviousLevel);
+        DirectoryBind(command, "@afterLevel", plan.TargetLevel);
+        DirectoryBind(command, "@beforeExperience", checked((long)plan.Before.Experience));
+        DirectoryBind(command, "@afterExperience", checked((long)plan.Learning.Experience));
+        DirectoryBind(command, "@revision", checked(plan.Revision + 1));
+        DirectoryBind(command, "@proficiencyGained", proficiencyGained);
         command.CommandText = """
             INSERT INTO character_dungeon_growth_receipts(character_id,account,event_id,instance_id,quest_id,
               task_attempt,epoch,map_id,monster_key,combat_sequence,generation,amount,
               rule_id,resource_source,monster_id,monster_level,before_level,after_level,before_experience,after_experience,revision,
               proficiency_gain)
-            VALUES($id,$account,$event,$instance,$quest,$attempt,$epoch,$map,$key,$sequence,$generation,$amount,
-              $rule,$resource,$monster,$monsterLevel,$beforeLevel,$afterLevel,$beforeExperience,$afterExperience,$revision,
-              $proficiencyGained)
+            VALUES(@id,@account,@event,@instance,@quest,@attempt,@epoch,@map,@key,@sequence,@generation,@amount,
+              @rule,@resource,@monster,@monsterLevel,@beforeLevel,@afterLevel,@beforeExperience,@afterExperience,@revision,
+              @proficiencyGained)
             """;
         command.ExecuteNonQuery();
     }

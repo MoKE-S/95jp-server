@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Inventory.Models;
@@ -9,7 +10,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    ClearRewardDelivery GrantClearRewardInTransaction(SqliteConnection db, SqliteTransaction tx,
+    ClearRewardDelivery GrantClearRewardInTransaction(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, ushort characterId, IReadOnlyList<InventoryItem> items,
         string source, string title, long created)
     {

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
 using DfoServer.Game.Characters;
@@ -11,6 +12,17 @@ namespace DfoServer.Persistence;
 internal sealed partial class CharacterRepository
 {
     public QuestQuickClearCommit CommitQuestQuickClear(AccountOwners.Lease owner, QuestQuickClearPlan plan) => owner.Execute(() =>
+    {
+        ValidateCommitQuestQuickClear(owner, plan);
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.CommitQuestQuickClear", deferred: true);
+        using var tx = write.Transaction;
+        var result = CommitQuestQuickClearInTransaction(db, tx, owner, plan);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateCommitQuestQuickClear(AccountOwners.Lease owner, QuestQuickClearPlan plan)
     {
         var expected = plan.Expected;
         var scope = plan.ScopeQuestIds.ToHashSet();
@@ -94,15 +106,22 @@ internal sealed partial class CharacterRepository
                 levelUp.Learning.BonusSp!=expected.Learning.BonusSp || levelUp.Learning.BonusTp!=expected.Learning.BonusTp)
                 throw new InvalidDataException("升级券必须绑定原角色的一次成长、两树点数和消费计划");
         }
-        using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitQuestQuickClear", deferred: true);
-        using var tx = write.Transaction;
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal QuestQuickClearCommit CommitQuestQuickClearInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, QuestQuickClearPlan plan)
+    {
+        ValidateCommitQuestQuickClear(owner, plan);
+        var expected = plan.Expected;
+        var titles=plan.Effects?.Titles;
+        var inventory = plan.Inventory;
+        var persistedInventory=inventory.After;
         var current = Require(db,tx,owner.Account,expected.Name);
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$id",expected.Id);
-        command.Parameters.AddWithValue("$account",owner.Account);
-        command.Parameters.AddWithValue("$operation",plan.OperationId.ToString("N"));
-        command.CommandText = "SELECT parent_key,question_quest,before_revision,revision,plan_snapshot,operation_kind,acceptance_id FROM character_quest_skip_receipts WHERE character_id=$id AND account=$account AND operation_id=$operation";
+        DirectoryBind(command, "@id",expected.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@operation",plan.OperationId.ToString("N"));
+        command.CommandText = "SELECT parent_key,question_quest,before_revision,revision,plan_snapshot,operation_kind,acceptance_id FROM character_quest_skip_receipts WHERE character_id=@id AND account=@account AND operation_id=@operation";
         using (var reader = command.ExecuteReader())
         {
             if (reader.Read())
@@ -110,8 +129,8 @@ internal sealed partial class CharacterRepository
                 if ((reader.IsDBNull(0) ? (int?)null : reader.GetInt32(0)) != plan.ParentKey ||
                     (reader.IsDBNull(1) ? (int?)null : reader.GetInt32(1)) != plan.QuestionQuestId ||
                     reader.GetInt64(2) != expected.Revision || reader.GetInt64(3) != checked(expected.Revision+1) ||
-                    reader.GetString(4) != plan.Snapshot || reader.GetString(5) != plan.OperationKind ||
-                    (reader.IsDBNull(6) ? null : reader.GetString(6)) != (plan.IsPreparedSkip ? null : plan.AcceptanceId.ToString("N")))
+                    DirectoryName(reader, 4) != plan.Snapshot || DirectoryName(reader, 5) != plan.OperationKind ||
+                    (reader.IsDBNull(6) ? null : DirectoryName(reader, 6)) != (plan.IsPreparedSkip ? null : plan.AcceptanceId.ToString("N")))
                     throw new InvalidDataException("相同跳过接取身份的范围、答案或冻结规划发生变化");
                 persistedInventory=RestoreQuestEffectInventory(db,tx,expected,plan.OperationId,inventory.After);
                 return new QuestQuickClearCommit(current,plan,true,Matches(current,After()));
@@ -134,21 +153,21 @@ internal sealed partial class CharacterRepository
             if (levelSource.Inventory.ChangedSlots.Any(slot=>levelSource.Inventory.Before.Find(slot) is { } item && item.IsExpired(now)))
                 throw new QuestTicketExpiredException();
         }
-        command.Parameters.AddWithValue("$before",expected.Revision);
+        DirectoryBind(command, "@before",expected.Revision);
         if (inventory.Changed)
             persistedInventory=CommitInventoryInTransaction(db,tx,owner,expected,inventory).Inventory;
         else
         {
-            command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$before";
+            command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@before";
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("跳过revision已变化");
         }
         if (plan.IsLevelUpTicket)
         {
-            command.Parameters.AddWithValue("$level",plan.TargetLevel);
-            command.Parameters.AddWithValue("$experience",checked((long)plan.TargetLearning.Experience));
-            command.CommandText="UPDATE characters SET level=$level,experience=$experience WHERE id=$id AND account=$account AND revision=$before+1";
+            DirectoryBind(command, "@level",plan.TargetLevel);
+            DirectoryBind(command, "@experience",checked((long)plan.TargetLearning.Experience));
+            command.CommandText="UPDATE characters SET level=@level,experience=@experience WHERE id=@id AND account=@account AND revision=@before+1";
             if (command.ExecuteNonQuery()!=1) throw new InvalidOperationException("升级券角色版本已变化");
-            command.Parameters.RemoveAt("$level"); command.Parameters.RemoveAt("$experience");
+            command.Parameters.RemoveAt("@level"); command.Parameters.RemoveAt("@experience");
             // 升级券按国服规则不计入冒险团：直接把里程改写到券后有效位置，账号总量不变。
             ulong position = EffectivePosition(plan.TargetLevel, plan.TargetLearning.Experience);
             if (CreditAdventure(db, tx, owner.Account, expected.Id, AdventureCreditSource.ExcludedState, position,
@@ -158,19 +177,19 @@ internal sealed partial class CharacterRepository
         }
         if (plan.EquipmentSlotFlagsAfter != expected.EquipmentSlotFlags)
         {
-            command.Parameters.AddWithValue("$slotsBefore",expected.EquipmentSlotFlags);
-            command.Parameters.AddWithValue("$slotsAfter",plan.EquipmentSlotFlagsAfter);
-            command.CommandText = "UPDATE characters SET equipment_slot_flags=$slotsAfter WHERE id=$id AND account=$account AND revision=$before+1 AND equipment_slot_flags=$slotsBefore";
+            DirectoryBind(command, "@slotsBefore",expected.EquipmentSlotFlags);
+            DirectoryBind(command, "@slotsAfter",plan.EquipmentSlotFlagsAfter);
+            command.CommandText = "UPDATE characters SET equipment_slot_flags=@slotsAfter WHERE id=@id AND account=@account AND revision=@before+1 AND equipment_slot_flags=@slotsBefore";
             if (command.ExecuteNonQuery()!=1) throw new InvalidOperationException("指定券槽位状态已变化");
-            command.Parameters.RemoveAt("$slotsBefore"); command.Parameters.RemoveAt("$slotsAfter");
+            command.Parameters.RemoveAt("@slotsBefore"); command.Parameters.RemoveAt("@slotsAfter");
         }
         if (plan.ProfessionGrowType is { } grow)
         {
-            command.Parameters.AddWithValue("$growBefore",expected.GrowType);
-            command.Parameters.AddWithValue("$growAfter",grow);
-            command.CommandText="UPDATE characters SET grow_type=$growAfter WHERE id=$id AND account=$account AND revision=$before+1 AND grow_type=$growBefore";
+            DirectoryBind(command, "@growBefore",expected.GrowType);
+            DirectoryBind(command, "@growAfter",grow);
+            command.CommandText="UPDATE characters SET grow_type=@growAfter WHERE id=@id AND account=@account AND revision=@before+1 AND grow_type=@growBefore";
             if (command.ExecuteNonQuery()!=1) throw new InvalidOperationException("觉醒券职业状态已变化");
-            command.Parameters.RemoveAt("$growBefore"); command.Parameters.RemoveAt("$growAfter");
+            command.Parameters.RemoveAt("@growBefore"); command.Parameters.RemoveAt("@growAfter");
             ResetSkillSwitchProfession(db, tx, expected.Id, expected.GrowType, grow);
             WriteLearning(db,tx,expected.Id,plan.TargetLearning); WriteCanonicalSkills(db,tx,expected.Id,plan.TargetLearning);
         }
@@ -178,38 +197,38 @@ internal sealed partial class CharacterRepository
         { WriteLearning(db,tx,expected.Id,plan.TargetLearning); WriteCanonicalSkills(db,tx,expected.Id,plan.TargetLearning); }
         foreach (var active in plan.RemovedActive)
         {
-            command.Parameters.AddWithValue("$slot",active.Slot);
-            command.Parameters.AddWithValue("$quest",active.QuestId);
-            command.Parameters.AddWithValue("$removedAcceptance",active.AcceptanceId.ToString("N"));
-            command.Parameters.AddWithValue("$scalar",(long)active.ConditionState);
-            command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=$id AND slot=$slot AND quest_id=$quest AND acceptance_id=$removedAcceptance AND condition_state=$scalar";
+            DirectoryBind(command, "@slot",active.Slot);
+            DirectoryBind(command, "@quest",active.QuestId);
+            DirectoryBind(command, "@removedAcceptance",active.AcceptanceId.ToString("N"));
+            DirectoryBind(command, "@scalar",(long)active.ConditionState);
+            command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND acceptance_id=@removedAcceptance AND condition_state=@scalar";
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("跳过不能原子移除原活动槽");
-            foreach (string key in new[] { "$slot","$quest","$removedAcceptance","$scalar" }) command.Parameters.RemoveAt(key);
+            foreach (string key in new[] { "@slot","@quest","@removedAcceptance","@scalar" }) command.Parameters.RemoveAt(key);
         }
         WriteQuestConditions(db,tx,expected.Id,expected.ActiveMainQuests,plan.ActiveAfter);
         foreach (int id in plan.NewCompletedQuestIds)
         {
-            command.Parameters.AddWithValue("$quest",id);
+            DirectoryBind(command, "@quest",id);
             object answer = plan.IsPreparedSkip
                 ? plan.AnswersAfter.TryGetValue(id,out byte choice) ? choice : DBNull.Value
                 : id == plan.Question.Id ? plan.Answer : DBNull.Value;
-            command.Parameters.AddWithValue("$answer",answer);
-            command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period,answer) VALUES($id,$quest,0,$answer)";
+            DirectoryBind(command, "@answer",answer);
+            command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period,answer) VALUES(@id,@quest,0,@answer)";
             command.ExecuteNonQuery();
-            command.Parameters.RemoveAt("$quest"); command.Parameters.RemoveAt("$answer");
+            command.Parameters.RemoveAt("@quest"); command.Parameters.RemoveAt("@answer");
         }
         WriteAccountSyncMarkers(db,tx,owner.Account,plan.SyncedQuestIds,plan.OperationId);
         if (titles is not null)
             WriteTitleRewardsInTransaction(db,tx,owner,expected with { Revision=checked(expected.Revision+1) },titles);
-        command.Parameters.AddWithValue("$acceptance",plan.IsPreparedSkip ? DBNull.Value : plan.AcceptanceId.ToString("N"));
-        command.Parameters.AddWithValue("$parent",plan.ParentKey is { } parent ? parent : DBNull.Value);
-        command.Parameters.AddWithValue("$question",plan.QuestionQuestId is { } question ? question : DBNull.Value);
-        command.Parameters.AddWithValue("$kind",plan.OperationKind);
-        command.Parameters.AddWithValue("$revision",checked(expected.Revision+1));
-        command.Parameters.AddWithValue("$snapshot",plan.Snapshot);
+        DirectoryBind(command, "@acceptance",plan.IsPreparedSkip ? DBNull.Value : plan.AcceptanceId.ToString("N"));
+        DirectoryBind(command, "@parent",plan.ParentKey is { } parent ? parent : DBNull.Value);
+        DirectoryBind(command, "@question",plan.QuestionQuestId is { } question ? question : DBNull.Value);
+        DirectoryBind(command, "@kind",plan.OperationKind);
+        DirectoryBind(command, "@revision",checked(expected.Revision+1));
+        DirectoryBind(command, "@snapshot",plan.Snapshot);
         command.CommandText = """
             INSERT INTO character_quest_skip_receipts(character_id,account,acceptance_id,parent_key,question_quest,before_revision,revision,plan_snapshot,operation_id,operation_kind)
-            VALUES($id,$account,$acceptance,$parent,$question,$before,$revision,$snapshot,$operation,$kind)
+            VALUES(@id,@account,@acceptance,@parent,@question,@before,@revision,@snapshot,@operation,@kind)
             """;
         command.ExecuteNonQuery();
         if(plan.Effects is { Changed:true } effects)
@@ -224,7 +243,6 @@ internal sealed partial class CharacterRepository
             !QuestCycle.SameAnswers(committed.QuestAnswers,expected.QuestAnswers) ||
             !QuestCycle.SameAnswers(committed.AccountQuestAnswers,expected.AccountQuestAnswers))
             InvalidateQuestStages(db,tx,expected.Id,"quest_skip");
-        tx.Commit();
         return new QuestQuickClearCommit(committed,plan,false,true);
 
         Character After() => expected with { Revision = checked(expected.Revision+1), ActiveMainQuests = plan.ActiveAfter.ToArray(),
@@ -243,5 +261,5 @@ internal sealed partial class CharacterRepository
             actual.CompletedQuests.SequenceEqual(target.CompletedQuests) && QuestCycle.Same(actual,target) &&
             actual.TitleProgress.OrderBy(row=>row.Key).SequenceEqual(target.TitleProgress.OrderBy(row=>row.Key)) &&
             actual.TitleSections.SetEquals(target.TitleSections);
-    });
+    }
 }

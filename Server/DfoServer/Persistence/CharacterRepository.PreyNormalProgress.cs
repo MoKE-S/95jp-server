@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -13,31 +14,31 @@ internal sealed partial class CharacterRepository
         return ReadPreyNormalProgress(db, null, owner.Account, characterId);
     });
 
-    static PreyNormalProgress ReadPreyNormalProgress(SqliteConnection db, SqliteTransaction? tx, string account, ushort id)
+    static PreyNormalProgress ReadPreyNormalProgress(DbConnection db, DbTransaction? tx, string account, ushort id)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = "SELECT day,branch,progress FROM character_prey_normal_progress WHERE character_id=$id AND account=$account";
-        query.Parameters.AddWithValue("$id", id);
-        query.Parameters.AddWithValue("$account", account);
+        query.CommandText = "SELECT day,branch,progress FROM character_prey_normal_progress WHERE character_id=@id AND account=@account";
+        DirectoryBind(query, "@id", id);
+        DirectoryBind(query, "@account", DirectoryText(db, account));
         using var reader = query.ExecuteReader();
         return reader.Read() ? new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2)) : default;
     }
 
-    static void WritePreyNormalProgress(SqliteConnection db, SqliteTransaction tx, string account, ushort id, PreyNormalProgress progress)
+    static void WritePreyNormalProgress(DbConnection db, DbTransaction tx, string account, ushort id, PreyNormalProgress progress)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = """
-            INSERT INTO character_prey_normal_progress(character_id,account,day,branch,progress) VALUES($id,$account,$day,$branch,$progress)
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO character_prey_normal_progress(character_id,account,day,branch,progress) VALUES(@id,@account,@day,@branch,@progress)
             ON CONFLICT(character_id) DO UPDATE SET day=excluded.day,branch=excluded.branch,progress=excluded.progress
             WHERE character_prey_normal_progress.account=excluded.account AND character_prey_normal_progress.day<=excluded.day
-            """;
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$day", progress.Day);
-        command.Parameters.AddWithValue("$branch", progress.Branch);
-        command.Parameters.AddWithValue("$progress", progress.Completed);
+            """ : "UPDATE character_prey_normal_progress SET day=@day,branch=@branch,progress=@progress WHERE character_id=@id AND (character_prey_normal_progress.account=@account AND character_prey_normal_progress.day<=@day); INSERT INTO character_prey_normal_progress(character_id,account,day,branch,progress) SELECT @id,@account,@day,@branch,@progress WHERE NOT EXISTS(SELECT 1 FROM character_prey_normal_progress WHERE character_id=@id)");
+        DirectoryBind(command, "@id", id);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@day", progress.Day);
+        DirectoryBind(command, "@branch", progress.Branch);
+        DirectoryBind(command, "@progress", progress.Completed);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("普通普雷进度归属或业务日已变化");
     }
 
@@ -54,7 +55,7 @@ internal sealed partial class CharacterRepository
             new(admission.Day, admission.Branch, before.Day == admission.Day ? before.Completed : 0));
     }
 
-    static void ClearPreyNormal(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, SinglePlayerDungeonRun run)
+    static void ClearPreyNormal(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, SinglePlayerDungeonRun run)
     {
         if (run.Entry.PreyNormal is not { } admission) return;
         if (!PreyNormalProgress.Applies(run.Entry)) throw new InvalidDataException("普通普雷通关缺少正式资源身份");

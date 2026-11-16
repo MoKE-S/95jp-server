@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -9,7 +10,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    uint? CommitBossRushClear(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    uint? CommitBossRushClear(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character expected, PreparedDungeonSettlement prepared)
     {
         if (prepared.BossRush is not { } clear) return null;

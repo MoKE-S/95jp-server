@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Guild;
@@ -23,13 +24,13 @@ internal sealed partial class CharacterRepository
             ? new(dungeonId, membership, catalog) : null;
     });
 
-    static GuildDungeonProgress ReadGuildDungeonProgress(SqliteConnection db, SqliteTransaction? tx, uint guildId)
+    static GuildDungeonProgress ReadGuildDungeonProgress(DbConnection db, DbTransaction? tx, uint guildId)
     {
         using var query = ManagementCommand(db, tx, """
             SELECT p.dungeon_id,p.clear_count,p.last_clear_unix,e.effective_clear_units,e.decay_anchor_unix
             FROM guild_dungeon_progress p LEFT JOIN guild_dungeon_effective_progress e USING(guild_id,dungeon_id)
-            WHERE p.guild_id=$guild ORDER BY p.dungeon_id
-            """, ("$guild", guildId));
+            WHERE p.guild_id=@guild ORDER BY p.dungeon_id
+            """, ("@guild", guildId));
         var counts = System.Collections.Immutable.ImmutableArray.CreateBuilder<GuildDungeonClearCount>();
         long lastClear = 0;
         using var reader = query.ExecuteReader();
@@ -62,15 +63,15 @@ internal sealed partial class CharacterRepository
             throw new GuildDungeonAdmissionRejectedException("公会副本前置净化不足");
     }
 
-    GuildDungeonProgress? CommitGuildDungeonProgress(SqliteConnection db, SqliteTransaction tx, PreparedDungeonSettlement prepared, long now)
+    GuildDungeonProgress? CommitGuildDungeonProgress(DbConnection db, DbTransaction tx, PreparedDungeonSettlement prepared, long now)
     {
         if (prepared.GuildDungeonCatalog?.Find(prepared.Fact.DungeonId) is null) return null;
         var frozen = prepared.GuildMemberships.SingleOrDefault(row => row.CharacterId == prepared.Fact.Identity.CharacterId);
         if (frozen is null || frozen.GuildId == 0 || ReadDungeonGuildMembership(db, tx, frozen.CharacterId) != frozen) return null;
         string instance = prepared.Fact.Identity.InstanceId.ToString("N");
         using var command = ManagementCommand(db, tx, """
-            SELECT dungeon_id FROM guild_dungeon_clear_receipts WHERE guild_id=$guild AND instance_id=$instance
-            """, ("$guild", frozen.GuildId), ("$instance", instance));
+            SELECT dungeon_id FROM guild_dungeon_clear_receipts WHERE guild_id=@guild AND instance_id=@instance
+            """, ("@guild", frozen.GuildId), ("@instance", instance));
         if (command.ExecuteScalar() is long existing)
         {
             if (existing != prepared.Fact.DungeonId) throw new InvalidDataException("公会副本同实例通关图被修改");
@@ -82,41 +83,41 @@ internal sealed partial class CharacterRepository
             ?? new GuildDungeonClearCount(definition.Id, 0);
         uint units = previous.Effective(catalog, now).Units;
         uint limit = checked((uint)(((long)definition.GaugeLimit + definition.GaugeOnClear - 1) / definition.GaugeOnClear));
-        command.Parameters.AddWithValue("$dungeon", prepared.Fact.DungeonId);
-        command.Parameters.AddWithValue("$now", now);
+        DirectoryBind(command, "@dungeon", prepared.Fact.DungeonId);
+        DirectoryBind(command, "@now", now);
         // 本服同一真实实例每公会只累计一次；成员各自的贡献和资产仍走各自原有结算。
-        command.CommandText = """
-            INSERT INTO guild_dungeon_progress(guild_id,dungeon_id,clear_count,last_clear_unix) VALUES($guild,$dungeon,1,$now)
-            ON CONFLICT(guild_id,dungeon_id) DO UPDATE SET clear_count=MIN(clear_count+1,4294967295),last_clear_unix=$now
-            """;
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO guild_dungeon_progress(guild_id,dungeon_id,clear_count,last_clear_unix) VALUES(@guild,@dungeon,1,@now)
+            ON CONFLICT(guild_id,dungeon_id) DO UPDATE SET clear_count=MIN(clear_count+1,4294967295),last_clear_unix=@now
+            """ : "UPDATE guild_dungeon_progress SET clear_count=MIN(clear_count+1,4294967295),last_clear_unix=@now WHERE guild_id=@guild AND dungeon_id=@dungeon; INSERT INTO guild_dungeon_progress(guild_id,dungeon_id,clear_count,last_clear_unix) SELECT @guild,@dungeon,1,@now WHERE NOT EXISTS(SELECT 1 FROM guild_dungeon_progress WHERE guild_id=@guild AND dungeon_id=@dungeon)");
         command.ExecuteNonQuery();
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO guild_dungeon_effective_progress(guild_id,dungeon_id,effective_clear_units,decay_anchor_unix)
-            VALUES($guild,$dungeon,$units,$now)
-            ON CONFLICT(guild_id,dungeon_id) DO UPDATE SET effective_clear_units=$units,decay_anchor_unix=MAX(decay_anchor_unix,$now)
-            """;
-        command.Parameters.AddWithValue("$units", Math.Min(units + 1, limit));
+            VALUES(@guild,@dungeon,@units,@now)
+            ON CONFLICT(guild_id,dungeon_id) DO UPDATE SET effective_clear_units=@units,decay_anchor_unix=MAX(decay_anchor_unix,@now)
+            """ : "UPDATE guild_dungeon_effective_progress SET effective_clear_units=@units,decay_anchor_unix=MAX(decay_anchor_unix,@now) WHERE guild_id=@guild AND dungeon_id=@dungeon; INSERT INTO guild_dungeon_effective_progress(guild_id,dungeon_id,effective_clear_units,decay_anchor_unix) SELECT @guild,@dungeon,@units,@now WHERE NOT EXISTS(SELECT 1 FROM guild_dungeon_effective_progress WHERE guild_id=@guild AND dungeon_id=@dungeon)");
+        DirectoryBind(command, "@units", Math.Min(units + 1, limit));
         command.ExecuteNonQuery();
         command.CommandText = """
             INSERT INTO guild_dungeon_clear_receipts(guild_id,instance_id,dungeon_id,character_id,joined_at_unix,committed_at_unix)
-            VALUES($guild,$instance,$dungeon,$id,$joined,$now)
+            VALUES(@guild,@instance,@dungeon,@id,@joined,@now)
             """;
-        command.Parameters.AddWithValue("$id", frozen.CharacterId);
-        command.Parameters.AddWithValue("$joined", frozen.JoinedAtUnix);
+        DirectoryBind(command, "@id", frozen.CharacterId);
+        DirectoryBind(command, "@joined", frozen.JoinedAtUnix);
         command.ExecuteNonQuery();
         return ReadGuildDungeonProgress(db, tx, frozen.GuildId);
     }
 
-    static GuildDungeonProgress? RestoreGuildDungeonProgress(SqliteConnection db, SqliteTransaction tx, PreparedDungeonSettlement prepared)
+    static GuildDungeonProgress? RestoreGuildDungeonProgress(DbConnection db, DbTransaction tx, PreparedDungeonSettlement prepared)
     {
         if (prepared.GuildDungeonCatalog?.Find(prepared.Fact.DungeonId) is null) return null;
         var frozen = prepared.GuildMemberships.SingleOrDefault(row => row.CharacterId == prepared.Fact.Identity.CharacterId);
         if (frozen is null || frozen.GuildId == 0 || ReadDungeonGuildMembership(db, tx, frozen.CharacterId) != frozen) return null;
         using var query = ManagementCommand(db, tx, """
-            SELECT guild_id FROM guild_dungeon_clear_receipts WHERE instance_id=$instance AND dungeon_id=$dungeon
-              AND guild_id=$guild
-            """, ("$instance", prepared.Fact.Identity.InstanceId.ToString("N")),
-            ("$dungeon", prepared.Fact.DungeonId), ("$guild", frozen.GuildId));
+            SELECT guild_id FROM guild_dungeon_clear_receipts WHERE instance_id=@instance AND dungeon_id=@dungeon
+              AND guild_id=@guild
+            """, ("@instance", prepared.Fact.Identity.InstanceId.ToString("N")),
+            ("@dungeon", prepared.Fact.DungeonId), ("@guild", frozen.GuildId));
         return query.ExecuteScalar() is long guild ? ReadGuildDungeonProgress(db, tx, checked((uint)guild)) : null;
     }
 }

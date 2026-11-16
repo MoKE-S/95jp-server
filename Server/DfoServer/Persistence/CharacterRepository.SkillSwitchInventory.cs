@@ -125,14 +125,14 @@ internal sealed partial class CharacterRepository
     }
 
     static void ResetSkillSwitchProfession(
-        SqliteConnection db, SqliteTransaction tx, ushort characterId, byte previousGrow, byte currentGrow, bool baseJobChanged = false)
+        DbConnection db, DbTransaction tx, ushort characterId, byte previousGrow, byte currentGrow, bool baseJobChanged = false)
     {
         if (!baseJobChanged && (previousGrow & 15) == (currentGrow & 15))
             return;
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "DELETE FROM character_skill_switch_inventory WHERE character_id=$id";
-        command.Parameters.AddWithValue("$id", characterId);
+        command.CommandText = "DELETE FROM character_skill_switch_inventory WHERE character_id=@id";
+        DirectoryBind(command, "@id", characterId);
         command.ExecuteNonQuery();
     }
 }

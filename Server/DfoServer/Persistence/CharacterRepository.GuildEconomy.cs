@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Guild;
 using DfoServer.GameWorld.Guilds;
@@ -68,16 +69,16 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
             checked((uint)reader.GetInt64(3)), reader.GetInt32(4)));
         return rows.ToArray();
     });
-    static void AppendGuildMileageHistory(SqliteConnection db, SqliteTransaction tx, uint guildId, ushort id,
+    static void AppendGuildMileageHistory(DbConnection db, DbTransaction tx, uint guildId, ushort id,
         string name, byte kind, uint contentId, int amount, long now)
     {
         using var command = ManagementCommand(db, tx, """
             INSERT INTO guild_mileage_history(guild_id,character_id,character_name,kind,content_id,amount,created_at_unix)
-            VALUES($guild,$id,$name,$kind,$content,$amount,$now);
-            DELETE FROM guild_mileage_history WHERE guild_id=$guild AND id NOT IN
-                (SELECT id FROM guild_mileage_history WHERE guild_id=$guild ORDER BY id DESC LIMIT 50)
-            """, ("$guild", guildId), ("$id", id), ("$name", name), ("$kind", kind),
-            ("$content", contentId), ("$amount", amount), ("$now", now));
+            VALUES(@guild,@id,@name,@kind,@content,@amount,@now);
+            DELETE FROM guild_mileage_history WHERE guild_id=@guild AND id NOT IN
+                (SELECT id FROM guild_mileage_history WHERE guild_id=@guild ORDER BY id DESC LIMIT 50)
+            """, ("@guild", guildId), ("@id", id), ("@name", name), ("@kind", kind),
+            ("@content", contentId), ("@amount", amount), ("@now", now));
         command.ExecuteNonQuery();
     }
     static bool HasEconomyReceipt(SqliteConnection db, SqliteTransaction tx, string requestId,
@@ -228,13 +229,13 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
     });
 
     // 调用方复用通关结算事务；非会员也写零回执，事后入会不能追领旧副本。
-    internal uint CreditGuildDungeonMileageInTransaction(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    internal uint CreditGuildDungeonMileageInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         ushort characterId, string eventId, int amount, long now, GuildDungeonMembership expectedMembership)
     {
         if (eventId.Length is < 1 or > 256 || amount <= 0 || now is <= 0 or > int.MaxValue || expectedMembership.CharacterId != characterId)
             throw new InvalidDataException("公会通关积分事件无效");
-        using var command = ManagementCommand(db, tx, "SELECT character_id,guild_id FROM guild_economy_events WHERE event_id=$event",
-            ("$event", eventId));
+        using var command = ManagementCommand(db, tx, "SELECT character_id,guild_id FROM guild_economy_events WHERE event_id=@event",
+            ("@event", eventId));
         using (var reader = command.ExecuteReader())
             if (reader.Read())
             {
@@ -245,13 +246,13 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
         using (var membership = ManagementCommand(db, tx, """
             SELECT m.guild_id,c.name,g.public_funds FROM characters c
             JOIN guild_members m ON m.character_id=c.id JOIN guilds g ON g.guild_id=m.guild_id
-            WHERE c.id=$id AND c.account=$account AND m.guild_id=$guild AND m.joined_at_unix=$joined
-            """, ("$id", characterId), ("$account", owner.Account), ("$guild", expectedMembership.GuildId),
-            ("$joined", expectedMembership.JoinedAtUnix)))
+            WHERE c.id=@id AND c.account=@account AND m.guild_id=@guild AND m.joined_at_unix=@joined
+            """, ("@id", characterId), ("@account", owner.Account), ("@guild", expectedMembership.GuildId),
+            ("@joined", expectedMembership.JoinedAtUnix)))
         using (var reader = membership.ExecuteReader())
             if (reader.Read())
             {
-                guildId = checked((uint)reader.GetInt64(0)); characterName = reader.GetString(1);
+                guildId = checked((uint)reader.GetInt64(0)); characterName = DirectoryName(reader, 1);
                 long storedFunds = reader.GetInt64(2);
                 if (storedFunds is < 0 or > int.MaxValue) throw new InvalidDataException("公会公共积分无效");
                 publicFunds = (int)storedFunds;
@@ -263,17 +264,17 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
             credited = Math.Min(amount, int.MaxValue - publicFunds);
             if (credited > 0)
             {
-                command.CommandText = "UPDATE guilds SET public_funds=public_funds+$amount WHERE guild_id=$guild";
-                command.Parameters.AddWithValue("$amount", credited); command.Parameters.AddWithValue("$guild", guildId);
+                command.CommandText = "UPDATE guilds SET public_funds=public_funds+@amount WHERE guild_id=@guild";
+                DirectoryBind(command, "@amount", credited); DirectoryBind(command, "@guild", guildId);
                 if (command.ExecuteNonQuery() != 1) throw new InvalidDataException("公会积分归属已变化");
                 AppendGuildMileageHistory(db, tx, guildId, characterId, characterName, 3, 0, credited, now);
                 TouchManagement(db, tx, guildId);
             }
         }
         // 满额也冻结零到账事实，之后腾出空间不能重放旧副本补领。
-        command.Parameters.Clear(); command.CommandText = "INSERT INTO guild_economy_events(event_id,character_id,guild_id,amount) VALUES($event,$id,$guild,$amount)";
-        command.Parameters.AddWithValue("$event", eventId); command.Parameters.AddWithValue("$id", characterId);
-        command.Parameters.AddWithValue("$guild", guildId); command.Parameters.AddWithValue("$amount", credited);
+        command.Parameters.Clear(); command.CommandText = "INSERT INTO guild_economy_events(event_id,character_id,guild_id,amount) VALUES(@event,@id,@guild,@amount)";
+        DirectoryBind(command, "@event", eventId); DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@guild", guildId); DirectoryBind(command, "@amount", credited);
         command.ExecuteNonQuery(); return guildId;
     }
 

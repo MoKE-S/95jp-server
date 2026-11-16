@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -11,7 +12,7 @@ namespace DfoServer.Persistence;
 internal sealed partial class CharacterRepository
 {
     // 与死亡、成长及全部库存共用原事务；每件只写来源收据，不另开逐件拾取事务。
-    static DungeonDirectPickupCommit SaveDirectPickupCommit(SqliteConnection db, SqliteTransaction tx,
+    static DungeonDirectPickupCommit SaveDirectPickupCommit(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, Character committed, DungeonDirectPickupPlan? plan)
     {
         if (plan is null || plan.Entries.IsEmpty) return DungeonDirectPickupCommit.Empty;
@@ -39,7 +40,7 @@ internal sealed partial class CharacterRepository
             plan.Entries.Where(entry => entry.Currency is not null).Select(entry => entry.Currency!.Value).Distinct().Order().ToImmutableArray());
     }
 
-    static DungeonDirectPickupCommit ReadDirectPickupCommit(SqliteConnection db, SqliteTransaction tx,
+    static DungeonDirectPickupCommit ReadDirectPickupCommit(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, Character current, FrozenDungeonGroundDeath? loot, DungeonDirectPickupPlan? plan)
     {
         if (loot is null || plan is null) return DungeonDirectPickupCommit.Empty;

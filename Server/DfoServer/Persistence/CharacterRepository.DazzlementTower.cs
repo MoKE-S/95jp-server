@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -14,16 +15,16 @@ internal sealed partial class CharacterRepository
         return ReadDazzlementTower(db, null, owner.Account);
     });
 
-    static DazzlementTowerState ReadDazzlementTower(SqliteConnection db, SqliteTransaction? tx, string account)
+    static DazzlementTowerState ReadDazzlementTower(DbConnection db, DbTransaction? tx, string account)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
         query.CommandText = """
             SELECT b.slot,b.week,b.character_id,b.last_entry_day,c.name,c.job
             FROM account_dazzlement_tower_bindings b LEFT JOIN characters c ON c.id=b.character_id AND c.account=b.account
-            WHERE b.account=$account ORDER BY b.slot
+            WHERE b.account=@account ORDER BY b.slot
             """;
-        query.Parameters.AddWithValue("$account", account);
+        DirectoryBind(query, "@account", DirectoryText(db, account));
         using var reader = query.ExecuteReader();
         int week = 0;
         var bindings = ImmutableArray.CreateBuilder<DazzlementTowerBinding>();
@@ -33,7 +34,7 @@ internal sealed partial class CharacterRepository
             week = reader.GetInt32(1);
             if (!reader.IsDBNull(2) && reader.IsDBNull(4)) throw new InvalidDataException("眩惑绑定角色归属损坏");
             bindings.Add(new(reader.GetInt32(0), reader.IsDBNull(2) ? null : checked((ushort)reader.GetInt32(2)), reader.GetInt32(3),
-                reader.IsDBNull(4) ? "" : reader.GetString(4), reader.IsDBNull(5) ? (byte)0 : checked((byte)reader.GetInt32(5))));
+                reader.IsDBNull(4) ? "" : DirectoryName(reader, 4), reader.IsDBNull(5) ? (byte)0 : checked((byte)reader.GetInt32(5))));
         }
         return new(week, bindings.ToImmutable());
     }
