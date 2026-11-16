@@ -20,7 +20,8 @@ internal static class CharacterProgressStorageTests
         int before = TestCheck.Count;
         if (config is null)
         {
-            CharacterReadTests.Run(); PvpPrivateCharacterTests.Run(includeMigrations: false);
+            CharacterReadTests.Run(); PvpPrivateCharacterTests.Run();
+            Strongway2019RewardTests.EventClaims();
             RunSqliteContract();
         }
         else
@@ -39,7 +40,7 @@ internal static class CharacterProgressStorageTests
             try
             {
                 string schema = "`" + settings.Database.Replace("`", "``", StringComparison.Ordinal) + "`";
-                foreach (string table in new[] { "characters", "character_completed_quests", "account_completed_quests", "character_skills", "character_active_main_quests" })
+                foreach (string table in new[] { "characters", "character_completed_quests", "account_completed_quests", "character_skills", "character_active_main_quests", "account_strongway2019_event_claims" }.Where(table => table != "account_strongway2019_event_claims" || HasLedger(admin)))
                     Execute(admin, null, "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + "." + table + " TO '" + user + "'@'%'");
                 Execute(admin, null, "GRANT SELECT,INSERT,UPDATE ON " + schema + ".accounts TO '" + user + "'@'%'");
                 Execute(admin, null, "GRANT SELECT ON " + schema + ".__r95_account_schema TO '" + user + "'@'%'");
@@ -176,6 +177,9 @@ internal static class CharacterProgressStorageTests
                 CharacterRepository.ReadCharacterSkills(db, first, read).Length == 3 && CharacterRepository.ListDirectory(db, read, prefix).Length == 3,
                 "reopened progress sees committed changes and a normal request after rejection");
 
+        using (var ledgerDb = open())
+            if (HasLedger(ledgerDb)) Ledger(open, accounts, prefix);
+
         void CheckRead(DbConnection db, DbTransaction tx)
         {
             var shared = CharacterRepository.ReadAccountQuests(db, first, tx);
@@ -190,6 +194,65 @@ internal static class CharacterProgressStorageTests
         }
     }
 
+    static bool HasLedger(DbConnection db)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = db is SqliteConnection
+            ? "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name='account_strongway2019_event_claims'"
+            : "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='account_strongway2019_event_claims'";
+        return Convert.ToInt64(command.ExecuteScalar()) == 1;
+    }
+    static void Ledger(Func<DbConnection> open, AccountDatabase accounts, string prefix)
+    {
+        string account = prefix + "historical"; const int week = 77;
+        using (var db = open())
+        using (var write = accounts.BeginWrite(db, "ClaimLedger.Commit"))
+        {
+            CharacterRepository.InsertStrongwayClaim(db, write.Transaction, account, 0, week, 65000, 1, long.MaxValue);
+            CharacterRepository.InsertStrongwayClaim(db, write.Transaction, account, 2, 0, 65000, 2, 2);
+            using var observer = open(); using var read = Read(observer);
+            TestCheck.That(CharacterRepository.ReadStrongwayClaims(observer, read, account, week).All(value => !value), "ledger helper never commits its caller transaction");
+            write.Transaction.Commit();
+        }
+        using (var db = open())
+        {
+            using (var read = Read(db))
+            {
+                TestCheck.That(CharacterRepository.ReadStrongwayClaims(db, read, account, week).SequenceEqual(new[] { true, false, true, false, false }),
+                    "historical claim survives without account, character or mailbox FK");
+                TestCheck.That(CharacterRepository.ReadStrongwayClaims(db, read, account, week + 1).SequenceEqual(new[] { false, false, true, false, false }),
+                    "weekly and cumulative eligibility have separate periods");
+                TestCheck.That(CharacterRepository.ReadStrongwayClaims(db, read, account + " ", week).All(value => !value), "ledger account keys retain binary padding identity");
+            }
+            foreach (var bad in new[] { (Spec: 0, Period: 0, Code: 4025), (Spec: 2, Period: 1, Code: 4025), (Spec: 5, Period: 0, Code: 4025), (Spec: 0, Period: week, Code: 1062) })
+            {
+                using var write = accounts.BeginWrite(db, "ClaimLedger.Reject");
+                Reject(() => CharacterRepository.InsertStrongwayClaim(db, write.Transaction, account, bad.Spec, bad.Period, 1, 1, 1), bad.Code, "ledger period/range/duplicate rejects only current transaction");
+                write.Transaction.Rollback();
+            }
+            using (var write = accounts.BeginWrite(db, "ClaimLedger.LateFailure"))
+            {
+                ushort id = CharacterRepository.InsertDirectory(db, write.Transaction, prefix, 4, new(prefix + "L", new Location(1, 0, 0, 0), null));
+                CharacterRepository.InsertStrongwayClaim(db, write.Transaction, account, 1, week, id, 1, 3);
+                Reject(() => CharacterRepository.InsertStrongwayClaim(db, write.Transaction, account, 4, 0, id, -1, 0), 4025, "late invalid claim refuses after prior writes");
+                write.Transaction.Rollback();
+            }
+            using (var read = Read(db))
+                TestCheck.That(!CharacterRepository.ReadStrongwayClaims(db, read, account, week)[1] && !CharacterRepository.DirectoryNameExists(db, read, prefix + "L"),
+                    "outer rollback removes ledger and character head together");
+        }
+        using (var db = open())
+        using (var snapshot = Read(db))
+        {
+            TestCheck.That(!CharacterRepository.ReadStrongwayClaims(db, snapshot, account, week)[1], "ledger snapshot starts before new claim");
+            using (var other = open())
+            using (var write = accounts.BeginWrite(other, "ClaimLedger.Recover"))
+            { CharacterRepository.InsertStrongwayClaim(other, write.Transaction, account, 1, week, 65000, 3, 3); write.Transaction.Commit(); }
+            TestCheck.That(!CharacterRepository.ReadStrongwayClaims(db, snapshot, account, week)[1], "ledger read keeps original snapshot across other writer");
+        }
+        using (var db = open())
+        using (var read = Read(db)) TestCheck.That(CharacterRepository.ReadStrongwayClaims(db, read, account, week)[1], "normal claim recovers after rejection and reopens");
+    }
     static Character Header(ushort id) => new(id, 0, "Test", 0, new Location(1, 0, 0, 0), null);
     static DbTransaction Read(DbConnection db) => db is SqliteConnection sqlite ? sqlite.BeginRead() : db.BeginTransaction(IsolationLevel.RepeatableRead);
     static void AccountQuest(DbConnection db, DbTransaction tx, object account, int quest, ushort? source, Guid acceptance, int day, int? answer)

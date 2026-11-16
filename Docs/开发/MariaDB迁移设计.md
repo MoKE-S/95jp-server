@@ -2,9 +2,9 @@
 
 # MariaDB迁移设计与验收边界
 
-默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度另有六表同库character_progress_only候选；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
+默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
 
-游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`codex/r95-17-party-handshake`至`bfeffcf64556d02fdcccb0de58dccfd8b000652a`。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
+游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`codex/r95-17-party-handshake`至`d5b085a27fd858e29b1418c222fc0d92ea552ff9`（SQLite215）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 
 ## 范围与安全边界
 
@@ -53,6 +53,14 @@
 本profile账号键使用VARBINARY(192)。现有认证规范化接口最多接受64个UTF-16单元，合法UTF-8最大为192字节；原接口值未变，原生账号的更窄规则也未放宽。迁入预检拒绝超过192字节的存量键并保留源，不截断、不跳行；这不是任意SQLite TEXT长度的通用映射。扩大合法账号接口或处理超限存量须新增相应profile及迁移。legacy account_only的完整LONGBLOB键继续支持，账号工厂按明确的revision/scope/phase/映射和实际列/完整唯一键选择，连接失败不回落SQLite。
 
 工具`import-character-progress`在依赖顺序下逐表导入并核全部列、NULL/BLOB/文本、源rowid摘要，保留角色历史序列，再安装ID触发器并标`progress_verified`。MariaDB DDL与数据不构成一笔可回滚大事务，失败目标仍保留隔离。`--selftest-character-progress [私有MariaDB测试JSON]`覆盖共享进度、复合归属、部分索引、初始化晚失败及快照；账号provider命令另验证两个profile与192字节边界。该profile仍不能装配全游戏、GM或完整资产事务。
+
+### SQLite215与领奖记录
+
+业务来源214继续对应physical revision 2和原六表映射，215对应独立physical revision 3并增加`account_strongway2019_event_claims`。两种映射的指纹分别计算，旧profile不原地改号。账号工厂只接受各自来源/revision/范围/阶段的完整匹配；旧LONGBLOB账号布局继续支持。
+
+`ReadStrongwayClaims`与`InsertStrongwayClaim`接入原活动仓储的同连接事务。原统计、活动日程、owner/角色复验、邮件交付与最终COMMIT仍归原用例；写事务先Dispose，再释放SQLite writer准入。领奖表按原DDL不引用账号、领取角色或邮件的外键，删除历史来源不重置资格；周次与累计条件、完整复合唯一键和有符号整数范围保留。MariaDB此处只实现领奖记录组件，完整统计/邮件/奖励路径仍未适配。
+
+`--storage-source-copy <私有JSON>`仅把指定SHA的冻结214文件复制到新目录，再通过实际SQLite215迁移升级副本。原源只读持有，不打开其SQLite连接；活WAL、SHA不符或已有输出目录拒绝。JSON需`Purpose=offline-r95-migration-source-copy`，并给出`Source`、`ExpectedSha256`和`OutputDirectory`。入口不监听、不加载PVF；receipt明确`DataValuesVerified=false`，逐值保全须继续用导出工具比较旧表的行数/列/有类型rowid摘要，不能以升级或表数代替数据验收。
 
 ## 优化顺序与锁合同
 

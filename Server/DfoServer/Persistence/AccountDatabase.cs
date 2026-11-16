@@ -83,8 +83,9 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
             if (!row.Read()) throw new InvalidDataException("MariaDB account schema metadata missing");
             bool legacy = row.GetInt32(0) == AccountSchemaDefinition.PhysicalRevision && row.GetInt32(1) == AccountSchemaDefinition.BusinessVersion &&
                 row.GetString(2) == AccountSchemaDefinition.Scope && row.GetString(3) == "account_verified" && row.GetString(4) == mapping;
-            bool progress = row.GetInt32(0) == CharacterProgressSchema.PhysicalRevision && row.GetInt32(1) == AccountSchemaDefinition.BusinessVersion &&
-                row.GetString(2) == CharacterProgressSchema.Scope && row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterProgressSchema.MappingSha256;
+            int business = row.GetInt32(1);
+            bool progress = business is 214 or 215 && row.GetInt32(0) == CharacterProgressSchema.RevisionFor(business) &&
+                row.GetString(2) == CharacterProgressSchema.Scope && row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterProgressSchema.MappingFor(business);
             if (!(legacy || progress) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
             boundedAccountKeys = progress;
         }

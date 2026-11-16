@@ -50,6 +50,16 @@ public static class ServerApplication
             Console.WriteLine(ServerCommand.Usage);
             return 0;
         }
+        if (command.Kind == ServerCommandKind.StorageSourceCopy)
+        {
+            try { StorageSourceCopy.Run(command.Arguments[0]); return 0; }
+            catch (Exception error) when (error is not OutOfMemoryException)
+            {
+                Console.Error.WriteLine(JsonSerializer.Serialize(new { State = "source_copy_failed", Type = error.GetType().Name,
+                    ProviderCode = error is Microsoft.Data.Sqlite.SqliteException sqlite ? (int?)sqlite.SqliteExtendedErrorCode : null }));
+                return 1;
+            }
+        }
         if (command.Kind is ServerCommandKind.AccountStorageTest or ServerCommandKind.CharacterDirectoryTest or ServerCommandKind.CharacterProgressTest)
         {
             try

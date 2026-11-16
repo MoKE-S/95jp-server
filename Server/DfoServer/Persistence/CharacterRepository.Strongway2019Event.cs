@@ -41,10 +41,7 @@ internal sealed partial class CharacterRepository : IStrongway2019EventStore
             if (!reader.Read()) throw new InvalidDataException("强者之路活动统计缺失");
             progress = [reader.GetInt64(0), reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3)];
         }
-        query.CommandText = "SELECT spec_id FROM account_strongway2019_event_claims WHERE account=$account AND period=CASE WHEN spec_id<2 THEN $week ELSE 0 END";
-        var claimed = new bool[5];
-        using (var reader = query.ExecuteReader())
-            while (reader.Read()) claimed[reader.GetInt32(0)] = true;
+        var claimed = ReadStrongwayClaims(db, tx, account, week);
         return new(week, schedule.Revision, schedule.IsActive(at), Enumerable.Range(0, 5).Select(id =>
             new Strongway2019EventRow((byte)id, (ushort)Math.Min(progress[id], Strongway2019EventService.Goal((byte)id)), claimed[id])).ToImmutableArray());
     }
@@ -58,7 +55,7 @@ internal sealed partial class CharacterRepository : IStrongway2019EventStore
         plan.Item.ValidateDetails(allocating: true);
         using var db = database.Open();
         using var write = db.BeginWrite("Strongway2019.EventClaim");
-        var tx = write.Transaction;
+        using var tx = write.Transaction;
         RequireWeeklyAttendanceCharacter(db, tx, owner, expected);
         var state = ReadStrongway2019Event(db, tx, owner.Account, plan.At);
         if (!state.Active || state.Week != plan.State.Week || state.Revision != plan.State.Revision ||
@@ -70,16 +67,7 @@ internal sealed partial class CharacterRepository : IStrongway2019EventStore
             "强者之路活动奖励", "挑战任务已完成，请查收强者之路奖励礼盒。", 0, [plan.Item], plan.At.ToUnixTimeSeconds());
         var (error, mail) = DeliverMailInTransaction(db, tx, delivery);
         if (error != MailboxError.None) throw new InvalidOperationException("强者之路活动邮件投递失败: " + error);
-        using var command = db.CreateCommand();
-        command.Transaction = tx;
-        command.CommandText = "INSERT INTO account_strongway2019_event_claims(account,spec_id,period,character_id,claimed_at,mail_id) VALUES($account,$id,$period,$character,$at,$mail)";
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$id", plan.Id);
-        command.Parameters.AddWithValue("$period", period);
-        command.Parameters.AddWithValue("$character", expected.Id);
-        command.Parameters.AddWithValue("$at", plan.At.ToUnixTimeSeconds());
-        command.Parameters.AddWithValue("$mail", mail);
-        command.ExecuteNonQuery();
+        InsertStrongwayClaim(db, tx, owner.Account, plan.Id, period, expected.Id, plan.At.ToUnixTimeSeconds(), mail);
         var result = ReadStrongway2019Event(db, tx, owner.Account, plan.At);
         tx.Commit();
         return new Strongway2019EventCommit(result, mail);

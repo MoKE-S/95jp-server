@@ -6,6 +6,7 @@ namespace DfoServer.Persistence;
 internal static class CharacterProgressSchema
 {
     internal const int PhysicalRevision = 2;
+    internal const int PhysicalRevision215 = 3;
     internal const string Scope = "character_progress_only";
     internal const int MaxAccountBytes = 192; // 现有64个UTF-16单元账号接口的UTF-8最大字节数。
     internal const string ZeroAcceptance = "00000000000000000000000000000000";
@@ -57,6 +58,33 @@ internal static class CharacterProgressSchema
         ) ENGINE=InnoDB
         """;
     internal static string[] Tables => [CreateAccounts, CreateCharacters, CreateCompleted, CreateAccountCompleted, CreateSkills, CreateActive];
+    internal const string CreateStrongwayClaims = """
+        CREATE TABLE account_strongway2019_event_claims(
+          __r95_rowid BIGINT NOT NULL AUTO_INCREMENT UNIQUE,
+          account VARBINARY(192) NOT NULL,
+          spec_id BIGINT NOT NULL CHECK(spec_id BETWEEN 0 AND 4),
+          period BIGINT NOT NULL CHECK(period>=0),
+          character_id BIGINT NOT NULL CHECK(character_id BETWEEN 1 AND 65535),
+          claimed_at BIGINT NOT NULL CHECK(claimed_at>=0),
+          mail_id BIGINT NOT NULL CHECK(mail_id>0),
+          PRIMARY KEY(account,spec_id,period),
+          CHECK((spec_id<2 AND period>0) OR (spec_id>=2 AND period=0))
+        ) ENGINE=InnoDB
+        """;
+    // 原领奖资格不引用领取角色或邮件；历史来源被删除也不能重领。
+    internal static string[] TablesFor(int businessVersion) => businessVersion switch
+    {
+        214 => Tables,
+        215 => [.. Tables, CreateStrongwayClaims],
+        _ => throw new InvalidDataException("Progress business version is not mapped")
+    };
+    internal static int RevisionFor(int businessVersion) => businessVersion switch
+    {
+        214 => PhysicalRevision, 215 => PhysicalRevision215,
+        _ => throw new InvalidDataException("Progress business version is not mapped")
+    };
+    internal static string MappingFor(int businessVersion) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n",
+        TablesFor(businessVersion).Append(CharacterDirectorySchema.InsertGuard).Append(CharacterDirectorySchema.UpdateGuard).Append(AccountSchemaDefinition.CreateMetadata)))));
     internal static string MappingSha256 => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(string.Join("\n",
         Tables.Append(CharacterDirectorySchema.InsertGuard).Append(CharacterDirectorySchema.UpdateGuard).Append(AccountSchemaDefinition.CreateMetadata)))));
 }

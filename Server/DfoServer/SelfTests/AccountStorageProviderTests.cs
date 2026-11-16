@@ -114,6 +114,12 @@ internal static class AccountStorageProviderTests
         string id = prefix + "stable";
         const string first = "e10adc3949ba59abbe56e057f20f883e", second = "00000000000000000000000000000001";
         service.Create(id, first);
+        var generated = service.CreateCredential(second);
+        TestCheck.That(store.TryCreate(prefix + "generated", generated) && Login(service, prefix + "generated", second).Succeeded,
+            "merged GM credential preparation persists through the selected provider");
+        bool invalidGenerated = false;
+        try { service.CreateCredential(""); } catch (ArgumentException) { invalidGenerated = true; }
+        TestCheck.That(invalidGenerated, "GM credential preparation retains password validation");
         var original = store.Find(id)!;
         TestCheck.That(original.Revision == 1 && !original.Disabled, "new credential committed at revision one");
         var duplicateCreated = store.TryCreate(id, original.Password);
