@@ -50,18 +50,23 @@ public static class ServerApplication
             Console.WriteLine(ServerCommand.Usage);
             return 0;
         }
-        if (command.Kind == ServerCommandKind.AccountStorageTest)
+        if (command.Kind is ServerCommandKind.AccountStorageTest or ServerCommandKind.CharacterDirectoryTest)
         {
             try
             {
-                await AccountStorageProviderTests.RunAsync(command.Arguments.Length == 0 ? null : command.Arguments[0]);
+                string? config = command.Arguments.Length == 0 ? null : command.Arguments[0];
+                if (command.Kind == ServerCommandKind.CharacterDirectoryTest) await CharacterDirectoryStorageTests.RunAsync(config);
+                else await AccountStorageProviderTests.RunAsync(config);
                 return 0;
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 // 驱动异常可能含配置或SQL参数；此诊断入口只输出分类和合成断言信息。
-                Console.Error.WriteLine(JsonSerializer.Serialize(new { State = "account_storage_failed", Type = error.GetType().Name,
-                    Assertion = error is InvalidOperationException ? error.Message : null }));
+                Console.Error.WriteLine(JsonSerializer.Serialize(new { State = command.Kind == ServerCommandKind.CharacterDirectoryTest ? "character_directory_failed" : "account_storage_failed", Type = error.GetType().Name,
+                    Assertion = error is InvalidOperationException ? error.Message : null,
+                    ProviderCode = error is Microsoft.Data.Sqlite.SqliteException sqlite ? (int?)sqlite.SqliteExtendedErrorCode :
+                        error is MySqlConnector.MySqlException maria ? maria.Number : null,
+                    Frames = error is System.Data.Common.DbException ? new StackTrace(error, false).ToString() : null }));
                 return 1;
             }
         }

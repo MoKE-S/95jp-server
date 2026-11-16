@@ -30,4 +30,6 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 
 `import-accounts`从已验数据包迁入新的`r95_accounts_<run id>`，只接受v214已知账号DDL/键/类型；源DDL变化先复审。保留账号UTF-8字节、NULL、凭据BLOB、整数及rowid；数据与`account_verified`阶段在同事务提交，回读有类型摘要相等后写receipt。MariaDB中的账号ID采用完整LONGBLOB唯一键，保留BINARY及NULL语义。目标另有physical_revision=1、account_only范围/来源/映射元数据；不供整个游戏启动。该范围是逐表运行适配的首批，不能把其余业务表标为已迁入。
 
+`import-character-directory`从同一冻结数据包迁入新的`r95_directory_<run id>`。仅接受v214已知角色DDL、42个源列与三组源身份唯一键，保留全部源值/rowid、JSON文本、可空返回位置、名称NOCASE和account BINARY语义。目标`character_directory_only`另带物理revision、来源、映射、phase及原sequence；数据回读、触发器和下一ID核对后才写`directory_verified`及receipt。DDL与数据不是整批事务；中途失败保留隔离目标，不覆盖旧schema或自动续写。目录本身没有子表，完整角色创建/进度、资产外键和原库存版本触发器尚未在此范围实现。
+
 源码及发布程序遵循仓库[第三方声明](../../THIRD-PARTY-NOTICES.md)。Linux发布在本机执行，目标只运行已构建产物。后续最终schema、存储适配与切换边界见[迁移设计](../../Docs/开发/MariaDB迁移设计.md)。

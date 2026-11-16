@@ -31,18 +31,8 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
     {
         using var db = database.Open();
         using var transaction = db.BeginRead();
-        using var command = db.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT * FROM characters WHERE account=$account ORDER BY slot";
-        command.Parameters.AddWithValue("$account", owner.Account);
-        var rows = new List<Character>();
-        using (var reader = command.ExecuteReader())
-        {
-            while (reader.Read())
-                rows.Add(Read(reader));
-        }
-
-        if (rows.Count == 0)
+        var rows = ListDirectory(db, transaction, owner.Account);
+        if (rows.Length == 0)
             return [];
         var shared = ReadAccountInventory(db, owner.Account, transaction);
         var accountQuests = ReadAccountQuests(db, rows[0].Id, transaction);
@@ -51,10 +41,7 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
     public bool NameExists(string name)
     {
         using var db = database.Open();
-        using var command = db.CreateCommand();
-        command.CommandText = "SELECT count(*) FROM characters WHERE name=$name";
-        command.Parameters.AddWithValue("$name", name);
-        return (long)command.ExecuteScalar()! != 0;
+        return DirectoryNameExists(db, null, name);
     }
 
     public Character Create(AccountOwners.Lease owner, NewCharacter character) => owner.Execute(() =>
@@ -80,25 +67,7 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
         int slot = Array.FindIndex(occupied, value => !value);
         if (slot < 0)
             throw new InvalidDataException("Character slots full");
-        command.CommandText = """
-            INSERT INTO characters(account,slot,name,town,area,x,y,direction,
-              return_town,return_area,return_x,return_y,return_direction,job,grow_type,level,accepted_story_level,inventory_expansion,gold,experience,equipment_slot_flags)
-            VALUES($account,$slot,$name,$town,$area,$x,$y,$direction,
-              $rtown,$rarea,$rx,$ry,$rdirection,$job,$grow,$level,$story,$expansion,$gold,$experience,$equipmentSlots) RETURNING id;
-            """;
-        command.Parameters.AddWithValue("$slot", slot);
-        command.Parameters.AddWithValue("$name", character.Name);
-        command.Parameters.AddWithValue("$job", character.Job);
-        command.Parameters.AddWithValue("$grow", character.GrowType);
-        command.Parameters.AddWithValue("$equipmentSlots",character.EquipmentSlotFlags);
-        command.Parameters.AddWithValue("$level", character.Level);
-        command.Parameters.AddWithValue("$story", character.AcceptedStoryLevel);
-        command.Parameters.AddWithValue("$experience", checked((long)character.InitialLearning.Experience));
-        command.Parameters.AddWithValue("$expansion", character.Inventory.Expansion);
-        command.Parameters.AddWithValue("$gold", character.Inventory.Gold);
-        Bind(command, "", character.Position);
-        Bind(command, "r", character.Return);
-        ushort id = checked((ushort)(long)command.ExecuteScalar()!);
+        ushort id = InsertDirectory(db, transaction, owner.Account, slot, character);
         command.Parameters.Clear();
         command.Parameters.AddWithValue("$id", id);
         command.Parameters.AddWithValue("$quest", 0);
@@ -246,10 +215,10 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
         Add("direction", position?.Direction);
     }
 
-    static Character Read(SqliteDataReader reader) => new(
+    static Character Read(System.Data.Common.DbDataReader reader) => new(
         Id: checked((ushort)reader.GetInt32(0)),
         Slot: checked((ushort)reader.GetInt32(2)),
-        Name: reader.GetString(3),
+        Name: DirectoryName(reader, 3),
         Revision: reader.GetInt64(4),
         Position: new(
             (byte)reader.GetInt32(5),

@@ -9,6 +9,7 @@ internal static class Program
         离线存档保全工具（stage_only，不可用作游戏库）
         export --source <冻结SQLite副本> --expected-sha <SHA256> --output <新目录>
         stage --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
+        import-character-directory --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-accounts --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         verify-stage --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         restore-stage --package <数据包目录> --connection-file <私有JSON> --output <新目录>
@@ -31,6 +32,12 @@ internal static class Program
             string Get(string key) => options.TryGetValue(key, out var value) ? value : throw new ArgumentException("Required option missing");
             switch (args[0])
             {
+                case "import-character-directory":
+                {
+                    string directory = Get("--package");
+                    CharacterDirectoryMigration.Import(directory, PackageFiles.Load(directory), Get("--connection-file"), Get("--receipt"));
+                    break;
+                }
                 case "import-accounts":
                 {
                     string directory = Get("--package");

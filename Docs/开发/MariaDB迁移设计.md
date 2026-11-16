@@ -2,9 +2,9 @@
 
 # MariaDB迁移设计与验收边界
 
-默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选和定向双存储合同；全游戏schema、其它仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
+默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射与同连接SQL边界；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
 
-方案输入为游戏提交`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
+游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`codex/r95-17-party-handshake`至`bfeffcf64556d02fdcccb0de58dccfd8b000652a`。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 
 ## 范围与安全边界
 
@@ -33,6 +33,16 @@
 迁移CLI可用独立Tools项目，但不得抽走原Persistence/SelfTests或扩大领域public可见性来方便工具。优先通过标准数据库驱动和显式schema清单实现。新增驱动、许可清单和分层分析器支持同批验证，不禁用分析器。
 
 禁止以全局字符串替换`Sqlite*`类型、运行时正则“翻译所有SQL”、逐参数反射或伪造SqliteException作为最终适配方案。具体类型兼容不等于SQL语义兼容。公共方法保留旧调用形状或加窄适配重载，避免一次打断全部旧夹具；测试专用SQLite连接保持可用。
+
+### 角色目录的已实现边界
+
+`CharacterRepository.Directory`负责账号名册的角色头、名称查重和角色头INSERT，接入原`List`/`NameExists`/`Create`调用点。它只参与调用方传入的连接与事务，不取得另一套owner，不自行COMMIT。SQLite完整列表仍在原只读快照中调用`ReadProgress`；建角仍把任务、学习、疲劳、初装、共享钱包和仓库放在原外层事务中提交。MariaDB目录头不等于完整角色快照，目录schema不能装配全游戏。
+
+`character_directory_only`保留v214角色表42个源列，包括`inventory_items_revision`。账号和姓名使用完整UTF-8二进制值；姓名唯一键只折叠ASCII字母，保留Unicode和尾空格，嵌NUL按SQLite的前缀比较加完整字节长度等值处理。原`(id,account)`唯一性由`id`主键蕴含；MariaDB不支持AUTO_INCREMENT列参与长HASH唯一索引，因此目录不另建该冗余索引。完整游戏的复合外键、子表触发器及共享资产锁仍需后续设计，不能把目录映射当作最终全库schema。
+
+两个provider都用同连接`INSERT RETURNING id`。MariaDB的AUTO_INCREMENT列不能直接用于原ID范围CHECK，目录在AFTER INSERT和BEFORE UPDATE触发器中保持1至65535范围；失败随事务回滚。导入使用源历史sequence与最大ID的较大值恢复下一ID，普通约束冲突可回滚后继续新输入。长唯一键竞争可能返回1062或1213；仓储不吞掉或自动重放这些异常，后续用例层恢复必须先确认事务终态和原操作身份。
+
+定向入口`--selftest-character-directory [私有MariaDB测试JSON]`验证目录真实SQL、外层回滚、名称/槽位争用及一致快照。无配置时同时覆盖原SQLite完整建角/读取、决斗身份创建回滚/冷却和同步的Native帧用例；旧降版schema夹具仍留在原完整入口，定向目录入口不执行它。运行游戏与GM仍须完整仓储和物理schema闭合。
 
 ## 优化顺序与锁合同
 

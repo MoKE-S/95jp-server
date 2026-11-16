@@ -12,7 +12,7 @@ namespace DfoServer;
 
 internal static class PvpPrivateCharacterTests
 {
-    public static void Run()
+    public static void Run(bool includeMigrations = true)
     {
         int before=Count;
         var location=new Location(10,1,10,10);
@@ -80,21 +80,24 @@ internal static class PvpPrivateCharacterTests
             Reject<InvalidOperationException>(()=>new CharacterRepository(path).Create(owner,New("Recreated")),"删角重登与改名均不能绕过原30天冷却");
             var future=New("AfterCool") with {PvpPrivateCreation=new(85,30,now+31L*86400)};
             That(repo.Create(owner,future).IsPvpPrivate,"冷却到期可复用相同转职账本而不清其他分支");
-            // 独立空v95库真正缺少表；不通过降版本但留表伪装升级。
-            string migration=Path.Combine(root,"migration.db");new CharacterRepository(migration);
-            DatabaseSchemaTests.RewindRaidLifecycle(migration);
-            Sql(DatabaseSchemaTests.GuildExtensionFixtureRewindSql + "DROP TABLE character_operation_hope_reward_receipts; DROP TABLE account_pvp_private_characters; ALTER TABLE characters DROP COLUMN selected_skill_tree; PRAGMA user_version=95",migration);
-            var upgraded=new CharacterRepository(migration);
-            using(var upgradedOwner=owners.Acquire("migrated",()=>{}))
-                That(!upgraded.Create(upgradedOwner,new("Migrated",location,location)).IsPvpPrivate,"v95升级后普通角色保持普通，未凭等级补造专用身份");
-            DatabaseSchemaTests.RewindRaidLifecycle(migration);
-            Sql(DatabaseSchemaTests.GuildExtensionFixtureRewindSql + "DROP TABLE character_operation_hope_reward_receipts; DROP TABLE account_pvp_private_characters; CREATE TABLE account_pvp_private_characters(account TEXT,job INTEGER,grow_type INTEGER,character_id INTEGER,blocked_until INTEGER,recreate_days INTEGER); ALTER TABLE characters DROP COLUMN selected_skill_tree; PRAGMA user_version=95",migration);
-            Reject<InvalidDataException>(()=>new CharacterRepository(migration),"同名缺约束表不能蒙混schema96校验");
+            if (includeMigrations)
+            {
+                // 独立空v95库真正缺少表；不通过降版本但留表伪装升级。
+                string migration=Path.Combine(root,"migration.db");new CharacterRepository(migration);
+                DatabaseSchemaTests.RewindRaidLifecycle(migration);
+                Sql(DatabaseSchemaTests.GuildExtensionFixtureRewindSql + "DROP TABLE character_operation_hope_reward_receipts; DROP TABLE account_pvp_private_characters; ALTER TABLE characters DROP COLUMN selected_skill_tree; PRAGMA user_version=95",migration);
+                var upgraded=new CharacterRepository(migration);
+                using(var upgradedOwner=owners.Acquire("migrated",()=>{}))
+                    That(!upgraded.Create(upgradedOwner,new("Migrated",location,location)).IsPvpPrivate,"v95升级后普通角色保持普通，未凭等级补造专用身份");
+                DatabaseSchemaTests.RewindRaidLifecycle(migration);
+                Sql(DatabaseSchemaTests.GuildExtensionFixtureRewindSql + "DROP TABLE character_operation_hope_reward_receipts; DROP TABLE account_pvp_private_characters; CREATE TABLE account_pvp_private_characters(account TEXT,job INTEGER,grow_type INTEGER,character_id INTEGER,blocked_until INTEGER,recreate_days INTEGER); ALTER TABLE characters DROP COLUMN selected_skill_tree; PRAGMA user_version=95",migration);
+                Reject<InvalidDataException>(()=>new CharacterRepository(migration),"同名缺约束表不能蒙混schema96校验");
+            }
             void Sql(string sql,string? target=null)
             {using var db=new SqliteConnection("Data Source="+(target??path)+";Pooling=False");db.Open();using var command=db.CreateCommand();command.CommandText=sql;command.ExecuteNonQuery();}
         }
         finally {TestFiles.DeleteDirectory(root,true);}
-        Console.WriteLine($"PASS {Count-before} 专用决斗身份、分流、创建冷却及迁移断言");
+        Console.WriteLine($"PASS {Count-before} 专用决斗身份、分流、创建冷却{(includeMigrations ? "及迁移" : "")}断言");
     }
     public static void RunResources(DfoServer.GameWorld.Towns.TownCatalog towns,PvfLib.PvfArchive pvf,
         DfoServer.GameWorld.Characters.CharacterCatalog characters,DfoServer.Infrastructure.ItemResources items,

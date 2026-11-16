@@ -413,6 +413,7 @@ internal static class SelfTestRunner
         AuthenticationRepositoryTests.Run();
         await AccountCredentialStoreTests.RunAsync();
         await AccountStorageProviderTests.RunSqliteContractAsync();
+        await CharacterDirectoryStorageTests.RunSqliteContractAsync();
         NativeLoginTests.Run();
         ChannelCatalogTests.Run();
         Strongway2019CatalogTests.RunCore();
