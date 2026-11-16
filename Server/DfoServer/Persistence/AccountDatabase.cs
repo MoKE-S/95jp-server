@@ -62,7 +62,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         {
             var settings = new MySqlConnectionStringBuilder(selectedConnectionString)
             {
-                Pooling = false, AllowLoadLocalInfile = false, AllowUserVariables = false,
+                Pooling = false, AllowLoadLocalInfile = false, AllowUserVariables = false, UseAffectedRows = false,
                 AutoEnlist = false, ConnectionTimeout = 5, DefaultCommandTimeout = 5
             };
             if (string.IsNullOrWhiteSpace(settings.Database)) throw new ArgumentException("Explicit account schema required");
@@ -86,8 +86,10 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
             int business = row.GetInt32(1);
             bool progress = business is 214 or 215 && row.GetInt32(0) == CharacterProgressSchema.RevisionFor(business) &&
                 row.GetString(2) == CharacterProgressSchema.Scope && row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterProgressSchema.MappingFor(business);
-            if (!(legacy || progress) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
-            boundedAccountKeys = progress;
+            bool state = business == 215 && row.GetInt32(0) == CharacterStateSchema.PhysicalRevision && row.GetString(2) == CharacterStateSchema.Scope &&
+                row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterStateSchema.MappingSha256;
+            if (!(legacy || progress || state) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
+            boundedAccountKeys = progress || state;
         }
         ValidateStructure(db);
     }

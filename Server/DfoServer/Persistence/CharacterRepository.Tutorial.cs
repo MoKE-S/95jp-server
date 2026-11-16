@@ -11,28 +11,6 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static CharacterTutorialState? ReadTutorial(SqliteConnection db, ushort id, SqliteTransaction? tx)
-    {
-        using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "SELECT dungeon_id,completed,reward_received FROM character_tutorial_state WHERE character_id=$id";
-        query.Parameters.AddWithValue("$id", id);
-        using var reader = query.ExecuteReader();
-        if (!reader.Read()) return null;
-        var state = new CharacterTutorialState(checked((uint)reader.GetInt64(0)), reader.GetInt32(1) != 0, reader.GetInt32(2) != 0);
-        state.Validate();
-        return state;
-    }
-
-    static void CreateTutorial(SqliteConnection db, SqliteTransaction tx, string account, ushort id, CharacterTutorialState? state)
-    {
-        if (state is null) return;
-        state.Validate();
-        using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "INSERT INTO character_tutorial_state VALUES($id,$account,$dungeon,$completed,$reward)";
-        command.Parameters.AddWithValue("$id", id); command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$dungeon", state.DungeonId); command.Parameters.AddWithValue("$completed", state.Completed);
-        command.Parameters.AddWithValue("$reward", state.RewardReceived); command.ExecuteNonQuery();
-    }
 
     public TutorialCheckpointResult CommitTutorialCheckpoint(AccountOwners.Lease owner, TutorialCheckpointPlan plan) => owner.Execute(() =>
     {

@@ -6,19 +6,6 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static PermanentStatBonuses ReadPermanentStats(SqliteConnection db, ushort id, SqliteTransaction? tx)
-    {
-        using var query = db.CreateCommand();
-        query.Transaction = tx;
-        query.CommandText = "SELECT max_hp,max_mp,strength,vitality,intelligence,spirit,move_speed,all_element_resistance FROM character_permanent_stats WHERE character_id=$id";
-        query.Parameters.AddWithValue("$id", id);
-        using var row = query.ExecuteReader();
-        if (!row.Read()) return PermanentStatBonuses.Empty;
-        var value = new PermanentStatBonuses(checked((uint)row.GetInt64(0)), checked((uint)row.GetInt64(1)),
-            row.GetInt32(2), row.GetInt32(3), row.GetInt32(4), row.GetInt32(5), checked((uint)row.GetInt64(6)), row.GetInt32(7));
-        value.Validate();
-        return value;
-    }
 
     static void WritePermanentStats(SqliteConnection db, SqliteTransaction tx, string account, ushort id, PermanentStatBonuses value)
     {

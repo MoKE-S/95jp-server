@@ -40,4 +40,6 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 
 冻结v214源可先用服务端`--storage-source-copy <私有JSON>`生成新v215副本，再以本工具导出并逐表比较旧264表数据/rowid，单独核新增第265表。复制入口的升级receipt不声称逐值验证；原源SHA、复制输入和每个新包分别留存。实验中的合成领奖记录必须标明来源，不能算真人或现服迁入数据。
 
+`import-character-state`只接受已审v215来源，创建独立physical revision 4/character_state_only的16表部分候选。沿原七表再迁入九张角色附属状态表，保留character_id/rowid别名、复合FK、疲劳附属级联、缺失/default、JSON数组与64位值；每张源表全部列与有类型rowid摘要需相等。旧214/215 progress profile继续由原命令处理，不能用state命令改号放行214，不能以16表完成宣称全游戏兼容。
+
 源码及发布程序遵循仓库[第三方声明](../../THIRD-PARTY-NOTICES.md)。Linux发布在本机执行，目标只运行已构建产物。后续最终schema、存储适配与切换边界见[迁移设计](../../Docs/开发/MariaDB迁移设计.md)。

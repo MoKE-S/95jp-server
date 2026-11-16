@@ -8,45 +8,12 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static CharacterFatigueState? ReadFatigue(SqliteConnection db, ushort id, SqliteTransaction? tx)
-    {
-        using var command = db.CreateCommand();
-        command.Transaction = tx;
-        command.CommandText = """
-            SELECT f.used,f.maximum,f.used_maximum,f.remaining,f.context_auxiliary,f.selection_auxiliary,f.account,c.account,
-              COALESCE(d.service_day,0),COALESCE(b.charging,0),COALESCE(b.buff,0)
-            FROM character_fatigue f JOIN characters c ON c.id=f.character_id
-              LEFT JOIN character_fatigue_reset_days d ON d.character_id=f.character_id
-              LEFT JOIN character_fatigue_battery b ON b.character_id=f.character_id WHERE f.character_id=$id
-            """;
-        command.Parameters.AddWithValue("$id", id);
-        using var reader = command.ExecuteReader();
-        if (!reader.Read())
-            return null;
-        if (reader.GetString(6) != reader.GetString(7))
-            throw new InvalidDataException("疲劳owner账号归属损坏");
-        var state = new CharacterFatigueState(checked((ushort)reader.GetInt32(0)), checked((ushort)reader.GetInt32(1)),
-            checked((ushort)reader.GetInt32(2)), checked((ushort)reader.GetInt32(3)), checked((ushort)reader.GetInt32(4)),
-            checked((ushort)reader.GetInt32(5))) { ResetDay = reader.GetInt32(8),
-                BatteryCharging = checked((ushort)reader.GetInt32(9)), BatteryBuff = checked((ushort)reader.GetInt32(10)) };
-        state.Validate();
-        return state;
-    }
 
     static void CreateFatigue(SqliteConnection db, SqliteTransaction tx, string account, ushort id)
     {
-        using var command = db.CreateCommand();
-        command.Transaction = tx;
         ushort maximum = ReadAccountWallet(db, account, tx).ContractExpiry(56) > DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             ? CharacterFatigueState.BlackDiamondMaximum : CharacterFatigueState.OrdinaryMaximum;
-        command.CommandText = "INSERT INTO character_fatigue VALUES($id,$account,0,$maximum,0,$maximum,0,0)";
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$maximum", maximum);
-        command.ExecuteNonQuery();
-        command.Parameters.AddWithValue("$day", FatigueDailyReset.Day(DateTimeOffset.UtcNow, TimeZoneInfo.Local));
-        command.CommandText = "INSERT INTO character_fatigue_reset_days(character_id,service_day) VALUES($id,$day)";
-        command.ExecuteNonQuery();
+        InsertFatigueState(db, tx, account, id, maximum, FatigueDailyReset.Day(DateTimeOffset.UtcNow, TimeZoneInfo.Local));
     }
 
     public Character ResetDailyFatigue(AccountOwners.Lease owner, Character expected, int day, DateTimeOffset now) => owner.Execute(() =>

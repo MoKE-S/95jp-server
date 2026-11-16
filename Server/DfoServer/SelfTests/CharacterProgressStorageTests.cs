@@ -44,6 +44,8 @@ internal static class CharacterProgressStorageTests
                     Execute(admin, null, "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + "." + table + " TO '" + user + "'@'%'");
                 Execute(admin, null, "GRANT SELECT,INSERT,UPDATE ON " + schema + ".accounts TO '" + user + "'@'%'");
                 Execute(admin, null, "GRANT SELECT ON " + schema + ".__r95_account_schema TO '" + user + "'@'%'");
+                foreach (var table in CharacterStateSchema.Sources)
+                    if (HasTable(admin, table.Name)) Execute(admin, null, "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + "." + table.Name + " TO '" + user + "'@'%'");
                 settings.UserID = user; settings.Password = password;
                 var database = new MariaDbAccountDatabase(settings.ConnectionString);
                 Contract(database.Open, database);
@@ -180,6 +182,9 @@ internal static class CharacterProgressStorageTests
         using (var ledgerDb = open())
             if (HasLedger(ledgerDb)) Ledger(open, accounts, prefix);
 
+        using (var stateDb = open())
+            if (HasTable(stateDb, "character_dungeon_state")) CharacterStateStorageTests.Run(open, accounts);
+
         void CheckRead(DbConnection db, DbTransaction tx)
         {
             var shared = CharacterRepository.ReadAccountQuests(db, first, tx);
@@ -194,6 +199,13 @@ internal static class CharacterProgressStorageTests
         }
     }
 
+    static bool HasTable(DbConnection db, string name)
+    {
+        using var command = db.CreateCommand();
+        command.CommandText = db is SqliteConnection ? "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name=@name" :
+            "SELECT count(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@name";
+        AccountDatabase.Bind(command, "@name", name); return Convert.ToInt64(command.ExecuteScalar()) == 1;
+    }
     static bool HasLedger(DbConnection db)
     {
         using var command = db.CreateCommand();

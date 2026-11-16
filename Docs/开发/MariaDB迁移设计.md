@@ -2,7 +2,7 @@
 
 # MariaDB迁移设计与验收边界
 
-默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
+默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
 
 游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`codex/r95-17-party-handshake`至`d5b085a27fd858e29b1418c222fc0d92ea552ff9`（SQLite215）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 
@@ -61,6 +61,14 @@
 `ReadStrongwayClaims`与`InsertStrongwayClaim`接入原活动仓储的同连接事务。原统计、活动日程、owner/角色复验、邮件交付与最终COMMIT仍归原用例；写事务先Dispose，再释放SQLite writer准入。领奖表按原DDL不引用账号、领取角色或邮件的外键，删除历史来源不重置资格；周次与累计条件、完整复合唯一键和有符号整数范围保留。MariaDB此处只实现领奖记录组件，完整统计/邮件/奖励路径仍未适配。
 
 `--storage-source-copy <私有JSON>`仅把指定SHA的冻结214文件复制到新目录，再通过实际SQLite215迁移升级副本。原源只读持有，不打开其SQLite连接；活WAL、SHA不符或已有输出目录拒绝。JSON需`Purpose=offline-r95-migration-source-copy`，并给出`Source`、`ExpectedSha256`和`OutputDirectory`。入口不监听、不加载PVF；receipt明确`DataValuesVerified=false`，逐值保全须继续用导出工具比较旧表的行数/列/有类型rowid摘要，不能以升级或表数代替数据验收。
+
+### 角色附属状态
+
+`character_state_only`是独立physical revision 4/来源215，原七表再加副本状态、训练、疲劳/日期/电池、永久属性、副职业/元数据及经验增益九表。保留原INTEGER PRIMARY KEY与rowid的character_id别名，默认、缺失、JSON数组、整数范围及原复合FK/级联关系按逐表定义映射。它仍是部分schema，旧profile不改号。
+
+`CharacterRepository.StateStorage`接回原ReadProgress的上述读取；副本/训练初始化、熟练度旧值更新也只参与调用方连接/事务。副本与疲劳读仍比较记录账号和角色账号，不能因新FK存在就删去原归属检查。熟练度更新保留旧等级/经验条件；工厂固定MySqlConnector的UseAffectedRows=false，以匹配行语义保留SQLite合法无变化更新的1行结果。
+
+疲劳初始化的maximum和业务日期仍由原外层同连接钱包路径决定，纯SQL参与者只接收已确定值。永久属性与副职业等写业务、完整学习/契约/钱包/库存尚未据此兼容；不能把可读附属状态当完整选角或角色资产迁移。
 
 ## 优化顺序与锁合同
 

@@ -8,68 +8,6 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository : IPartyDungeonStore
 {
-    static CharacterDungeonState? ReadDungeonState(SqliteConnection db, ushort id, SqliteTransaction? tx)
-    {
-        using var command = db.CreateCommand();
-        command.Transaction = tx;
-        command.CommandText = """
-            SELECT s.account,s.next_object_key,s.last_attempt,s.capsule_experience,s.proficiency_level,
-              s.proficiency_experience,c.account,s.practice_day,s.practice_used FROM character_dungeon_state s
-            JOIN characters c ON c.id=s.character_id WHERE s.character_id=$id
-            """;
-        command.Parameters.AddWithValue("$id", id);
-        using var reader = command.ExecuteReader();
-        if (!reader.Read()) return null;
-        if (reader.GetString(0) != reader.GetString(6))
-            throw new InvalidDataException("副本owner账号归属损坏");
-        var state = new CharacterDungeonState(checked((uint)reader.GetInt64(1)), reader.GetInt64(2),
-            checked((uint)reader.GetInt64(3)), checked((uint)reader.GetInt64(4)), checked((ulong)reader.GetInt64(5)))
-        { PracticeDay = reader.GetInt32(7), PracticeUsed = checked((byte)reader.GetInt32(8)) };
-        state.Validate();
-        return state;
-    }
-
-    static void CreateDungeonState(SqliteConnection db, SqliteTransaction tx, string account, ushort id, CharacterDungeonState? state)
-    {
-        if (state is null) return;
-        state.Validate();
-        using var command = db.CreateCommand();
-        command.Transaction = tx;
-        command.CommandText = """
-            INSERT INTO character_dungeon_state(character_id,account,next_object_key,last_attempt,
-              capsule_experience,proficiency_level,proficiency_experience,practice_day,practice_used)
-            VALUES($id,$account,$key,$attempt,$capsule,$level,$experience,$practiceDay,$practiceUsed)
-            """;
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$key", state.NextObjectKey);
-        command.Parameters.AddWithValue("$attempt", state.LastAttempt);
-        command.Parameters.AddWithValue("$capsule", state.GrowthCapsuleExperience);
-        command.Parameters.AddWithValue("$level", state.ProficiencyLevel);
-        command.Parameters.AddWithValue("$experience", checked((long)state.ProficiencyExperience));
-        command.Parameters.AddWithValue("$practiceDay", state.PracticeDay);
-        command.Parameters.AddWithValue("$practiceUsed", state.PracticeUsed);
-        command.ExecuteNonQuery();
-    }
-
-    // 熟练度与角色经验在同一事务提交；用旧值做乐观校验，冲突时整笔回滚而不是覆盖。
-    static void WriteProficiency(SqliteConnection db, SqliteTransaction tx, string account, ushort id,
-        ProficiencyProgress before, ProficiencyProgress after)
-    {
-        using var command = db.CreateCommand();
-        command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$level", after.Level);
-        command.Parameters.AddWithValue("$experience", checked((long)after.Experience));
-        command.Parameters.AddWithValue("$oldLevel", before.Level);
-        command.Parameters.AddWithValue("$oldExperience", checked((long)before.Experience));
-        command.CommandText = """
-            UPDATE character_dungeon_state SET proficiency_level=$level,proficiency_experience=$experience
-            WHERE character_id=$id AND account=$account AND proficiency_level=$oldLevel AND proficiency_experience=$oldExperience
-            """;
-        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("熟练度状态已变化");
-    }
 
     public const uint GrowthCapsuleFullExperience = 10_000_000;
 
