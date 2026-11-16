@@ -46,6 +46,19 @@ public sealed partial class AuthenticationService : ILoginAuthenticator
             ? AccountRegistrationResult.Created : AccountRegistrationResult.AlreadyExists;
     }
 
+    // 启动前只核验已存在的账号快照，不创建账号、签发会话或取得在线owner。
+    public AuthenticationFailure VerifyNativeCredentials(string accountId, string digest)
+    {
+        if (!LoginCredentials.IsAccount(accountId) || !LoginCredentials.IsDigest(digest))
+            return AuthenticationFailure.InvalidCredentials;
+        var stored = store.Find(Normalize(accountId));
+        if (stored is null) return AuthenticationFailure.InvalidCredentials;
+        if (stored.Disabled) return AuthenticationFailure.AccountDisabled;
+        return CryptographicOperations.FixedTimeEquals(stored.Password.Hash.AsSpan(),
+            Hash(digest.ToLowerInvariant(), stored.Password.Salt.AsSpan(), stored.Password.Iterations))
+            ? AuthenticationFailure.None : AuthenticationFailure.InvalidCredentials;
+    }
+
     public AuthenticationResult VerifyOrCreateLogin(string accountId, string digest, IPAddress peer, string protocol, TimeSpan ttl)
     {
         if (!LoginCredentials.IsAccount(accountId) || !LoginCredentials.IsDigest(digest) || ttl <= TimeSpan.Zero)
