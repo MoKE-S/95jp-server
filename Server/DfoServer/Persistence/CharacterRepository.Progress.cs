@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using Microsoft.Data.Sqlite;
 using DfoServer.Game.Characters;
@@ -201,15 +202,16 @@ internal sealed partial class CharacterRepository
         tx.Commit();
         return updated;
     });
-    Character Require(SqliteConnection db, SqliteTransaction tx, string account, string name, InventorySnapshot? reuseInventory = null)
+    Character Require(DbConnection db, DbTransaction tx, string account, string name, InventorySnapshot? reuseInventory = null)
     {
         Character character;
         using (var cmd = db.CreateCommand())
         {
             cmd.Transaction = tx;
-            cmd.CommandText = "SELECT * FROM characters WHERE account=$account AND name=$name";
-            cmd.Parameters.AddWithValue("$account", account);
-            cmd.Parameters.AddWithValue("$name", name);
+            cmd.CommandText = db is SqliteConnection ? "SELECT * FROM characters WHERE account=@account AND name=@name" :
+                "SELECT * FROM characters WHERE account=@account AND __r95_name_key=" + CharacterDirectorySchema.NameKey("@name");
+            DirectoryBind(cmd, "@account", DirectoryText(db, account));
+            DirectoryBind(cmd, "@name", DirectoryText(db, name));
             using var reader = cmd.ExecuteReader();
             if (!reader.Read())
                 throw new InvalidDataException("角色不存在");

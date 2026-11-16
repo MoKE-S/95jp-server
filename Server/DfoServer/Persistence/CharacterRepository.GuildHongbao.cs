@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Guild;
 using DfoServer.Game.Inventory.Models;
@@ -14,7 +15,7 @@ internal sealed partial class CharacterRepository
         return query.ExecuteScalar() is long cera ? checked((uint)cera) : 0;
     }
 
-    static void CommitGuildHongbaoPurchase(SqliteConnection db, SqliteTransaction tx, Character current, InventoryPlan plan)
+    static void CommitGuildHongbaoPurchase(DbConnection db, DbTransaction tx, Character current, InventoryPlan plan)
     {
         if (plan.GuildHongbaoPurchase is not { } purchase) return;
         if (!ServerEventRepository.Read(db, tx, DfoServer.Game.Events.ServerEventService.GuildHongbaoId).IsActive(DateTimeOffset.UtcNow))
@@ -24,21 +25,21 @@ internal sealed partial class CharacterRepository
             purchase.DayStartUnix != GuildAttendanceDay.Start(DateTimeOffset.UtcNow.ToUnixTimeSeconds()))
             throw new GuildHongbaoPurchaseRejectedException("公会红包购买额度或日期已失效");
         using var query = ManagementCommand(db, tx, """
-            SELECT guild_id FROM guild_members WHERE character_id=$id
-            """, ("$id", current.Id), ("$guild", purchase.GuildId));
+            SELECT guild_id FROM guild_members WHERE character_id=@id
+            """, ("@id", current.Id), ("@guild", purchase.GuildId));
         if (query.ExecuteScalar() is not long guild || guild != purchase.GuildId)
             throw new GuildHongbaoPurchaseRejectedException("公会红包购买会籍已变化");
-        query.CommandText = "SELECT count(*) FROM guild_members WHERE guild_id=$guild";
+        query.CommandText = "SELECT count(*) FROM guild_members WHERE guild_id=@guild";
         if (Convert.ToInt64(query.ExecuteScalar()) < purchase.MinimumMembers)
             throw new GuildHongbaoPurchaseRejectedException("公会成员不足，不能购买红包");
         // 额度属于角色，退会、换会或解散不清除；与真实点券及商品库存共用原写事务。
-        query.CommandText = """
-            INSERT INTO character_guild_hongbao_purchases(character_id,day_start_unix,cera) VALUES($id,$day,$amount)
-            ON CONFLICT(character_id,day_start_unix) DO UPDATE SET cera=cera+$amount WHERE cera<=$limit-$amount
-            """;
-        query.Parameters.AddWithValue("$day", purchase.DayStartUnix);
-        query.Parameters.AddWithValue("$amount", purchase.Cera);
-        query.Parameters.AddWithValue("$limit", purchase.DailyLimit);
+        query.CommandText = (db is SqliteConnection ? """
+            INSERT INTO character_guild_hongbao_purchases(character_id,day_start_unix,cera) VALUES(@id,@day,@amount)
+            ON CONFLICT(character_id,day_start_unix) DO UPDATE SET cera=cera+@amount WHERE cera<=@limit-@amount
+            """ : "UPDATE character_guild_hongbao_purchases SET cera=cera+@amount WHERE character_id=@id AND day_start_unix=@day AND (cera<=@limit-@amount); INSERT INTO character_guild_hongbao_purchases(character_id,day_start_unix,cera) SELECT @id,@day,@amount WHERE NOT EXISTS(SELECT 1 FROM character_guild_hongbao_purchases WHERE character_id=@id AND day_start_unix=@day)");
+        DirectoryBind(query, "@day", purchase.DayStartUnix);
+        DirectoryBind(query, "@amount", purchase.Cera);
+        DirectoryBind(query, "@limit", purchase.DailyLimit);
         if (query.ExecuteNonQuery() != 1)
             throw new GuildHongbaoPurchaseRejectedException("角色今日公会红包购买已达上限");
     }

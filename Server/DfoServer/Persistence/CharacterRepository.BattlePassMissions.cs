@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.BattlePass;
@@ -17,7 +18,7 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
     {
         battlePassAvailable = available; battlePassDefaultEnabled = defaultEnabled; battlePassClock = clock ?? TimeProvider.System;
     }
-    static ImmutableArray<BattlePassMissionInstance> ActiveBattlePassMissions(SqliteConnection db, SqliteTransaction? tx,
+    static ImmutableArray<BattlePassMissionInstance> ActiveBattlePassMissions(DbConnection db, DbTransaction? tx,
         BattlePassMissionPolicy policy, DateTimeOffset now)
     {
         if (policy.EventControlled && !DfoServer.Game.Events.ServerEventService.BattlePassScheduleActive(
@@ -134,7 +135,7 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
         return new BattlePassMissionCommit(true, 0, committed);
     });
 
-    BattlePassMissionState ReadBattlePassMissionState(SqliteConnection db, SqliteTransaction tx, string account,
+    BattlePassMissionState ReadBattlePassMissionState(DbConnection db, DbTransaction tx, string account,
         BattlePassMissionPolicy policy, DateTimeOffset now)
     {
         var season = ReadBattlePassState(db, tx, account, policy.SeasonKey);
@@ -143,10 +144,10 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
         var counts = new Dictionary<BattlePassMissionKey, long>();
         var claims = new HashSet<BattlePassMissionKey>();
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account); command.Parameters.AddWithValue("$season", policy.SeasonKey);
-        command.Parameters.AddWithValue("$daily", active[0].Key.Period); command.Parameters.AddWithValue("$weekly", active[4].Key.Period);
-        command.Parameters.AddWithValue("$whole", active[8].Key.Period);
-        const string where = " WHERE account=$account AND season_key=$season AND ((category=0 AND period_key=$daily) OR (category=1 AND period_key=$weekly) OR (category=2 AND period_key=$whole))";
+        DirectoryBind(command, "@account", DirectoryText(db, account)); DirectoryBind(command, "@season", policy.SeasonKey);
+        DirectoryBind(command, "@daily", active[0].Key.Period); DirectoryBind(command, "@weekly", active[4].Key.Period);
+        DirectoryBind(command, "@whole", active[8].Key.Period);
+        const string where = " WHERE account=@account AND season_key=@season AND ((category=0 AND period_key=@daily) OR (category=1 AND period_key=@weekly) OR (category=2 AND period_key=@whole))";
         command.CommandText = "SELECT category,period_key,mission_id,current_count FROM account_battle_pass_mission_progress" + where;
         using (var reader = command.ExecuteReader())
             while (reader.Read()) counts.Add(new(checked((byte)reader.GetInt32(0)), reader.GetInt64(1), reader.GetInt32(2)), reader.GetInt64(3));

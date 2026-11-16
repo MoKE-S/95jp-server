@@ -11,6 +11,7 @@ internal static class Program
         stage --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-account-wallet --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-character-read --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
+        import-character-write --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-character-learning --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-character-state --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-character-progress --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
@@ -37,6 +38,12 @@ internal static class Program
             string Get(string key) => options.TryGetValue(key, out var value) ? value : throw new ArgumentException("Required option missing");
             switch (args[0])
             {
+                case "import-character-write":
+                {
+                    string directory = Get("--package");
+                    CharacterProgressMigration.Import(directory, PackageFiles.Load(directory), Get("--connection-file"), Get("--receipt"), includeWrite: true);
+                    break;
+                }
                 case "import-character-read":
                 {
                     string directory = Get("--package");

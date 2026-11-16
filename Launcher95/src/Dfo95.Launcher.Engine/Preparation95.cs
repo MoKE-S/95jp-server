@@ -30,7 +30,21 @@ public sealed partial class Preparation95(WorkspacePolicy policy)
         if (profile.Validate() is { } error) throw new LauncherFailure("invalid_profile", error);
         if (!Path95.Same(profile.ClientDirectory, Root)) throw new LauncherFailure("workspace_required", "请选择本登录器的独立客户端副本，原安装不会被修改。");
         var marker = Json95.Read<WorkspaceMarker>(File.ReadAllText(Path.Combine(Root, ".95-rebuild-workspace.json")));
-        if (marker.WorkspaceId != policy.WorkspaceId || !Path95.Same(marker.ClientRoot, Root) || Path95.Same(marker.SourceRoot, Root))
+        string markerRoot;
+        if (marker.Schema == 2)
+        {
+            // 玩家整合包没有源机器路径；身份来自显式模式、同目录策略和本包workspaceId。
+            if (!policy.ColocatedClient || marker.ClientRoot != "." || marker.SourceRoot is not null)
+                throw new LauncherFailure("workspace_required", "客户端副本标记不匹配。");
+            markerRoot = Root;
+        }
+        else if (marker.Schema == 1 && marker.SourceRoot is { } sourceRoot)
+        {
+            markerRoot = marker.ClientRoot;
+            if (Path95.Same(sourceRoot, Root)) throw new LauncherFailure("workspace_required", "客户端副本标记不匹配。");
+        }
+        else throw new LauncherFailure("workspace_required", "客户端副本标记不匹配。");
+        if (marker.WorkspaceId != policy.WorkspaceId || !Path95.Same(markerRoot, Root))
             throw new LauncherFailure("workspace_required", "客户端副本标记不匹配。");
         if (new[] { "ARAD.exe", "95JP.dll", "DisplayCompat.dll", "GameNative.dll" }.Any(x => !policy.BinarySha256.ContainsKey(x)))
             throw new LauncherFailure("binary_manifest_incomplete", "缺少匹配的客户端二进制清单。");
@@ -64,7 +78,7 @@ public sealed partial class Preparation95(WorkspacePolicy policy)
         var read = scope.Read();
         if (read.Kind != ReadKind95.Missing) throw new LauncherFailure("claim_requires_reconcile", "客户端有未完成的会话记录，请先刷新状态复核。");
     }
-    private sealed record WorkspaceMarker(string WorkspaceId, string ClientRoot, string SourceRoot);
+    private sealed record WorkspaceMarker(string WorkspaceId, string ClientRoot, string? SourceRoot, int Schema = 1);
     private sealed record Change(string File, byte[]? Before, byte[]? After);
     private sealed record Journal(Change[] Changes);
     private string JournalPath => Path.Combine(StateDir, "preparation-transaction.json");

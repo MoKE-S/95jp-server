@@ -21,18 +21,18 @@ internal sealed partial class CharacterRepository
         return state;
     }
 
-    static void WriteBossSelectionBuff(SqliteConnection db, SqliteTransaction tx, string account, ushort id, BossSelectionBuff? state)
+    static void WriteBossSelectionBuff(DbConnection db, DbTransaction tx, string account, ushort id, BossSelectionBuff? state)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "DELETE FROM character_boss_selection_buff WHERE character_id=$id AND account=$account";
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
+        command.CommandText = "DELETE FROM character_boss_selection_buff WHERE character_id=@id AND account=@account";
+        DirectoryBind(command, "@id", id);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
         command.ExecuteNonQuery();
         if (state is null) return;
         state.Validate();
-        command.CommandText = "INSERT INTO character_boss_selection_buff(character_id,account,state_json) VALUES($id,$account,$state)";
-        command.Parameters.AddWithValue("$state", JsonSerializer.Serialize(state));
+        command.CommandText = "INSERT INTO character_boss_selection_buff(character_id,account,state_json) VALUES(@id,@account,@state)";
+        DirectoryBind(command, "@state", JsonSerializer.Serialize(state));
         command.ExecuteNonQuery();
     }
 }

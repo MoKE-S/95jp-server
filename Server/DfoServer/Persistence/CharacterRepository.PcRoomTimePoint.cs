@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
@@ -157,17 +158,17 @@ internal sealed partial class CharacterRepository : IPcRoomTimePointStore
         }
     });
 
-    static PcRoomTimePointSnapshot ReadPcRoomTimePoint(SqliteConnection db, SqliteTransaction tx, string account, int day)
+    static PcRoomTimePointSnapshot ReadPcRoomTimePoint(DbConnection db, DbTransaction tx, string account, int day)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$day", day);
-        command.CommandText = "SELECT elapsed_ms FROM account_pcroom_timepoint_days WHERE account=$account AND day=$day";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@day", day);
+        command.CommandText = "SELECT elapsed_ms FROM account_pcroom_timepoint_days WHERE account=@account AND day=@day";
         long milliseconds = command.ExecuteScalar() is long elapsed ? elapsed : 0;
-        command.CommandText = "SELECT count(*) FROM account_pcroom_timepoint_days WHERE account=$account AND qualified=1";
+        command.CommandText = "SELECT count(*) FROM account_pcroom_timepoint_days WHERE account=@account AND qualified=1";
         uint qualifiedDays = checked((uint)(long)command.ExecuteScalar()!);
-        command.CommandText = "SELECT kind,reward_index FROM account_pcroom_timepoint_claims WHERE account=$account AND ((kind=0 AND day=$day) OR kind=1)";
+        command.CommandText = "SELECT kind,reward_index FROM account_pcroom_timepoint_claims WHERE account=@account AND ((kind=0 AND day=@day) OR kind=1)";
         byte daily = 0; uint period = 0;
         using var reader = command.ExecuteReader();
         while (reader.Read())

@@ -20,17 +20,17 @@ internal sealed partial class CharacterRepository
             : SkinStorageState.Empty;
     }
 
-    static InventorySnapshot WriteAccountSkins(SqliteConnection db, SqliteTransaction transaction, string account,
+    static InventorySnapshot WriteAccountSkins(DbConnection db, DbTransaction transaction, string account,
         InventoryPlan plan, InventorySnapshot after)
     {
         if (!plan.AccountSkinsChanged) return after;
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$state", JsonSerializer.Serialize(after.AccountSkins));
-        command.CommandText = "INSERT INTO account_skin_storage(account,state_json) VALUES($account,$state) " +
-            "ON CONFLICT(account) DO UPDATE SET state_json=excluded.state_json";
-        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("账号皮肤仓写入失败");
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@state", JsonSerializer.Serialize(after.AccountSkins));
+        command.CommandText = "INSERT INTO account_skin_storage(account,state_json) VALUES(@account,@state) " +
+            (db is SqliteConnection ? "ON CONFLICT(account) DO UPDATE SET state_json=excluded.state_json" : "ON DUPLICATE KEY UPDATE state_json=VALUES(state_json)");
+        if (!SingleUpsert(db, command.ExecuteNonQuery())) throw new InvalidOperationException("账号皮肤仓写入失败");
         return after;
     }
 }

@@ -2,9 +2,9 @@
 
 # MariaDB迁移设计与验收边界
 
-默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选，钱包/材料/审计另有28表的account_wallet_only候选，完整角色读取与物品写入参与者使用69表的character_read_inventory候选；全游戏schema、其余玩法写仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
+默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选，钱包/材料/审计另有28表的account_wallet_only候选，完整角色读取与物品写入参与者使用69表的character_read_inventory候选，建角/保存/完整库存事务闭包使用91表的character_write_inventory候选；全游戏schema、其余玩法写仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
 
-游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`codex/r95-17-party-handshake`至`4d707cd65dc30999c1e49cadcf659c1178b28544`（SQLite215）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
+游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`server-master-sqlite`至`897ff7663d68a7d779fa2ce3e0d4d2eb3fa8dfff`（SQLite215）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 
 ## 范围与安全边界
 
@@ -96,9 +96,21 @@
 
 `account_wallet_only`为独立physical revision 6/215，新增账户余额、材料余额、材料审计和货币审计共28表。两个audit_id保留源rowid及历史AUTOINCREMENT下界，不只按现存MAX恢复；货币审计created_at使用原TEXT，历史文本逐值不规范化，新写为UTC秒级文本。原有/原无FK、余额范围和完整审计字段保持。
 
-索引优化以实际计划为依据：钱包账户唯一点查，余额/材料按(account,kind/item)前缀过滤和原键顺序读取。隔离用例记录EXPLAIN与余额DML屏障；语句次数、线协议往返、生产负载/尾延迟分别报告。完整物品UID/detail、仓库/跨账号交易等外层资产提交器和完整Maria地下城尚未完成，不能由钱包组件通过推断整服并发收益。
+索引优化以实际计划为依据：钱包账户唯一点查，余额/材料按(account,kind/item)前缀过滤和原键顺序读取。隔离用例记录EXPLAIN与余额DML屏障；语句次数、线协议往返、生产负载/尾延迟分别报告。完整库存事务参与者之外的跨账号交易、其它玩法外层提交器及完整Maria地下城/运行装配尚未完成，不能由钱包组件通过推断整服并发收益。
+
+## 建角、保存与完整库存事务
+
+`character_write_inventory`为physical revision 8/215，共91张业务表，补齐建角、普通保存、完整库存提交及其活动资格/战令来源/溢出邮件/共享资产审计依赖。`CreateInTransaction`由原Create入口完成NewCharacter校验后调用；`SaveInTransaction`与`CommitInventoryInTransaction`都参与调用方传入的ADO连接/事务。原默认SQLite入口继续拥有BEGIN/COMMIT和提交后物品证明；参与者不另开writer、不内部提交，也不发布规划中的UID或在线快照。其余玩法仓储及全实例provider装配仍须迁移。
+
+SQLite与Maria使用明确的静态SQL分支。条件upsert在Maria按同事务的条件UPDATE及缺失才INSERT表达，保留无命中为0的资格、来源幂等及CAS语义，不用无变化ON DUPLICATE更新冒充成功；唯一键竞争仍抛本次事务错误，不重放业务。只有皮肤仓/礼遇两处已知单行无条件upsert接受Maria的2行报告值，普通UPDATE/CAS仍须严格命中1行。原SQLite SQL与普通拒绝恢复路径保留。
+
+新表仍逐列保留源rowid和历史序列。Maria无法将LONGTEXT直接用于复合主键时，以独立rowid为物理主键、完整自然键为唯一约束，来源ID不截断、不替换。促销衔接的部分唯一索引利用原CHECK保证非衔接规则carry键全NULL，映射为同一五列的完整唯一约束；冻结规则不可更新/删除，前驱版本和完整快照仍由触发器验证。季键使用512个Unicode码点、促销作用域键128码点的当前索引预算；导入预检超限保留源并拒绝，不是任意无限长SQLite键的通用映射，正式装配前须确认配置也满足此profile。
+
+定向入口`--selftest-character-write [私有JSON]`覆盖真实建角、共享初装保全、元数据/钱包/共享仓/皮肤/制作/图鉴/限购/持续状态/礼遇/邮件、晚失败回滚、旧角色与共享快照拒绝、普通保存、修理来源幂等和任务条件更新、网吧资格及专用角色建角。规则不可变、衔接唯一与复合FK、整数身份范围另按真实DB验证。全游戏运行和GM兼容不能由这些事务参与者通过推定。
 
 ## 优化顺序与锁合同
+
+当前先完成数据库与逻辑适配；以下独立性能改造后置。
 
 ### 先测量，再缩短关键段
 

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -550,7 +551,7 @@ internal sealed partial class CharacterRepository
         return true;
     }
 
-    static void WriteOverflowMail(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void WriteOverflowMail(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character character, InventoryPlan plan)
     {
         if (plan.OverflowItems.IsEmpty)
@@ -592,84 +593,90 @@ internal sealed partial class CharacterRepository
         delivery.Text, delivery.Gold, delivery.Expires, delivery.Items
     });
 
-    static uint InsertMail(SqliteConnection db, SqliteTransaction tx, MailboxRecipient recipient, ushort senderId, string sender,
+    static uint InsertMail(DbConnection db, DbTransaction tx, MailboxRecipient recipient, ushort senderId, string sender,
         string text, uint gold, long created, long? expires, string? key, string? content)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
             INSERT INTO mailbox_messages(recipient_id,recipient_account,sender_id,sender_name,body,gold,created_at,expires_at,system_mail,delivery_key,delivery_content)
-            VALUES($id,$account,$senderId,$sender,$text,$gold,$created,$expires,$system,$key,$content) RETURNING mail_id;
+            VALUES(@id,@account,@senderId,@sender,@text,@gold,@created,@expires,@system,@key,@content) RETURNING mail_id;
             """;
-        command.Parameters.AddWithValue("$id", recipient.Id);
-        command.Parameters.AddWithValue("$account", recipient.Account);
-        command.Parameters.AddWithValue("$senderId", senderId);
-        command.Parameters.AddWithValue("$sender", sender);
-        command.Parameters.AddWithValue("$text", text);
-        command.Parameters.AddWithValue("$gold", (long)gold);
-        command.Parameters.AddWithValue("$created", created);
-        command.Parameters.AddWithValue("$expires", (object?)expires ?? DBNull.Value);
-        command.Parameters.AddWithValue("$system", key is null ? 0 : 1);
-        command.Parameters.AddWithValue("$key", (object?)key ?? DBNull.Value);
-        command.Parameters.AddWithValue("$content", (object?)content ?? DBNull.Value);
+        DirectoryBind(command, "@id", recipient.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, recipient.Account));
+        DirectoryBind(command, "@senderId", senderId);
+        DirectoryBind(command, "@sender", sender);
+        DirectoryBind(command, "@text", text);
+        DirectoryBind(command, "@gold", (long)gold);
+        DirectoryBind(command, "@created", created);
+        DirectoryBind(command, "@expires", (object?)expires ?? DBNull.Value);
+        DirectoryBind(command, "@system", key is null ? 0 : 1);
+        DirectoryBind(command, "@key", (object?)key ?? DBNull.Value);
+        DirectoryBind(command, "@content", (object?)content ?? DBNull.Value);
         return checked((uint)(long)command.ExecuteScalar()!);
     }
 
-    static InventoryItem HoldMailItem(SqliteConnection db, SqliteTransaction tx, MailboxRecipient recipient,
+    static InventoryItem HoldMailItem(DbConnection db, DbTransaction tx, MailboxRecipient recipient,
         InventoryItem item, string sourceAccount, ushort sourceCharacter)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", recipient.Id);
-        command.Parameters.AddWithValue("$account", recipient.Account);
-        command.Parameters.AddWithValue("$core", JsonSerializer.Serialize(item.Core));
+        DirectoryBind(command, "@id", recipient.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, recipient.Account));
+        DirectoryBind(command, "@core", JsonSerializer.Serialize(item.Core));
         if (item.Uid == 0)
         {
-            command.CommandText = "INSERT INTO character_inventory_items(character_id,account,item_core) VALUES($id,$account,$core) RETURNING item_uid";
+            command.CommandText = "INSERT INTO character_inventory_items(character_id,account,item_core) VALUES(@id,@account,@core) RETURNING item_uid";
             item = item with { Uid = (long)command.ExecuteScalar()! };
             if (item.Avatar is not null || item.Creature is not null)
                 item = item with { Core = item.Core with { Value = checked((int)item.Uid) } };
         }
-        command.Parameters.AddWithValue("$uid", item.Uid);
-        command.Parameters.AddWithValue("$sourceAccount", sourceAccount);
-        command.Parameters.AddWithValue("$sourceCharacter", sourceCharacter);
-        command.Parameters["$core"].Value = JsonSerializer.Serialize(item.Core);
+        DirectoryBind(command, "@uid", item.Uid);
+        DirectoryBind(command, "@sourceAccount", DirectoryText(db, sourceAccount));
+        DirectoryBind(command, "@sourceCharacter", sourceCharacter);
+        command.Parameters["@core"].Value = JsonSerializer.Serialize(item.Core);
         // 新建行的 owner 已是接收者；整件转移只允许原发送者拥有且已脱离真实槽位的 UID。
-        command.CommandText = """
-            UPDATE character_inventory_items SET character_id=$id,account=$account,item_core=$core,updated_at=CURRENT_TIMESTAMP
-            WHERE item_uid=$uid AND ((account=$sourceAccount AND character_id=$sourceCharacter) OR
-              (account=$account AND character_id=$id))
-              AND NOT EXISTS(SELECT 1 FROM character_inventory_slots WHERE item_uid=$uid)
-              AND NOT EXISTS(SELECT 1 FROM character_title_book_slots WHERE item_uid=$uid);
-            """;
+        command.CommandText = (db is SqliteConnection ? """
+            UPDATE character_inventory_items SET character_id=@id,account=@account,item_core=@core,updated_at=CURRENT_TIMESTAMP
+            WHERE item_uid=@uid AND ((account=@sourceAccount AND character_id=@sourceCharacter) OR
+              (account=@account AND character_id=@id))
+              AND NOT EXISTS(SELECT 1 FROM character_inventory_slots WHERE item_uid=@uid)
+              AND NOT EXISTS(SELECT 1 FROM character_title_book_slots WHERE item_uid=@uid);
+            """ : """
+            UPDATE character_inventory_items SET character_id=@id,account=@account,item_core=@core,updated_at=UTC_TIMESTAMP()
+            WHERE item_uid=@uid AND ((account=@sourceAccount AND character_id=@sourceCharacter) OR
+              (account=@account AND character_id=@id))
+              AND NOT EXISTS(SELECT 1 FROM character_inventory_slots WHERE item_uid=@uid)
+              AND NOT EXISTS(SELECT 1 FROM character_title_book_slots WHERE item_uid=@uid);
+            """);
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("邮件转移实例失去所有权或仍位于库存");
         if (item.Avatar is not null)
         {
-            command.Parameters.AddWithValue("$detail", JsonSerializer.Serialize(item.Avatar));
-            command.CommandText = "INSERT INTO inventory_avatar_details(item_uid,detail) VALUES($uid,$detail) ON CONFLICT(item_uid) DO UPDATE SET detail=excluded.detail";
+            DirectoryBind(command, "@detail", JsonSerializer.Serialize(item.Avatar));
+            command.CommandText = (db is SqliteConnection ? "INSERT INTO inventory_avatar_details(item_uid,detail) VALUES(@uid,@detail) ON CONFLICT(item_uid) DO UPDATE SET detail=excluded.detail" : "INSERT INTO inventory_avatar_details(item_uid,detail) VALUES(@uid,@detail) ON DUPLICATE KEY UPDATE detail=VALUES(detail)");
             command.ExecuteNonQuery();
         }
         if (item.Creature is not null)
         {
-            command.Parameters.AddWithValue("$detail", JsonSerializer.Serialize(item.Creature));
-            command.CommandText = "INSERT INTO inventory_creature_details(item_uid,detail) VALUES($uid,$detail) ON CONFLICT(item_uid) DO UPDATE SET detail=excluded.detail";
+            DirectoryBind(command, "@detail", JsonSerializer.Serialize(item.Creature));
+            command.CommandText = (db is SqliteConnection ? "INSERT INTO inventory_creature_details(item_uid,detail) VALUES(@uid,@detail) ON CONFLICT(item_uid) DO UPDATE SET detail=excluded.detail" : "INSERT INTO inventory_creature_details(item_uid,detail) VALUES(@uid,@detail) ON DUPLICATE KEY UPDATE detail=VALUES(detail)");
             command.ExecuteNonQuery();
         }
         return item;
     }
 
-    static void InsertMailAttachment(SqliteConnection db, SqliteTransaction tx, uint id, int ordinal, long sourceUid, InventoryItem item)
+    static void InsertMailAttachment(DbConnection db, DbTransaction tx, uint id, int ordinal, long sourceUid, InventoryItem item)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "INSERT INTO mailbox_attachments(mail_id,ordinal,item_uid,source_uid,source_list,source_slot) VALUES($mail,$ordinal,$uid,$source,$list,$slot)";
-        command.Parameters.AddWithValue("$mail", id);
-        command.Parameters.AddWithValue("$ordinal", ordinal);
-        command.Parameters.AddWithValue("$uid", item.Uid);
-        command.Parameters.AddWithValue("$source", sourceUid);
-        command.Parameters.AddWithValue("$list", (byte)item.Position.List);
-        command.Parameters.AddWithValue("$slot", item.Position.Index);
+        command.CommandText = "INSERT INTO mailbox_attachments(mail_id,ordinal,item_uid,source_uid,source_list,source_slot) VALUES(@mail,@ordinal,@uid,@source,@list,@slot)";
+        DirectoryBind(command, "@mail", id);
+        DirectoryBind(command, "@ordinal", ordinal);
+        DirectoryBind(command, "@uid", item.Uid);
+        DirectoryBind(command, "@source", sourceUid);
+        DirectoryBind(command, "@list", (byte)item.Position.List);
+        DirectoryBind(command, "@slot", item.Position.Index);
         command.ExecuteNonQuery();
     }
 
@@ -685,18 +692,18 @@ internal sealed partial class CharacterRepository
             throw new InvalidOperationException("已领取或到期的邮件实例仍被库存引用");
     }
 
-    static void AuditMail(SqliteConnection db, SqliteTransaction tx, uint mailId, string account, ushort id, long generation, string action, long now, object assets)
+    static void AuditMail(DbConnection db, DbTransaction tx, uint mailId, string account, ushort id, long generation, string action, long now, object assets)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "INSERT INTO mailbox_audit_log(mail_id,account,character_id,generation,action_name,created_at,assets) VALUES($mail,$account,$id,$generation,$action,$now,$assets)";
-        command.Parameters.AddWithValue("$mail", mailId);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$generation", generation);
-        command.Parameters.AddWithValue("$action", action);
-        command.Parameters.AddWithValue("$now", now);
-        command.Parameters.AddWithValue("$assets", JsonSerializer.Serialize(assets));
+        command.CommandText = "INSERT INTO mailbox_audit_log(mail_id,account,character_id,generation,action_name,created_at,assets) VALUES(@mail,@account,@id,@generation,@action,@now,@assets)";
+        DirectoryBind(command, "@mail", mailId);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@id", id);
+        DirectoryBind(command, "@generation", generation);
+        DirectoryBind(command, "@action", action);
+        DirectoryBind(command, "@now", now);
+        DirectoryBind(command, "@assets", JsonSerializer.Serialize(assets));
         command.ExecuteNonQuery();
     }
 }

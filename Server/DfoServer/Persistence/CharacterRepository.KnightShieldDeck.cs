@@ -21,15 +21,15 @@ internal sealed partial class CharacterRepository
         return state;
     }
 
-    static void WriteKnightShieldDeck(SqliteConnection db, SqliteTransaction tx, string account, ushort id, KnightShieldDeck state)
+    static void WriteKnightShieldDeck(DbConnection db, DbTransaction tx, string account, ushort id, KnightShieldDeck state)
     {
         state.Validate();
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "UPDATE characters SET knight_shield_deck=$state WHERE id=$id AND account=$account";
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$state", JsonSerializer.Serialize(state.Items));
+        command.CommandText = "UPDATE characters SET knight_shield_deck=@state WHERE id=@id AND account=@account";
+        DirectoryBind(command, "@id", id);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@state", JsonSerializer.Serialize(state.Items));
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("守护者盾牌保存角色归属已变化");
     }
 }

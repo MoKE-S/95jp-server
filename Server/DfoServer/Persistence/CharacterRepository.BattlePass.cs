@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.BattlePass;
@@ -105,7 +106,7 @@ internal sealed partial class CharacterRepository
             return new BattlePassRewardCommit(character, state);
         });
 
-    static BattlePassSeasonState ReadBattlePassState(SqliteConnection db, SqliteTransaction tx, string account, string season)
+    static BattlePassSeasonState ReadBattlePassState(DbConnection db, DbTransaction tx, string account, string season)
     {
         long experience, revision;
         byte passType;
@@ -114,10 +115,10 @@ internal sealed partial class CharacterRepository
             command.Transaction = tx;
             command.CommandText = """
                 SELECT total_experience,pass_type,revision FROM account_battle_pass_seasons
-                WHERE account=$account AND season_key=$season
+                WHERE account=@account AND season_key=@season
                 """;
-            command.Parameters.AddWithValue("$account", account);
-            command.Parameters.AddWithValue("$season", season);
+            DirectoryBind(command, "@account", DirectoryText(db, account));
+            DirectoryBind(command, "@season", season);
             using var reader = command.ExecuteReader();
             if (!reader.Read()) throw new BattlePassRewardChangedException();
             experience = reader.GetInt64(0);
@@ -128,9 +129,9 @@ internal sealed partial class CharacterRepository
         using (var command = db.CreateCommand())
         {
             command.Transaction = tx;
-            command.CommandText = "SELECT level,track FROM account_battle_pass_claims WHERE account=$account AND season_key=$season";
-            command.Parameters.AddWithValue("$account", account);
-            command.Parameters.AddWithValue("$season", season);
+            command.CommandText = "SELECT level,track FROM account_battle_pass_claims WHERE account=@account AND season_key=@season";
+            DirectoryBind(command, "@account", DirectoryText(db, account));
+            DirectoryBind(command, "@season", season);
             using var reader = command.ExecuteReader();
             while (reader.Read()) claims.Add(new(checked((byte)reader.GetInt64(1)), reader.GetInt32(0)));
         }

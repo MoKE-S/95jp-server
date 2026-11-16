@@ -44,7 +44,6 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
         using var db = database.Open();
         return DirectoryNameExists(db, null, name);
     }
-
     public Character Create(AccountOwners.Lease owner, NewCharacter character) => owner.Execute(() =>
     {
         character.Validate();
@@ -55,78 +54,11 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.Create");
         using var transaction = write.Transaction;
-        CheckPvpPrivateCreation(db,transaction,owner.Account,character);
-        using var command = db.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = "SELECT slot FROM characters WHERE account=$account ORDER BY slot";
-        command.Parameters.AddWithValue("$account", owner.Account);
-        var occupied = new bool[ReadAccountWallet(db, owner.Account, transaction).CharacterSlotCapacity];
-        using (var reader = command.ExecuteReader())
-            while (reader.Read())
-                occupied[reader.GetInt32(0)] = true;
-        // 删除不改变其他角色的槽位；连续建角必须复用真正的空槽。
-        int slot = Array.FindIndex(occupied, value => !value);
-        if (slot < 0)
-            throw new InvalidDataException("Character slots full");
-        ushort id = InsertDirectory(db, transaction, owner.Account, slot, character);
-        var activeQuests = character.ActiveMainQuests.Select(quest => quest with
-        {
-            AcceptanceId = quest.AcceptanceId == Guid.Empty ? Guid.NewGuid() : quest.AcceptanceId
-        }).ToArray();
-        InsertInitialProgress(db, transaction, id, character.CompletedQuests, character.Skills, activeQuests);
-
-        WriteLearning(db, transaction, id, character.InitialLearning);
-        CreateDungeonState(db, transaction, owner.Account, id, character.DungeonState);
-        CreateTutorial(db, transaction, owner.Account, id, character.Tutorial);
-        if (character.DungeonState is not null) CreateFatigue(db, transaction, owner.Account, id);
-        // 新角色的初始经验不进冒险团；里程从当前有效位置起算，之后只累计本角色真实获得的经验。
-        if (adventureCatalog is not null && growthCatalog is not null)
-        {
-            command.Parameters.Clear();
-            command.Parameters.AddWithValue("$id", id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$position", checked((long)EffectivePosition(character.Level, character.InitialLearning.Experience)));
-            command.CommandText = "INSERT INTO character_adventure_credits(character_id,account,baseline_experience,position_experience) VALUES($id,$account,$position,$position) ON CONFLICT(character_id) DO NOTHING";
-            command.ExecuteNonQuery();
-        }
-        var learning = ReadLearning(db, id, transaction);
-        var fatigue = ReadFatigue(db, id, transaction);
-        // 新角色尚无实体；读取同账号已有仓库后合入角色初始物品，不能重写共享资产。
-        var before = ReadInventory(db, id, transaction) with { Gold = 0 };
-        var initial = character.Inventory with { AccountWallet = before.AccountWallet, AccountCargo = before.AccountCargo,
-            AccountSkins = before.AccountSkins,
-            ShopPurchases = before.ShopPurchases, EpicPieces = before.EpicPieces, Items = character.Inventory.Items.AddRange(before.Items) };
-        var plan = new InventoryPlan(before, initial, "character_starter");
-        var inventory = WriteInventory(db, transaction, owner, id, plan, initial);
-        WriteItemMakingSkills(db, transaction, id, owner.Account, plan);
-        WriteKnightShieldDeck(db, transaction, owner.Account, id, inventory.ShieldDeck);
-        WritePrivilegeService(db, transaction, owner.Account, id, inventory.PrivilegeService);
-        inventory = WriteWallet(db, transaction, owner, id, plan, inventory);
-        inventory = WriteCargo(db, transaction, owner, id, plan, inventory);
-        WritePvpPrivateCreation(db,transaction,owner.Account,id,character);
-        var accountQuests = ReadAccountQuests(db, id, transaction);
-        var itemRead = ReadInventoryItemRevision(db, transaction, owner.Account, id);
+        var created = CreateInTransaction(db, transaction, owner, character);
+        var itemRead = ReadInventoryItemRevision(db, transaction, owner.Account, created.Id);
         transaction.Commit();
-        RememberInventoryItems(inventory, itemRead);
-        return new Character(id, checked((ushort)slot), character.Name, 0, character.Position, character.Return)
-        {
-            PvpPrivate = character.PvpPrivateCreation is {} privateCreation ? new(privateCreation.RecreateDays) : null,
-            Job = character.Job,
-            GrowType = character.GrowType,
-            Level = character.Level,
-            EquipmentSlotFlags = character.EquipmentSlotFlags,
-            AcceptedStoryLevel = character.AcceptedStoryLevel,
-            CompletedQuests = [.. character.CompletedQuests],
-            AccountCompletedQuests = accountQuests.Completed,
-            AccountQuestAnswers = accountQuests.Answers,
-            AccountQuestDailyClaims = accountQuests.Daily,
-            Skills = [.. character.Skills],
-            ActiveMainQuests = activeQuests,
-            Learning = learning,
-            Inventory = inventory,
-            DungeonState = character.DungeonState,
-            Fatigue = fatigue
-        };
+        RememberInventoryItems(created.Inventory, itemRead);
+        return created;
     });
     public Character Save(AccountOwners.Lease owner, Character expected, Location position, Location? returnPoint, InventoryPlan? inventory = null) => owner.Execute(() =>
     {
@@ -138,7 +70,7 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
         return result;
     });
 
-    Character SaveInTransaction(SqliteConnection db, SqliteTransaction transaction, AccountOwners.Lease owner,
+    internal Character SaveInTransaction(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
         Character expected, Location position, Location? returnPoint, InventoryPlan? inventory)
     {
         if (inventory is not null) expected = CommitInventoryInTransaction(db, transaction, owner, expected, inventory);
@@ -152,13 +84,13 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            UPDATE characters SET revision=revision+1,town=$town,area=$area,x=$x,y=$y,direction=$direction,
-              return_town=$rtown,return_area=$rarea,return_x=$rx,return_y=$ry,return_direction=$rdirection
-            WHERE id=$id AND account=$account AND revision=$revision;
+            UPDATE characters SET revision=revision+1,town=@town,area=@area,x=@x,y=@y,direction=@direction,
+              return_town=@rtown,return_area=@rarea,return_x=@rx,return_y=@ry,return_direction=@rdirection
+            WHERE id=@id AND account=@account AND revision=@revision;
             """;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
+        DirectoryBind(command, "@id", expected.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@revision", expected.Revision);
         Bind(command, "", position);
         Bind(command, "r", returnPoint);
         if (command.ExecuteNonQuery() != 1)

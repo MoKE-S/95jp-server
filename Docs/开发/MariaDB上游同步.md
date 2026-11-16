@@ -2,7 +2,7 @@
 
 # MariaDB方案的上游逻辑迁入
 
-MariaDB任务分支为`server-MariaDB`。SQLite主开发分支计划改名为`server-master-sqlite`；读取远端实际ref后再固定同步输入，未改名前仍按已确认的原ref取同一提交。主分支改名不由迁移任务代办。
+MariaDB任务分支为`server-MariaDB`。SQLite主开发分支为`server-master-sqlite`；读取远端实际ref后固定每次同步输入，保留各自提交历史。
 
 本页约束[MariaDB迁移设计](MariaDB迁移设计.md)实现后的持续维护，当前只有账号、角色目录和任务/技能进度、领奖记录、角色附属状态及学习/契约及钱包/材料的隔离候选，尚无完整MariaDB游戏运行候选。保留上游Git历史、SQLite迁移编号和领域/协议语义；MariaDB改动集中于Persistence装配、显式方言、物理schema及工具，减少后续上游合并冲突。
 

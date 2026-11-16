@@ -64,6 +64,21 @@ public partial class MainWindow : Window
         {
             LoadRememberedAccount();
             using var settings = JsonDocument.Parse(File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "launcher-settings.json"))); var profile = settings.RootElement;
+            _portableClient = profile.TryGetProperty("portableClient", out var portable) && portable.ValueKind == JsonValueKind.True;
+            if (_portableClient)
+            {
+                var found = ClientLocator95.Find(_originDirectory, ClientLocator95.ReadRemembered(ClientLocationPath));
+                if (found is null)
+                {
+                    ClientPath.Text = "";
+                    StatusText.Text = "请选择客户端文件夹；登录器可与客户端放在一起或相邻目录。";
+                    PluginSummary.Text = "请先选择客户端";
+                    return;
+                }
+                await BindPortableClientAsync(found);
+                return;
+            }
+
             ClientPath.Text = profile.GetProperty("clientDirectory").GetString(); GameHost.Text = profile.GetProperty("gameHost").GetString(); DirectoryPort.Text = profile.GetProperty("directoryPort").ToString(); GeometryUri.Text = profile.GetProperty("geometryUri").GetString();
             _nativePort = profile.GetProperty("nativePort").GetInt32(); _webPort = profile.GetProperty("webPort").GetInt32();
             // A/B 副本身份只来自部署 JSON 的可选字段，不从标题或路径猜。
@@ -95,7 +110,7 @@ public partial class MainWindow : Window
             PluginListPanel.Children.Clear();
             PluginSummary.Text = "插件清单暂不可用";
             // 后台尚未提供 plugins（核心未就绪）时如实提示，不显示假的已启用状态，也不影响登录/注册/准备。
-            PluginMessage.Text = "后台暂未提供插件清单（" + ex.Message + "），登录与注册不受影响；可稍后重新读取。";
+            PluginMessage.Text = "读取插件清单未完成：" + ex.Message + "。请确认客户端目录，或修正后重新读取。";
         }
         finally { UpdateButtons(); }
     }
@@ -234,7 +249,7 @@ public partial class MainWindow : Window
         var locked = !_ready || _busy;
         UpdateAccountButtons(locked);
         ReloadPluginsButton.IsEnabled = !locked;
-        ChangePathButton.IsEnabled = !locked && !_owned;
+        ChangePathButton.IsEnabled = !_busy && !_owned;
         NavPluginsButton.IsEnabled = !locked;
         AccountBox.IsEnabled = PasswordInput.IsEnabled = RememberAccount.IsEnabled = !locked;
         RegisterAccountBox.IsEnabled = RegisterPasswordBox.IsEnabled = RegisterConfirmBox.IsEnabled = !locked;
@@ -309,11 +324,13 @@ public partial class MainWindow : Window
         else if (_registerPage) { if (RegisterButton.IsEnabled) RegisterClick(sender, new RoutedEventArgs()); }
         else if (LaunchButton.IsEnabled) LaunchClick(sender, new RoutedEventArgs());
     }
-    private void ChangePathClick(object sender, RoutedEventArgs e)
+    private async void ChangePathClick(object sender, RoutedEventArgs e)
     {
         if (_busy || _owned) return;
-        var dialog = new OpenFolderDialog { Title = "选择此登录器对应的客户端目录", InitialDirectory = ClientPath.Text };
-        if (dialog.ShowDialog(this) == true) ClientPath.Text = dialog.FolderName;
+        var dialog = new OpenFolderDialog { Title = "选择魔界大战客户端文件夹", InitialDirectory = Directory.Exists(ClientPath.Text) ? ClientPath.Text : _originDirectory };
+        if (dialog.ShowDialog(this) != true) return;
+        if (_portableClient) await SelectPortableClientAsync(dialog.FolderName);
+        else ClientPath.Text = dialog.FolderName;
     }
     private void MinimizeClick(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;
     private void CloseClick(object sender, RoutedEventArgs e) => Close();

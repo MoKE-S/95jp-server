@@ -3,7 +3,7 @@ param([string]$OutputDirectory = (Join-Path $PSScriptRoot 'out/single'), [string
 $ErrorActionPreference = 'Stop'
 $singlePayload = Join-Path $OutputDirectory 'payload'
 foreach ($project in @('Dfo95.Launcher.Host','Dfo95.Launcher')) {
-    & dotnet publish (Join-Path $PSScriptRoot "src/$project/$project.csproj") -c Release -r win-x64 --self-contained true -o $singlePayload --nologo -m:1
+    & dotnet publish (Join-Path $PSScriptRoot "src/$project/$project.csproj") -c Release -r win-x64 --self-contained true -p:DebugType=None -p:DebugSymbols=false -o $singlePayload --nologo -m:1
     if ($LASTEXITCODE -ne 0) { throw "单程序内核构建失败：$project" }
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'LICENSE') -Destination $singlePayload

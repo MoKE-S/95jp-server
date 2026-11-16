@@ -33,7 +33,7 @@ internal sealed partial class CharacterRepository
         return book;
     }
 
-    static InventorySnapshot WriteEpicPieces(SqliteConnection db, SqliteTransaction transaction, AccountOwners.Lease owner,
+    static InventorySnapshot WriteEpicPieces(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
         ushort characterId, InventorySnapshot before, InventorySnapshot after, string reason)
     {
         var old = before.EpicPieces;
@@ -45,29 +45,29 @@ internal sealed partial class CharacterRepository
         string rawCounts = JsonSerializer.Serialize(book.Counts);
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", old.Revision);
-        command.Parameters.AddWithValue("$hash", book.OrderHash);
-        command.Parameters.AddWithValue("$counts", rawCounts);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@revision", old.Revision);
+        DirectoryBind(command, "@hash", book.OrderHash);
+        DirectoryBind(command, "@counts", rawCounts);
         command.CommandText = old.Counts.IsEmpty ?
-            "INSERT INTO account_epic_books(account,revision,order_hash,counts) VALUES($account,1,$hash,$counts)" :
-            "UPDATE account_epic_books SET revision=revision+1,counts=$counts WHERE account=$account AND revision=$revision AND order_hash=$hash";
+            "INSERT INTO account_epic_books(account,revision,order_hash,counts) VALUES(@account,1,@hash,@counts)" :
+            "UPDATE account_epic_books SET revision=revision+1,counts=@counts WHERE account=@account AND revision=@revision AND order_hash=@hash";
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("账号史诗图鉴版本变化");
         foreach (int index in old.ChangedIndexes(book))
         {
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$id", characterId);
-            command.Parameters.AddWithValue("$generation", owner.Generation);
-            command.Parameters.AddWithValue("$action", reason);
-            command.Parameters.AddWithValue("$hash", book.OrderHash);
-            command.Parameters.AddWithValue("$index", index);
-            command.Parameters.AddWithValue("$before", old.Get(index));
-            command.Parameters.AddWithValue("$after", book.Get(index));
+            DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+            DirectoryBind(command, "@id", characterId);
+            DirectoryBind(command, "@generation", owner.Generation);
+            DirectoryBind(command, "@action", reason);
+            DirectoryBind(command, "@hash", book.OrderHash);
+            DirectoryBind(command, "@index", index);
+            DirectoryBind(command, "@before", old.Get(index));
+            DirectoryBind(command, "@after", book.Get(index));
             command.CommandText = """
                 INSERT INTO epic_piece_audit_log(account,character_id,generation,action_name,order_hash,piece_index,count_before,count_after)
-                VALUES($account,$id,$generation,$action,$hash,$index,$before,$after);
+                VALUES(@account,@id,@generation,@action,@hash,@index,@before,@after);
                 """;
             command.ExecuteNonQuery();
         }

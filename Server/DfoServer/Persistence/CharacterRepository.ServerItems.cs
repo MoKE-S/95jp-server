@@ -79,12 +79,12 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("全局物品周期状态缺失") : ServerItemUsageState.Empty;
         state.Validate(); return state;
     }
-    static void WriteServerItems(SqliteConnection db, SqliteTransaction tx, ushort id, ServerItemUsageState state)
+    static void WriteServerItems(DbConnection db, DbTransaction tx, ushort id, ServerItemUsageState state)
     {
         state.Validate();
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "INSERT INTO character_server_item_usage(character_id,state_json) VALUES($id,$state) ON CONFLICT(character_id) DO UPDATE SET state_json=excluded.state_json";
-        query.Parameters.AddWithValue("$id", id); query.Parameters.AddWithValue("$state", JsonSerializer.Serialize(state)); query.ExecuteNonQuery();
+        query.CommandText = (db is SqliteConnection ? "INSERT INTO character_server_item_usage(character_id,state_json) VALUES(@id,@state) ON CONFLICT(character_id) DO UPDATE SET state_json=excluded.state_json" : "INSERT INTO character_server_item_usage(character_id,state_json) VALUES(@id,@state) ON DUPLICATE KEY UPDATE state_json=VALUES(state_json)");
+        DirectoryBind(query, "@id", id); DirectoryBind(query, "@state", JsonSerializer.Serialize(state)); query.ExecuteNonQuery();
     }
     public ImmutableDictionary<int, AccountItemRefillState> ReadAccountItemRefills(AccountOwners.Lease owner) => owner.Execute(() =>
     {
@@ -95,7 +95,7 @@ internal sealed partial class CharacterRepository
         while (reader.Read()) rows.Add(reader.GetInt32(0), new(reader.GetInt32(1), checked((ushort)reader.GetInt32(2)), reader.GetBoolean(3)));
         return rows.ToImmutable();
     });
-    static void WriteAccountItemRefills(SqliteConnection db, SqliteTransaction tx, string account, ushort characterId, ImmutableArray<AccountItemRefillClaim> claims)
+    static void WriteAccountItemRefills(DbConnection db, DbTransaction tx, string account, ushort characterId, ImmutableArray<AccountItemRefillClaim> claims)
     {
         foreach (var claim in claims)
         {
@@ -105,22 +105,22 @@ internal sealed partial class CharacterRepository
                     (after.CharacterId != before.CharacterId || before.Completed || !after.Completed)))
                 throw new InvalidDataException("账号补给日戳或首个领取角色无效");
             using var query = db.CreateCommand(); query.Transaction = tx;
-            query.CommandText = "SELECT service_day,character_id,completed FROM account_server_item_refills WHERE account=$account AND item_id=$item";
-            query.Parameters.AddWithValue("$account", account); query.Parameters.AddWithValue("$item", claim.ItemId);
+            query.CommandText = "SELECT service_day,character_id,completed FROM account_server_item_refills WHERE account=@account AND item_id=@item";
+            DirectoryBind(query, "@account", DirectoryText(db, account)); DirectoryBind(query, "@item", claim.ItemId);
             using (var reader = query.ExecuteReader())
             {
                 AccountItemRefillState? actual = reader.Read() ? new(reader.GetInt32(0), checked((ushort)reader.GetInt32(1)), reader.GetBoolean(2)) : null;
                 if (actual != claim.Before) throw new InvalidOperationException("账号补给已被其它角色领取");
             }
-            query.Parameters.AddWithValue("$day", after.Day);
-            query.Parameters.AddWithValue("$character", after.CharacterId);
-            query.Parameters.AddWithValue("$completed", after.Completed ? 1 : 0);
-            query.CommandText = """
+            DirectoryBind(query, "@day", after.Day);
+            DirectoryBind(query, "@character", after.CharacterId);
+            DirectoryBind(query, "@completed", after.Completed ? 1 : 0);
+            query.CommandText = (db is SqliteConnection ? """
                 INSERT INTO account_server_item_refills(account,item_id,service_day,character_id,completed)
-                VALUES($account,$item,$day,$character,$completed)
+                VALUES(@account,@item,@day,@character,@completed)
                 ON CONFLICT(account,item_id) DO UPDATE SET service_day=excluded.service_day,
                   character_id=excluded.character_id,completed=excluded.completed
-                """;
+                """ : "INSERT INTO account_server_item_refills(account,item_id,service_day,character_id,completed) VALUES(@account,@item,@day,@character,@completed) ON DUPLICATE KEY UPDATE service_day=VALUES(service_day), character_id=VALUES(character_id),completed=VALUES(completed)");
             query.ExecuteNonQuery();
         }
     }

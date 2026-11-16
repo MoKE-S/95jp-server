@@ -44,41 +44,41 @@ internal sealed partial class CharacterRepository : IPrivilegeServiceRoster
         return state;
     }
 
-    static void WritePrivilegeService(SqliteConnection db, SqliteTransaction transaction, string account, ushort id,
+    static void WritePrivilegeService(DbConnection db, DbTransaction transaction, string account, ushort id,
         PrivilegeServiceState state)
     {
         state.Validate();
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
+        DirectoryBind(command, "@id", id);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
         if (state == PrivilegeServiceState.Empty)
         {
             command.CommandText = """
-                DELETE FROM character_privilege_service WHERE character_id=$id
-                AND EXISTS(SELECT 1 FROM characters WHERE id=$id AND account=$account);
+                DELETE FROM character_privilege_service WHERE character_id=@id
+                AND EXISTS(SELECT 1 FROM characters WHERE id=@id AND account=@account);
                 """;
             command.ExecuteNonQuery();
             return;
         }
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO character_privilege_service(character_id,started_at,expires_at,purchase_season,reward_season,
                 last_login_day,login_days,daily_claim_day,claimed_milestones)
-            SELECT id,$started,$expires,$purchaseSeason,$rewardSeason,$day,$days,$claimed,$milestones
-            FROM characters WHERE id=$id AND account=$account
+            SELECT id,@started,@expires,@purchaseSeason,@rewardSeason,@day,@days,@claimed,@milestones
+            FROM characters WHERE id=@id AND account=@account
             ON CONFLICT(character_id) DO UPDATE SET started_at=excluded.started_at,expires_at=excluded.expires_at,
                 purchase_season=excluded.purchase_season,reward_season=excluded.reward_season,
                 last_login_day=excluded.last_login_day,login_days=excluded.login_days,
                 daily_claim_day=excluded.daily_claim_day,claimed_milestones=excluded.claimed_milestones;
-            """;
-        command.Parameters.AddWithValue("$started", state.StartedAt);
-        command.Parameters.AddWithValue("$expires", state.ExpiresAt);
-        command.Parameters.AddWithValue("$purchaseSeason", state.PurchaseSeason);
-        command.Parameters.AddWithValue("$rewardSeason", state.RewardSeason);
-        command.Parameters.AddWithValue("$day", state.LastLoginDay);
-        command.Parameters.AddWithValue("$days", state.LoginDays);
-        command.Parameters.AddWithValue("$claimed", state.DailyClaimDay);
-        command.Parameters.AddWithValue("$milestones", (long)state.ClaimedMilestones);
-        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("礼遇特权角色归属已变化");
+            """ : "INSERT INTO character_privilege_service(character_id,started_at,expires_at,purchase_season,reward_season, last_login_day,login_days,daily_claim_day,claimed_milestones) SELECT id,@started,@expires,@purchaseSeason,@rewardSeason,@day,@days,@claimed,@milestones FROM characters WHERE id=@id AND account=@account ON DUPLICATE KEY UPDATE started_at=VALUES(started_at),expires_at=VALUES(expires_at), purchase_season=VALUES(purchase_season),reward_season=VALUES(reward_season), last_login_day=VALUES(last_login_day),login_days=VALUES(login_days), daily_claim_day=VALUES(daily_claim_day),claimed_milestones=VALUES(claimed_milestones)");
+        DirectoryBind(command, "@started", state.StartedAt);
+        DirectoryBind(command, "@expires", state.ExpiresAt);
+        DirectoryBind(command, "@purchaseSeason", state.PurchaseSeason);
+        DirectoryBind(command, "@rewardSeason", state.RewardSeason);
+        DirectoryBind(command, "@day", state.LastLoginDay);
+        DirectoryBind(command, "@days", state.LoginDays);
+        DirectoryBind(command, "@claimed", state.DailyClaimDay);
+        DirectoryBind(command, "@milestones", (long)state.ClaimedMilestones);
+        if (!SingleUpsert(db, command.ExecuteNonQuery())) throw new InvalidOperationException("礼遇特权角色归属已变化");
     }
 }

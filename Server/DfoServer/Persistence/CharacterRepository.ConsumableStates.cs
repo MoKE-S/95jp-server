@@ -24,19 +24,19 @@ internal sealed partial class CharacterRepository
         return rows.ToImmutable();
     }
 
-    static void WriteConsumableStates(SqliteConnection db, SqliteTransaction tx, string account, ushort id,
+    static void WriteConsumableStates(DbConnection db, DbTransaction tx, string account, ushort id,
         ImmutableArray<ConsumableState> rows)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "DELETE FROM character_consumable_states WHERE character_id=$id AND account=$account";
-        command.Parameters.AddWithValue("$id", id); command.Parameters.AddWithValue("$account", account);
+        command.CommandText = "DELETE FROM character_consumable_states WHERE character_id=@id AND account=@account";
+        DirectoryBind(command, "@id", id); DirectoryBind(command, "@account", DirectoryText(db, account));
         command.ExecuteNonQuery();
-        command.CommandText = "INSERT INTO character_consumable_states(character_id,account,kind,item_id,until_ms,maintenance,cool_group) VALUES($id,$account,$kind,$item,$until,$maintenance,$group)";
-        var kind = command.Parameters.Add("$kind", SqliteType.Integer);
-        var item = command.Parameters.Add("$item", SqliteType.Integer);
-        var until = command.Parameters.Add("$until", SqliteType.Integer);
-        var maintenance = command.Parameters.Add("$maintenance", SqliteType.Integer);
-        var group = command.Parameters.Add("$group", SqliteType.Integer);
+        command.CommandText = "INSERT INTO character_consumable_states(character_id,account,kind,item_id,until_ms,maintenance,cool_group) VALUES(@id,@account,@kind,@item,@until,@maintenance,@group)";
+        var kind = IntegerParameter(command, "@kind");
+        var item = IntegerParameter(command, "@item");
+        var until = IntegerParameter(command, "@until");
+        var maintenance = IntegerParameter(command, "@maintenance");
+        var group = IntegerParameter(command, "@group");
         foreach (var row in rows)
         {
             kind.Value = (byte)row.Kind; item.Value = row.ItemId; until.Value = row.UntilMilliseconds;

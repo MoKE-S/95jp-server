@@ -389,7 +389,7 @@ internal sealed partial class CharacterRepository
     /// <see cref="AuctionListingRepository.RegisterListing"/> 的「背包 + 挂牌同事务」）。
     /// 同程序集内可见是为了让同一库文件的其它仓储复用这一份唯一实现，而不是各自另写一套扣减 SQL。
     /// </summary>
-    internal Character CommitInventoryInTransaction(SqliteConnection db, SqliteTransaction transaction, AccountOwners.Lease owner,
+    internal Character CommitInventoryInTransaction(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
         Character expected, InventoryPlan plan, IReadOnlySet<long>? retained = null, IReadOnlyDictionary<long, InventoryItem>? incoming = null)
     {
         ValidateInventoryPlan(expected, plan);
@@ -398,7 +398,7 @@ internal sealed partial class CharacterRepository
     }
 
     // 复用调用方在同一事务内刚读取的完整角色，避免联合提交重复装载。
-    Character CommitInventoryInTransaction(SqliteConnection db, SqliteTransaction transaction, AccountOwners.Lease owner,
+    Character CommitInventoryInTransaction(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
         Character current, Character expected, InventoryPlan plan, IReadOnlySet<long>? retained = null,
         IReadOnlyDictionary<long, InventoryItem>? incoming = null)
     {
@@ -419,9 +419,9 @@ internal sealed partial class CharacterRepository
                 throw new InventoryQualificationExpiredException();
             using var rename = db.CreateCommand();
             rename.Transaction = transaction;
-            rename.CommandText = "INSERT OR IGNORE INTO character_rename_pending(character_id,account,source_uid) VALUES($id,$account,0)";
-            rename.Parameters.AddWithValue("$id", current.Id);
-            rename.Parameters.AddWithValue("$account", owner.Account);
+            rename.CommandText = (db is SqliteConnection ? "INSERT OR IGNORE INTO character_rename_pending(character_id,account,source_uid) VALUES(@id,@account,0)" : "INSERT INTO character_rename_pending(character_id,account,source_uid) SELECT @id,@account,0 WHERE NOT EXISTS(SELECT 1 FROM character_rename_pending WHERE character_id=@id)");
+            DirectoryBind(rename, "@id", current.Id);
+            DirectoryBind(rename, "@account", DirectoryText(db, owner.Account));
             if (rename.ExecuteNonQuery() != 1) throw new InventoryQualificationExpiredException();
         }
         CommitGuildHongbaoPurchase(db, transaction, current, plan);
@@ -430,42 +430,42 @@ internal sealed partial class CharacterRepository
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            UPDATE characters SET revision=revision+1,gold=$gold,inventory_expansion=$expansion,avatar_expansion=$avatarExpansion,devil_usage=$devil,daily_booster_usage=$dailyBooster,weapon_skin_state=$weaponSkin,avatar_preset_state=$avatarPreset,npc_favor=$npcFavor,stamina_until=$stamina,equipment_slot_flags=$equipmentSlots,clone_title_item_id=$cloneTitle
-            WHERE id=$id AND account=$account AND revision=$revision AND equipment_slot_flags=$equipmentSlotsBefore AND clone_title_item_id=$cloneTitleBefore;
+            UPDATE characters SET revision=revision+1,gold=@gold,inventory_expansion=@expansion,avatar_expansion=@avatarExpansion,devil_usage=@devil,daily_booster_usage=@dailyBooster,weapon_skin_state=@weaponSkin,avatar_preset_state=@avatarPreset,npc_favor=@npcFavor,stamina_until=@stamina,equipment_slot_flags=@equipmentSlots,clone_title_item_id=@cloneTitle
+            WHERE id=@id AND account=@account AND revision=@revision AND equipment_slot_flags=@equipmentSlotsBefore AND clone_title_item_id=@cloneTitleBefore;
             """;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
-        command.Parameters.AddWithValue("$gold", (long)plan.After.Gold);
-        command.Parameters.AddWithValue("$expansion", plan.After.Expansion);
-        command.Parameters.AddWithValue("$avatarExpansion", plan.After.AvatarExpansion);
-        command.Parameters.AddWithValue("$devil", System.Text.Json.JsonSerializer.Serialize(plan.After.DevilUses));
-        command.Parameters.AddWithValue("$dailyBooster", JsonSerializer.Serialize(plan.After.DailyBoosterUses));
-        command.Parameters.AddWithValue("$weaponSkin", JsonSerializer.Serialize(plan.After.Skins));
-        command.Parameters.AddWithValue("$avatarPreset", JsonSerializer.Serialize(plan.After.AvatarPresets));
-        command.Parameters.AddWithValue("$npcFavor", JsonSerializer.Serialize(plan.After.NpcFavor));
-        command.Parameters.AddWithValue("$stamina", plan.After.StaminaUntil);
-        command.Parameters.AddWithValue("$equipmentSlots", plan.EquipmentSlotFlagsAfter ?? current.EquipmentSlotFlags);
-        command.Parameters.AddWithValue("$equipmentSlotsBefore", current.EquipmentSlotFlags);
-        command.Parameters.AddWithValue("$cloneTitle", plan.CloneTitleItemIdAfter ?? current.CloneTitleItemId);
-        command.Parameters.AddWithValue("$cloneTitleBefore", current.CloneTitleItemId);
+        DirectoryBind(command, "@id", expected.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@revision", expected.Revision);
+        DirectoryBind(command, "@gold", (long)plan.After.Gold);
+        DirectoryBind(command, "@expansion", plan.After.Expansion);
+        DirectoryBind(command, "@avatarExpansion", plan.After.AvatarExpansion);
+        DirectoryBind(command, "@devil", System.Text.Json.JsonSerializer.Serialize(plan.After.DevilUses));
+        DirectoryBind(command, "@dailyBooster", JsonSerializer.Serialize(plan.After.DailyBoosterUses));
+        DirectoryBind(command, "@weaponSkin", JsonSerializer.Serialize(plan.After.Skins));
+        DirectoryBind(command, "@avatarPreset", JsonSerializer.Serialize(plan.After.AvatarPresets));
+        DirectoryBind(command, "@npcFavor", JsonSerializer.Serialize(plan.After.NpcFavor));
+        DirectoryBind(command, "@stamina", plan.After.StaminaUntil);
+        DirectoryBind(command, "@equipmentSlots", plan.EquipmentSlotFlagsAfter ?? current.EquipmentSlotFlags);
+        DirectoryBind(command, "@equipmentSlotsBefore", current.EquipmentSlotFlags);
+        DirectoryBind(command, "@cloneTitle", plan.CloneTitleItemIdAfter ?? current.CloneTitleItemId);
+        DirectoryBind(command, "@cloneTitleBefore", current.CloneTitleItemId);
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("Character revision or owner changed");
         if (plan.Before.CubeContract != plan.After.CubeContract)
         {
             using var cube = db.CreateCommand();
             cube.Transaction = transaction;
-            cube.CommandText = "INSERT INTO cube_premium(charac_no,selected,cube_type) VALUES($id,$selected,$type) " +
-                "ON CONFLICT(charac_no) DO UPDATE SET selected=excluded.selected,cube_type=excluded.cube_type";
-            cube.Parameters.AddWithValue("$id", expected.Id);
-            cube.Parameters.AddWithValue("$selected", plan.After.CubeContract.Selected);
-            cube.Parameters.AddWithValue("$type", plan.After.CubeContract.CubeType);
+            cube.CommandText = "INSERT INTO cube_premium(charac_no,selected,cube_type) VALUES(@id,@selected,@type) " +
+                (db is SqliteConnection ? "ON CONFLICT(charac_no) DO UPDATE SET selected=excluded.selected,cube_type=excluded.cube_type" : "ON DUPLICATE KEY UPDATE selected=VALUES(selected),cube_type=VALUES(cube_type)");
+            DirectoryBind(cube, "@id", expected.Id);
+            DirectoryBind(cube, "@selected", plan.After.CubeContract.Selected);
+            DirectoryBind(cube, "@type", plan.After.CubeContract.CubeType);
             cube.ExecuteNonQuery();
         }
         // 共享实例触发器更新账号库存标记前，账号仓库行必须已在同一事务内存在。
         if (plan.AccountCargoChanged)
         {
-            command.CommandText = "INSERT INTO account_cargo(account) VALUES($account) ON CONFLICT DO NOTHING";
+            command.CommandText = (db is SqliteConnection ? "INSERT INTO account_cargo(account) VALUES(@account) ON CONFLICT DO NOTHING" : "INSERT INTO account_cargo(account) SELECT @account WHERE NOT EXISTS(SELECT 1 FROM account_cargo WHERE account=@account)");
             command.ExecuteNonQuery();
         }
         var inventory = WriteInventory(db, transaction, owner, expected.Id, plan, plan.After, retained, incoming);
@@ -506,15 +506,15 @@ internal sealed partial class CharacterRepository
                 throw new InvalidDataException("秘药经验状态无效");
             using var exp = db.CreateCommand();
             exp.Transaction = transaction;
-            exp.CommandText = """
+            exp.CommandText = (db is SqliteConnection ? """
                 INSERT INTO character_exp_bonus(character_id,account,until_unix,permille)
-                VALUES($id,$account,$until,$permille)
+                VALUES(@id,@account,@until,@permille)
                 ON CONFLICT(character_id) DO UPDATE SET until_unix=excluded.until_unix,permille=excluded.permille;
-                """;
-            exp.Parameters.AddWithValue("$id", expected.Id);
-            exp.Parameters.AddWithValue("$account", owner.Account);
-            exp.Parameters.AddWithValue("$until", bonus.Until);
-            exp.Parameters.AddWithValue("$permille", bonus.Permille);
+                """ : "INSERT INTO character_exp_bonus(character_id,account,until_unix,permille) VALUES(@id,@account,@until,@permille) ON DUPLICATE KEY UPDATE until_unix=VALUES(until_unix),permille=VALUES(permille)");
+            DirectoryBind(exp, "@id", expected.Id);
+            DirectoryBind(exp, "@account", DirectoryText(db, owner.Account));
+            DirectoryBind(exp, "@until", bonus.Until);
+            DirectoryBind(exp, "@permille", bonus.Permille);
             exp.ExecuteNonQuery();
         }
         if (!plan.Before.VariousBuffs.SequenceEqual(plan.After.VariousBuffs))
@@ -551,20 +551,20 @@ internal sealed partial class CharacterRepository
             ExpBonusPermille = plan.ExpBonus?.Permille ?? current.ExpBonusPermille };
     }
 
-    static void WriteQuestConditions(SqliteConnection db, SqliteTransaction transaction, ushort characterId,
+    static void WriteQuestConditions(DbConnection db, DbTransaction transaction, ushort characterId,
         IReadOnlyList<ActiveMainQuest> before, IReadOnlyList<ActiveMainQuest> after)
     {
         using var command = db.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "UPDATE character_active_main_quests SET condition_state=$scalar WHERE character_id=$id AND slot=$slot AND quest_id=$quest AND acceptance_id=$acceptance AND condition_state=$before";
+        command.CommandText = "UPDATE character_active_main_quests SET condition_state=@scalar WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND acceptance_id=@acceptance AND condition_state=@before";
         foreach (var row in after)
         {
             var old = before.Single(value => value.AcceptanceId == row.AcceptanceId);
             if (old == row) continue;
             if (old.Slot != row.Slot || old.QuestId != row.QuestId) throw new InvalidDataException("库存不能替换任务接取身份");
-            command.Parameters.Clear(); command.Parameters.AddWithValue("$id", characterId);
-            command.Parameters.AddWithValue("$slot", row.Slot); command.Parameters.AddWithValue("$quest", row.QuestId);
-            command.Parameters.AddWithValue("$acceptance", row.AcceptanceId.ToString("N"));
-            command.Parameters.AddWithValue("$before", (long)old.ConditionState); command.Parameters.AddWithValue("$scalar", (long)row.ConditionState);
+            command.Parameters.Clear(); DirectoryBind(command, "@id", characterId);
+            DirectoryBind(command, "@slot", row.Slot); DirectoryBind(command, "@quest", row.QuestId);
+            DirectoryBind(command, "@acceptance", row.AcceptanceId.ToString("N"));
+            DirectoryBind(command, "@before", (long)old.ConditionState); DirectoryBind(command, "@scalar", (long)row.ConditionState);
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("库存关联任务状态已变化");
         }
     }

@@ -45,7 +45,8 @@ static class Bootstrap
                             return 0;
                         }
                         var start = new ProcessStartInfo(Path.Combine(Current, "Dfo95.Launcher.exe"))
-                        { WorkingDirectory = Current, UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
+                        { WorkingDirectory = Current, UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
+                            Arguments = "--launcher-origin \"" + Assembly.GetExecutingAssembly().Location + "\"" };
                         using (var process = Process.Start(start))
                         {
                             if (process == null) throw new IOException("登录器未能启动，请重试。");

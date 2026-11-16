@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.PcRoom;
@@ -28,7 +29,7 @@ internal sealed partial class CharacterRepository : IPcRoomStore
         return new PcRoomClaimState(reader.GetInt64(0) >= day, reader.GetInt64(1) >= day);
     });
 
-    static void WritePcRoomClaim(SqliteConnection db, SqliteTransaction transaction, string account,
+    static void WritePcRoomClaim(DbConnection db, DbTransaction transaction, string account,
         ushort characterId, InventoryPlan plan)
     {
         if (plan.PcRoomClaim is not { } claim) return;
@@ -36,18 +37,18 @@ internal sealed partial class CharacterRepository : IPcRoomStore
             throw new InvalidDataException("网吧领奖必须包含实际奖励资产");
         using var query = db.CreateCommand();
         query.Transaction = transaction;
-        query.CommandText = claim.Rental ? """
-            INSERT INTO character_pcroom_claims(character_id,account,claim_day) VALUES($id,$account,$day)
+        query.CommandText = claim.Rental ? (db is SqliteConnection ? """
+            INSERT INTO character_pcroom_claims(character_id,account,claim_day) VALUES(@id,@account,@day)
             ON CONFLICT(character_id) DO UPDATE SET claim_day=excluded.claim_day
             WHERE character_pcroom_claims.account=excluded.account AND character_pcroom_claims.claim_day<excluded.claim_day
-            """ : """
-            INSERT INTO account_pcroom_claims(account,claim_day) VALUES($account,$day)
+            """ : "UPDATE character_pcroom_claims SET claim_day=@day WHERE character_id=@id AND (character_pcroom_claims.account=@account AND character_pcroom_claims.claim_day<@day); INSERT INTO character_pcroom_claims(character_id,account,claim_day) SELECT @id,@account,@day WHERE NOT EXISTS(SELECT 1 FROM character_pcroom_claims WHERE character_id=@id)") : (db is SqliteConnection ? """
+            INSERT INTO account_pcroom_claims(account,claim_day) VALUES(@account,@day)
             ON CONFLICT(account) DO UPDATE SET claim_day=excluded.claim_day
             WHERE account_pcroom_claims.claim_day<excluded.claim_day
-            """;
-        query.Parameters.AddWithValue("$id", characterId);
-        query.Parameters.AddWithValue("$account", account);
-        query.Parameters.AddWithValue("$day", claim.Day);
+            """ : "UPDATE account_pcroom_claims SET claim_day=@day WHERE account=@account AND (account_pcroom_claims.claim_day<@day); INSERT INTO account_pcroom_claims(account,claim_day) SELECT @account,@day WHERE NOT EXISTS(SELECT 1 FROM account_pcroom_claims WHERE account=@account)");
+        DirectoryBind(query, "@id", characterId);
+        DirectoryBind(query, "@account", DirectoryText(db, account));
+        DirectoryBind(query, "@day", claim.Day);
         if (query.ExecuteNonQuery() != 1) throw new PcRoomAlreadyClaimedException();
     }
 }

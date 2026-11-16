@@ -52,3 +52,8 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 `import-character-read`提供215/physical7/character_read_inventory的69表候选，覆盖完整角色加载和物品写入参与者及邮件/公会仓库约束依赖。全部源DDL及显式索引/触发器身份需匹配静态映射；逐值核对包括生成列、NULL、原rowid和历史序列。旧profile继续保留。当前不能用于启动全部游戏写路径或GM。
 
 完整读取对照入口为`DfoServer --selftest-character-read <私有JSON>`。JSON的Purpose为`isolated-r95-character-read-tests`，SQLite输入使用Source与SourceSha256，MariaDB使用ConnectionString（仅限隔离r95_progress_库）；Output必须为新报告路径，Expected可指向同源SQLite报告以比较全部角色快照。Maria阶段另验证真实物品事务和竞争，不连接玩家运行库。
+
+
+`import-character-write`提供215/physical8/character_write_inventory的91表候选，覆盖建角、保存和完整库存事务闭包。条件写入/来源幂等保留零命中，完整自然键、促销衔接约束、全部列/rowid/历史序列保留；当前季键512码点、促销作用域128码点为索引预算，超限输入保留源并拒绝。其它玩法仓储、GM与全游戏provider仍未完成。
+
+`DfoServer --selftest-character-write [私有JSON]`无配置验证SQLite；Maria配置Purpose为`isolated-r95-character-write-tests`，ConnectionString只指向自有隔离r95_progress_库。它运行建角/保存/完整库存参与者及相关约束，调用方持有真实外层事务，不启动游戏监听或访问玩家运行库。

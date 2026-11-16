@@ -70,11 +70,16 @@ internal static partial class BattlePassMissionTests
             "本服高级日第4槽用资源3倍经验，真实远征日周定义在指定有界组激活");
     }
 
-    static BattlePassCatalog Catalog(int weeklyGroups = 15, bool dailyLogin = false, bool completion = false, bool shopVisit = false, bool disjoint = false)
+    internal static BattlePassCatalog Catalog(int weeklyGroups = 15, bool dailyLogin = false, bool completion = false, bool shopVisit = false, bool disjoint = false, bool repair = false)
     {
         var source = new List<object> { "[ui path]", "UI/MissionCoreFixture.xui" };
         for (int id = 1; id <= 70; id++)
         {
+            if (repair && id is (19 or 47))
+            {
+                source.AddRange(new object[] { "[mission]", id, id == 19 ? 1 : 3, id == 19 ? 100 : 1000, 18, "修理存储夹具", -1, "[/mission]" });
+                continue;
+            }
             bool complete = completion && id is (54 or 55);
             if (disjoint && id is (18 or 42))
             {
@@ -94,10 +99,10 @@ internal static partial class BattlePassMissionTests
             58 => shopVisit ? new object[] { 1, 11, 3, 4 } : new object[] { 1, 12, 3, 4 },
             59 => shopVisit ? new object[] { 11, 2, 3, 4 } : new object[] { 12, 2, 3, 4 },
             99 => shopVisit ? new object[] { 11, 2, 3, 4 } : new object[] { 1, 2, 3, 4 },
-            _ => disjoint ? new object[] { 1, 18, 3, 4 } : new object[] { 1, 2, 3, 4 }
+            _ => repair ? new object[] { 19, 2, 3, 4 } : disjoint ? new object[] { 1, 18, 3, 4 } : new object[] { 1, 2, 3, 4 }
         });
         source.AddRange(new object[] { "[/daily mission]", "[weekly mission]" });
-        for (int week = 0; week < weeklyGroups; week++) source.AddRange(dailyLogin ? new object[] { 25, 26, 43, 28 } : week == 8 ?
+        for (int week = 0; week < weeklyGroups; week++) source.AddRange(repair ? new object[] { 25, 26, 47, 28 } : dailyLogin ? new object[] { 25, 26, 43, 28 } : week == 8 ?
             new object[] { 25, 26, 38, 28 } : disjoint ? new object[] { 25, 26, 42, 28 } : new object[] { 25, 26, 27, 28 });
         source.AddRange(new object[] { "[/weekly mission]", "[season mission]" });
         source.AddRange(Enumerable.Range(51, 18).Cast<object>());

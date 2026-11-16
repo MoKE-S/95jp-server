@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Events;
 using Microsoft.Data.Sqlite;
 
@@ -72,12 +73,12 @@ internal sealed class ServerEventRepository(string path) : IServerEventStore
         return committed;
     }
 
-    internal static ServerEventSchedule Read(SqliteConnection db, SqliteTransaction? tx, ushort eventId)
+    internal static ServerEventSchedule Read(DbConnection db, DbTransaction? tx, ushort eventId)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT revision,starts_at,ends_at,override_active FROM server_events WHERE event_id=$id";
-        command.Parameters.AddWithValue("$id", eventId);
+        command.CommandText = "SELECT revision,starts_at,ends_at,override_active FROM server_events WHERE event_id=@id";
+        AccountDatabase.Bind(command, "@id", eventId);
         using var reader = command.ExecuteReader();
         return !reader.Read() ? new(eventId) : new(eventId, reader.GetInt64(0),
             reader.IsDBNull(1) ? null : reader.GetInt64(1), reader.IsDBNull(2) ? null : reader.GetInt64(2),

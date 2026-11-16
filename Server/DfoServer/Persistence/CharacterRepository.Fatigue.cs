@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -9,7 +10,7 @@ namespace DfoServer.Persistence;
 internal sealed partial class CharacterRepository
 {
 
-    static void CreateFatigue(SqliteConnection db, SqliteTransaction tx, string account, ushort id)
+    static void CreateFatigue(DbConnection db, DbTransaction tx, string account, ushort id)
     {
         ushort maximum = ReadAccountWallet(db, account, tx).ContractExpiry(56) > DateTimeOffset.UtcNow.ToUnixTimeSeconds()
             ? CharacterFatigueState.BlackDiamondMaximum : CharacterFatigueState.OrdinaryMaximum;

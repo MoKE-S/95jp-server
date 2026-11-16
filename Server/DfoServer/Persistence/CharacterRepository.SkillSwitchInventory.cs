@@ -84,8 +84,8 @@ internal sealed partial class CharacterRepository
     }
 
     static void WriteSkillSwitchInventory(
-        SqliteConnection db,
-        SqliteTransaction tx,
+        DbConnection db,
+        DbTransaction tx,
         ushort characterId,
         string account,
         SkillSwitchInventoryState state)
@@ -93,33 +93,33 @@ internal sealed partial class CharacterRepository
         state.Validate();
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", characterId);
+        DirectoryBind(command, "@id", characterId);
         command.CommandText = """
-            DELETE FROM character_skill_switch_inventory_items WHERE character_id=$id;
-            DELETE FROM character_skill_switch_inventory WHERE character_id=$id;
+            DELETE FROM character_skill_switch_inventory_items WHERE character_id=@id;
+            DELETE FROM character_skill_switch_inventory WHERE character_id=@id;
             """;
         command.ExecuteNonQuery();
         if (state.SkillId == 0 && state.Items.Length == 0)
             return;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$skill", state.SkillId);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@skill", state.SkillId);
         command.CommandText = """
             INSERT INTO character_skill_switch_inventory(character_id,account,skill_id)
-            VALUES($id,$account,$skill)
+            VALUES(@id,@account,@skill)
             """;
         command.ExecuteNonQuery();
-        command.Parameters.AddWithValue("$part", 0);
-        command.Parameters.AddWithValue("$uid", 0L);
-        command.Parameters.AddWithValue("$item", 0);
+        DirectoryBind(command, "@part", 0);
+        DirectoryBind(command, "@uid", 0L);
+        DirectoryBind(command, "@item", 0);
         command.CommandText = """
             INSERT INTO character_skill_switch_inventory_items(character_id,equipment_part,item_uid,item_id)
-            VALUES($id,$part,$uid,$item)
+            VALUES(@id,@part,@uid,@item)
             """;
         foreach (var binding in state.Items)
         {
-            command.Parameters["$part"].Value = binding.EquipmentPart;
-            command.Parameters["$uid"].Value = binding.ItemUid;
-            command.Parameters["$item"].Value = binding.ItemId;
+            command.Parameters["@part"].Value = binding.EquipmentPart;
+            command.Parameters["@uid"].Value = binding.ItemUid;
+            command.Parameters["@item"].Value = binding.ItemId;
             command.ExecuteNonQuery();
         }
     }

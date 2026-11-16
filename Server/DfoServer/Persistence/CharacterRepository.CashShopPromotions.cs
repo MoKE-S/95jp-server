@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -42,15 +43,15 @@ internal sealed partial class CharacterRepository
         return ReadPromotionOrder(db, tx, owner.Account, orderId);
     });
 
-    static PromotionProgress ReadPromotionProgress(SqliteConnection db, SqliteTransaction tx, string account, PromotionScope scope,
+    static PromotionProgress ReadPromotionProgress(DbConnection db, DbTransaction tx, string account, PromotionScope scope,
         PromotionScope? successor = null)
     {
         RejectPromotionSuccessor(db, tx, scope, successor);
         using var command = PromotionCommand(db, tx, scope, account);
-        command.CommandText = $"SELECT rules_version FROM cash_shop_promotion_rules WHERE {PromotionScopeFilter}";
+        command.CommandText = $"SELECT rules_version FROM cash_shop_promotion_rules WHERE {PortablePromotionScopeFilter}";
         if (command.ExecuteScalar() is string version && version != scope.RulesVersion)
             throw new InvalidOperationException("同一促销规则期不能更换规则版本");
-        command.CommandText = $"SELECT count,revision FROM cash_shop_promotion_progress WHERE account=$account AND {PromotionScopeFilter}";
+        command.CommandText = $"SELECT count,revision FROM cash_shop_promotion_progress WHERE account=@account AND {PortablePromotionScopeFilter}";
         using var reader = command.ExecuteReader();
         return reader.Read() ? new(scope, reader.GetInt64(0), reader.GetInt64(1)) : new(scope, 0, 0);
     }
@@ -241,30 +242,30 @@ internal sealed partial class CharacterRepository
         return new(character, orderId, new(scope, count, revision), mailIds);
     }
 
-    static void RejectPromotionSuccessor(SqliteConnection db, SqliteTransaction tx, PromotionScope source, PromotionScope? allowed)
+    static void RejectPromotionSuccessor(DbConnection db, DbTransaction tx, PromotionScope source, PromotionScope? allowed)
     {
         using var command = PromotionCommand(db, tx, source, "");
         command.CommandText = "SELECT campaign,period,rules_version,realm,promotion_group FROM cash_shop_promotion_rules " +
-            "WHERE rule_kind=1 AND carry_campaign=$campaign AND carry_period=$period AND carry_realm=$realm AND carry_group=$group AND carry_rules_version=$version";
-        command.Parameters.AddWithValue("$version", source.RulesVersion);
+            "WHERE rule_kind=1 AND carry_campaign=@campaign AND carry_period=@period AND carry_realm=@realm AND carry_group=@group AND carry_rules_version=@version";
+        DirectoryBind(command, "@version", source.RulesVersion);
         using var reader = command.ExecuteReader();
         if (reader.Read() && (allowed is null || allowed.Value != new PromotionScope(reader.GetString(0), reader.GetString(1),
             reader.GetString(2), reader.GetString(3), reader.GetString(4))))
             throw new InvalidOperationException("原促销规则期已永久衔接后继，不能继续新购或再次分叉");
     }
 
-    static void ValidatePromotionSource(SqliteConnection db, SqliteTransaction tx, PromotionPolicy policy)
+    static void ValidatePromotionSource(DbConnection db, DbTransaction tx, PromotionPolicy policy)
     {
         if (policy.SourceRules is not { } source) return;
         ValidateExistingPromotionRules(db, tx, source, policy.SourceSnapshot!, PromotionPolicy.Pilot(source));
         RejectPromotionSuccessor(db, tx, source.Scope, policy.Scope);
     }
 
-    static bool ValidateExistingPromotionRules(SqliteConnection db, SqliteTransaction tx, PromotionRules rules,
+    static bool ValidateExistingPromotionRules(DbConnection db, DbTransaction tx, PromotionRules rules,
         string snapshot, PromotionPolicy policy)
     {
         using var command = PromotionCommand(db, tx, rules.Scope, "");
-        command.CommandText = $"SELECT rules_version,rules_snapshot,rule_kind,carry_campaign,carry_period,carry_rules_version,carry_realm,carry_group,carry_rules_snapshot FROM cash_shop_promotion_rules WHERE {PromotionScopeFilter}";
+        command.CommandText = $"SELECT rules_version,rules_snapshot,rule_kind,carry_campaign,carry_period,carry_rules_version,carry_realm,carry_group,carry_rules_snapshot FROM cash_shop_promotion_rules WHERE {PortablePromotionScopeFilter}";
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return false;
         if (reader.GetString(0) != rules.Scope.RulesVersion || reader.GetString(1) != snapshot ||
