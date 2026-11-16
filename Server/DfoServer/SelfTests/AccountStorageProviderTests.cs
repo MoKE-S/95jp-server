@@ -28,6 +28,8 @@ internal static class AccountStorageProviderTests
             await GmWebServerTests.RunAccountRegistrationAsync();
             await GmWebServerTests.RunAccountAdministrationRegistrationAsync();
             await GmWebServerTests.RunAccountAdministrationAsync();
+            await GmWebServerTests.RunAccountVerificationAsync();
+            await GmWebServerTests.RunPlayerPasswordAsync();
             await RunSqliteContractAsync();
         }
         else
@@ -113,6 +115,19 @@ internal static class AccountStorageProviderTests
         string prefix = "p" + Guid.NewGuid().ToString("N")[..8];
         string id = prefix + "stable";
         const string first = "e10adc3949ba59abbe56e057f20f883e", second = "00000000000000000000000000000001";
+        string native = prefix + "native";
+        service.Create(native, first);
+        TestCheck.That(service.VerifyNativeCredentials(native, first) == AuthenticationFailure.None && store.Find(native)!.Revision == 1,
+            "主开发启动前凭据核验不改版本");
+        TestCheck.That(service.VerifyNativeCredentials(native, second) == AuthenticationFailure.InvalidCredentials && store.Find(native)!.Revision == 1,
+            "错误预检可恢复且不改凭据");
+        var nativeOwners = new AccountOwners();
+        using (var online = nativeOwners.Acquire(native, () => { }))
+            TestCheck.That(service.ChangeNativePassword(nativeOwners, native, first, second) == PlayerPasswordChangeStatus.Online && store.Find(native)!.Revision == 1,
+                "在线owner保留原密码和凭据版本");
+        TestCheck.That(service.ChangeNativePassword(nativeOwners, native, first, second) == PlayerPasswordChangeStatus.Changed &&
+            service.VerifyNativeCredentials(native, first) == AuthenticationFailure.InvalidCredentials && service.VerifyNativeCredentials(native, second) == AuthenticationFailure.None && store.Find(native)!.Revision == 2,
+            "离线玩家改密通过所选provider原子CAS并恢复新凭据预检");
         service.Create(id, first);
         var generated = service.CreateCredential(second);
         TestCheck.That(store.TryCreate(prefix + "generated", generated) && Login(service, prefix + "generated", second).Succeeded,

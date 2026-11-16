@@ -47,3 +47,8 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 `import-account-wallet`在215来源上提供physical6/account_wallet_only的28表部分候选。两个审计表以audit_id保持rowid别名，并分别读取sqlite_sequence恢复下一ID；已删除的高位ID不能只靠MAX忽略。created_at保持TEXT和原值，新写默认UTC秒级文本。迁入后钱包/材料组件可双provider验证，完整库存/其它业务仍未兼容。
 
 源码及发布程序遵循仓库[第三方声明](../../THIRD-PARTY-NOTICES.md)。Linux发布在本机执行，目标只运行已构建产物。后续最终schema、存储适配与切换边界见[迁移设计](../../Docs/开发/MariaDB迁移设计.md)。
+
+
+`import-character-read`提供215/physical7/character_read_inventory的69表候选，覆盖完整角色加载和物品写入参与者及邮件/公会仓库约束依赖。全部源DDL及显式索引/触发器身份需匹配静态映射；逐值核对包括生成列、NULL、原rowid和历史序列。旧profile继续保留。当前不能用于启动全部游戏写路径或GM。
+
+完整读取对照入口为`DfoServer --selftest-character-read <私有JSON>`。JSON的Purpose为`isolated-r95-character-read-tests`，SQLite输入使用Source与SourceSha256，MariaDB使用ConnectionString（仅限隔离r95_progress_库）；Output必须为新报告路径，Expected可指向同源SQLite报告以比较全部角色快照。Maria阶段另验证真实物品事务和竞争，不连接玩家运行库。

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using System.Text;
@@ -586,16 +587,16 @@ internal sealed partial class CharacterRepository
         return left.Items.All(item => seen.Add(item.Position) && item == plan.BeforeIndex.Find(item.Position));
     }
 
-    static InventorySnapshot ReadInventory(SqliteConnection db, ushort characterId, SqliteTransaction? transaction = null,
+    internal static InventorySnapshot ReadInventory(DbConnection db, ushort characterId, DbTransaction? transaction = null,
         AccountInventory? shared = null, InventorySnapshot? reuseInventory = null)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.Parameters.AddWithValue("$id", characterId);
+        DirectoryBind(command, "@id", characterId);
         command.CommandText = "SELECT c.inventory_expansion,c.gold,c.revive_coins,c.win_points,c.gold_carry_limit,c.auction_gold_limit,c.account,c.cargo_capacity," +
             "coalesce(p.selected,0),coalesce(p.cube_type,-1),c.avatar_expansion,c.devil_usage,c.stamina_until,c.daily_booster_usage,c.weapon_skin_state,c.avatar_preset_state,c.npc_favor," +
             "c.inventory_items_revision,COALESCE(a.inventory_items_revision,0) FROM characters c LEFT JOIN cube_premium p ON p.charac_no=c.id " +
-            "LEFT JOIN account_cargo a ON a.account=c.account WHERE c.id=$id";
+            "LEFT JOIN account_cargo a ON a.account=c.account WHERE c.id=@id";
         ushort expansion, capacity;
         uint gold;
         int coins, wins, carry, auction;
@@ -619,7 +620,7 @@ internal sealed partial class CharacterRepository
             wins = reader.GetInt32(3);
             carry = reader.GetInt32(4);
             auction = reader.GetInt32(5);
-            account = reader.GetString(6);
+            account = DirectoryName(reader, 6);
             capacity = checked((ushort)reader.GetInt32(7));
             cubeContract = new(checked((byte)reader.GetInt32(8)), checked((sbyte)reader.GetInt32(9)));
             avatarExpansion = checked((ushort)reader.GetInt32(10));
@@ -629,7 +630,7 @@ internal sealed partial class CharacterRepository
             weaponSkins = JsonSerializer.Deserialize<SkinStorageState>(reader.GetString(14)) ?? throw new InvalidDataException("角色武器幻化状态缺失");
             avatarPresets = JsonSerializer.Deserialize<AvatarPresetState>(reader.GetString(15)) ?? throw new InvalidDataException("角色装扮预设状态缺失");
             npcFavor = JsonSerializer.Deserialize<ImmutableArray<NpcFavorPoint>>(reader.GetString(16));
-            itemRead = new(db.DataSource, account, characterId, reader.GetInt64(17), reader.GetInt64(18));
+            itemRead = new(InventoryDatabaseIdentity(db), account, characterId, reader.GetInt64(17), reader.GetInt64(18));
         }
 
         bool reuseItems = CanReuseInventoryItems(reuseInventory, itemRead);
@@ -657,7 +658,7 @@ internal sealed partial class CharacterRepository
         return inventory;
     }
 
-    static ImmutableArray<InventoryItem> ReadInventoryItems(SqliteConnection db, string account, ushort? characterId, SqliteTransaction? transaction)
+    static ImmutableArray<InventoryItem> ReadInventoryItems(DbConnection db, string account, ushort? characterId, DbTransaction? transaction)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
@@ -667,12 +668,14 @@ internal sealed partial class CharacterRepository
             LEFT JOIN character_title_book_slots b ON b.item_uid=i.item_uid AND b.account=i.account AND b.character_id=i.character_id
             LEFT JOIN inventory_avatar_details a ON a.item_uid=i.item_uid
             LEFT JOIN inventory_creature_details p ON p.item_uid=i.item_uid
-            WHERE i.account=$account AND i.owner_character_id=COALESCE($id,0) AND i.character_id IS $id
+            WHERE i.account=@account AND i.owner_character_id=COALESCE(@id,0) AND i.character_id IS @id
               AND NOT EXISTS(SELECT 1 FROM mailbox_attachments m WHERE m.item_uid=i.item_uid)
             ORDER BY 2,3;
             """;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$id", (object?)characterId ?? DBNull.Value);
+        if (db is not SqliteConnection)
+            command.CommandText = MariaInventoryItemsQuery;
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@id", (object?)characterId ?? DBNull.Value);
         var items = ImmutableArray.CreateBuilder<InventoryItem>();
         using var reader = command.ExecuteReader();
         while (reader.Read())
@@ -680,7 +683,7 @@ internal sealed partial class CharacterRepository
         return items.ToImmutable();
     }
 
-    static InventoryItem ReadInventoryItem(SqliteDataReader reader)
+    static InventoryItem ReadInventoryItem(DbDataReader reader)
     {
         if (reader.IsDBNull(1))
             throw new InvalidDataException("物品缺少容器位置");
@@ -692,10 +695,12 @@ internal sealed partial class CharacterRepository
         };
     }
 
-    static InventorySnapshot WriteInventory(SqliteConnection db, SqliteTransaction transaction, AccountOwners.Lease owner,
+    internal static InventorySnapshot WriteInventory(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
         ushort characterId, InventoryPlan plan, InventorySnapshot after, IReadOnlySet<long>? mailRetained = null,
         IReadOnlyDictionary<long, InventoryItem>? incoming = null)
     {
+        string ownerEquals = db is SqliteConnection ? "IS" : "<=>";
+        string updatedAt = db is SqliteConnection ? "CURRENT_TIMESTAMP" : "UTC_TIMESTAMP()";
         var before = plan.Before;
         string reason = plan.Reason;
         var slots = plan.ChangedSlots;
@@ -707,7 +712,7 @@ internal sealed partial class CharacterRepository
         foreach (var slot in slots)
         {
             BindSlot(slot);
-            command.CommandText = $"DELETE FROM {PositionTable(slot)} WHERE character_id IS $id AND account=$account AND list_type=$list AND slot_index=$slot";
+            command.CommandText = $"DELETE FROM {PositionTable(slot)} WHERE character_id {ownerEquals} @id AND account=@account AND list_type=@list AND slot_index=@slot";
             command.ExecuteNonQuery();
         }
 
@@ -717,8 +722,8 @@ internal sealed partial class CharacterRepository
         foreach (var item in before.Items.Where(item => !retained.Contains(item.Uid)))
         {
             BindSlot(item.Position);
-            command.Parameters.AddWithValue("$uid", item.Uid);
-            command.CommandText = "DELETE FROM character_inventory_items WHERE character_id IS $id AND account=$account AND item_uid=$uid";
+            DirectoryBind(command, "@uid", item.Uid);
+            command.CommandText = $"DELETE FROM character_inventory_items WHERE character_id {ownerEquals} @id AND account=@account AND item_uid=@uid";
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException("物品删除失去所有权");
         }
@@ -732,64 +737,66 @@ internal sealed partial class CharacterRepository
                 continue;
             BindSlot(item.Position);
             string core = JsonSerializer.Serialize(item.Core);
-            command.Parameters.AddWithValue("$core", core);
+            DirectoryBind(command, "@core", core);
             InventoryItem? previous = null;
             if (item.Uid == 0)
             {
                 allocated = true;
-                command.CommandText = "INSERT INTO character_inventory_items(character_id,account,item_core) VALUES($id,$account,$core) RETURNING item_uid";
+                command.CommandText = "INSERT INTO character_inventory_items(character_id,account,item_core) VALUES(@id,@account,@core) RETURNING item_uid";
                 item = item with { Uid = (long)command.ExecuteScalar()! };
                 if (item.Avatar is not null || item.Creature is not null)
                 {
                     // 详情与核心共用持久 UID，客户端宠物键为 i32；溢出使整笔发放回滚。
                     item = item with { Core = item.Core with { Value = checked((int)item.Uid) } };
                     core = JsonSerializer.Serialize(item.Core);
-                    command.Parameters["$core"].Value = core;
-                    command.Parameters.AddWithValue("$uid", item.Uid);
-                    command.CommandText = "UPDATE character_inventory_items SET item_core=$core WHERE item_uid=$uid";
+                    command.Parameters["@core"].Value = core;
+                    DirectoryBind(command, "@uid", item.Uid);
+                    command.CommandText = "UPDATE character_inventory_items SET item_core=@core WHERE item_uid=@uid";
                     command.ExecuteNonQuery();
                 }
                 updated[i] = item;
             }
             else
             {
-                command.Parameters.AddWithValue("$uid", item.Uid);
+                DirectoryBind(command, "@uid", item.Uid);
                 previous = plan.BeforeIndex.FindUid(item.Uid);
                 var old = previous ?? incoming?.GetValueOrDefault(item.Uid) ??
                     throw new InvalidOperationException("待转移实例不属于当前快照或已验证邮件");
-                command.Parameters.AddWithValue("$oldOwner", previous?.Position.List is InventoryListType.AccountCargo or InventoryListType.AccountCommon ? DBNull.Value : characterId);
-                command.CommandText = "UPDATE character_inventory_items SET character_id=$id,item_core=$core,updated_at=CURRENT_TIMESTAMP WHERE character_id IS $oldOwner AND account=$account AND item_uid=$uid";
+                DirectoryBind(command, "@oldOwner", previous?.Position.List is InventoryListType.AccountCargo or InventoryListType.AccountCommon ? DBNull.Value : characterId);
+                command.CommandText = $"UPDATE character_inventory_items SET character_id=@id,item_core=@core,updated_at={updatedAt} WHERE character_id {ownerEquals} @oldOwner AND account=@account AND item_uid=@uid";
                 if (command.ExecuteNonQuery() != 1)
                     throw new InvalidOperationException("物品更新失去所有权");
                 if (old.Avatar is not null && item.Avatar is null)
                 {
-                    command.CommandText = "DELETE FROM inventory_avatar_details WHERE item_uid=$uid";
+                    command.CommandText = "DELETE FROM inventory_avatar_details WHERE item_uid=@uid";
                     command.ExecuteNonQuery();
                 }
                 if (old.Creature is not null && item.Creature is null)
                 {
-                    command.CommandText = "DELETE FROM inventory_creature_details WHERE item_uid=$uid";
+                    command.CommandText = "DELETE FROM inventory_creature_details WHERE item_uid=@uid";
                     command.ExecuteNonQuery();
                 }
             }
 
-            if (!command.Parameters.Contains("$uid"))
-                command.Parameters.AddWithValue("$uid", item.Uid);
+            if (!command.Parameters.Contains("@uid"))
+                DirectoryBind(command, "@uid", item.Uid);
             string? avatar = item.Avatar is null ? null : JsonSerializer.Serialize(item.Avatar);
             string? creature = item.Creature is null ? null : JsonSerializer.Serialize(item.Creature);
             if (avatar is not null && (previous is null || previous.Avatar != item.Avatar))
             {
-                command.Parameters.AddWithValue("$detail", avatar);
-                command.CommandText = "INSERT INTO inventory_avatar_details(item_uid,detail) VALUES($uid,$detail) ON CONFLICT(item_uid) DO UPDATE SET detail=excluded.detail";
+                DirectoryBind(command, "@detail", avatar);
+                command.CommandText = db is SqliteConnection ? "INSERT INTO inventory_avatar_details(item_uid,detail) VALUES(@uid,@detail) ON CONFLICT(item_uid) DO UPDATE SET detail=excluded.detail" :
+                    "INSERT INTO inventory_avatar_details(item_uid,detail) VALUES(@uid,@detail) ON DUPLICATE KEY UPDATE detail=VALUES(detail)";
                 command.ExecuteNonQuery();
             }
             if (creature is not null && (previous is null || previous.Creature != item.Creature))
             {
-                command.Parameters.AddWithValue("$detail", creature);
-                command.CommandText = "INSERT INTO inventory_creature_details(item_uid,detail) VALUES($uid,$detail) ON CONFLICT(item_uid) DO UPDATE SET detail=excluded.detail";
+                DirectoryBind(command, "@detail", creature);
+                command.CommandText = db is SqliteConnection ? "INSERT INTO inventory_creature_details(item_uid,detail) VALUES(@uid,@detail) ON CONFLICT(item_uid) DO UPDATE SET detail=excluded.detail" :
+                    "INSERT INTO inventory_creature_details(item_uid,detail) VALUES(@uid,@detail) ON DUPLICATE KEY UPDATE detail=VALUES(detail)";
                 command.ExecuteNonQuery();
             }
-            command.CommandText = $"INSERT INTO {PositionTable(item.Position)}(character_id,account,list_type,slot_index,item_uid) VALUES($id,$account,$list,$slot,$uid)";
+            command.CommandText = $"INSERT INTO {PositionTable(item.Position)}(character_id,account,list_type,slot_index,item_uid) VALUES(@id,@account,@list,@slot,@uid)";
             command.ExecuteNonQuery();
             written.Add(item.Uid, (item, HashJson(core, avatar, creature)));
         }
@@ -814,28 +821,28 @@ internal sealed partial class CharacterRepository
             var old = plan.BeforeIndex.Find(slot);
             var current = committedIndex.Find(slot);
             BindSlot(slot);
-            command.Parameters["$id"].Value = characterId; // 审计记录发起操作的角色，账号物品本身不归属该角色。
-            command.Parameters.AddWithValue("$generation", owner.Generation);
-            command.Parameters.AddWithValue("$action", reason);
-            Add("$oldUid", old?.Uid);
-            Add("$newUid", current?.Uid);
-            Add("$oldId", old?.Core.ItemId);
-            Add("$newId", current?.Core.ItemId);
-            Add("$oldValue", old?.Core.Value);
-            Add("$newValue", current?.Core.Value);
-            Add("$oldKind", old is null ? null : (byte)old.Core.Kind);
-            Add("$newKind", current is null ? null : (byte)current.Core.Kind);
-            Add("$oldCount", old?.Core.Count ?? 0);
-            Add("$newCount", current?.Core.Count ?? 0);
-            Add("$countDelta", (current?.Core.Count ?? 0) - (old?.Core.Count ?? 0));
-            Add("$oldHash", Hash(old));
-            Add("$newHash", Hash(current));
+            command.Parameters["@id"].Value = characterId; // 审计记录发起操作的角色，账号物品本身不归属该角色。
+            DirectoryBind(command, "@generation", owner.Generation);
+            DirectoryBind(command, "@action", reason);
+            Add("@oldUid", old?.Uid);
+            Add("@newUid", current?.Uid);
+            Add("@oldId", old?.Core.ItemId);
+            Add("@newId", current?.Core.ItemId);
+            Add("@oldValue", old?.Core.Value);
+            Add("@newValue", current?.Core.Value);
+            Add("@oldKind", old is null ? null : (byte)old.Core.Kind);
+            Add("@newKind", current is null ? null : (byte)current.Core.Kind);
+            Add("@oldCount", old?.Core.Count ?? 0);
+            Add("@newCount", current?.Core.Count ?? 0);
+            Add("@countDelta", (current?.Core.Count ?? 0) - (old?.Core.Count ?? 0));
+            Add("@oldHash", Hash(old));
+            Add("@newHash", Hash(current));
             command.CommandText = """
                 INSERT INTO inventory_audit_log(account,character_id,generation,action_name,list_type,slot_index,
                   item_uid_before,item_uid_after,item_id_before,item_id_after,value_before,value_after,
                   item_kind_before,item_kind_after,count_before,count_after,count_delta,core_hash_before,core_hash_after)
-                VALUES($account,$id,$generation,$action,$list,$slot,$oldUid,$newUid,$oldId,$newId,$oldValue,$newValue,
-                  $oldKind,$newKind,$oldCount,$newCount,$countDelta,$oldHash,$newHash);
+                VALUES(@account,@id,@generation,@action,@list,@slot,@oldUid,@newUid,@oldId,@newId,@oldValue,@newValue,
+                  @oldKind,@newKind,@oldCount,@newCount,@countDelta,@oldHash,@newHash);
                 """;
             command.ExecuteNonQuery();
         }
@@ -848,12 +855,12 @@ internal sealed partial class CharacterRepository
         void BindSlot(InventorySlot slot)
         {
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$id", slot.List is InventoryListType.AccountCargo or InventoryListType.AccountCommon ? DBNull.Value : characterId);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$list", (byte)slot.List);
-            command.Parameters.AddWithValue("$slot", slot.Index);
+            DirectoryBind(command, "@id", slot.List is InventoryListType.AccountCargo or InventoryListType.AccountCommon ? DBNull.Value : characterId);
+            DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+            DirectoryBind(command, "@list", (byte)slot.List);
+            DirectoryBind(command, "@slot", slot.Index);
         }
-        void Add(string name, object? value) => command.Parameters.AddWithValue(name, value ?? DBNull.Value);
+        void Add(string name, object? value) => DirectoryBind(command, name, value ?? DBNull.Value);
         string? Hash(InventoryItem? item)
         {
             if (item is null)

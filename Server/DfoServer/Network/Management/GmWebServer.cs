@@ -75,14 +75,20 @@ internal static partial class GmWebServer
         MapGeometryHttpSnapshot? geometrySnapshot = null,
         Func<string, string, Game.Auth.AccountRegistrationResult>? registerAccount = null,
         Action<string>? registrationFailure = null,
-        Func<string, long, string?, bool?, Game.Auth.AccountAdministrationResult>? updateAccount = null)
+        Func<string, long, string?, bool?, Game.Auth.AccountAdministrationResult>? updateAccount = null,
+        Func<string, string, Game.Auth.AuthenticationFailure>? verifyAccount = null,
+        Action<string>? verificationFailure = null,
+        Func<string, string, string, Game.Auth.PlayerPasswordChangeStatus>? changePassword = null,
+        Action<string>? passwordChangeFailure = null)
     {
         bool bound = false;
         try
         {
             await RunCoreAsync(port, rechargePort, data, stop, capture, options,
                 () => { bound = true; started?.Invoke(true); }, clientPages: true, geometry: geometry, geometrySnapshot: geometrySnapshot,
-                registerAccount: registerAccount, registrationFailure: registrationFailure, updateAccount: updateAccount);
+                registerAccount: registerAccount, registrationFailure: registrationFailure, updateAccount: updateAccount,
+                verifyAccount: verifyAccount, verificationFailure: verificationFailure,
+                changePassword: changePassword, passwordChangeFailure: passwordChangeFailure);
         }
         catch (Exception error) when (!bound && !stop.IsCancellationRequested && error is IOException or SocketException)
         {
@@ -106,7 +112,11 @@ internal static partial class GmWebServer
         MapGeometryHttpSnapshot? geometrySnapshot = null,
         Func<string, string, Game.Auth.AccountRegistrationResult>? registerAccount = null,
         Action<string>? registrationFailure = null,
-        Func<string, long, string?, bool?, Game.Auth.AccountAdministrationResult>? updateAccount = null)
+        Func<string, long, string?, bool?, Game.Auth.AccountAdministrationResult>? updateAccount = null,
+        Func<string, string, Game.Auth.AuthenticationFailure>? verifyAccount = null,
+        Action<string>? verificationFailure = null,
+        Func<string, string, string, Game.Auth.PlayerPasswordChangeStatus>? changePassword = null,
+        Action<string>? passwordChangeFailure = null)
     {
         if (port is < 0 or > 65535 || port == 0 && rechargePort is null || rechargePort is < 1 or > 65535)
             throw new InvalidDataException("Invalid GM web port");
@@ -133,6 +143,8 @@ internal static partial class GmWebServer
             MapClientGeometry(app, geometry);
             MapClientGeometryBatch(app, () => geometrySnapshot);
             MapClientAccountRegistration(app, rechargePort ?? 0, registerAccount, registrationFailure);
+            MapClientAccountVerification(app, rechargePort ?? 0, verifyAccount, verificationFailure);
+            MapClientPlayerPassword(app, rechargePort ?? 0, changePassword, passwordChangeFailure);
         }
         if (port != 0 && capture is not null && options is not null)
             MapPacketQueries(app, capture, options, data.Status().StartedAt, packetRequests, stop);

@@ -33,6 +33,7 @@ Copyright (C) 2026 deadbeef7799 and contributors.
 - **只需要可运行文件**：按下面的[快速构建](#快速构建可运行包)生成独立 DLL 包，不必先阅读业务代码。
 - **准备修改代码**：阅读[贡献指南](CONTRIBUTING.md)，完成开发构建，再选择对应模块和测试。
 - **使用 agent 开发**：先读 [AGENTS](AGENTS.md)，再按[文档索引](Docs/README.md)选读；当前功能与未实现边界以所属模块文档为准。
+- **魔界大战95登录器**：[Launcher95](Launcher95/README.md)提供独立WPF界面、单EXE封装、公告与玩家账号功能；沿本服务端公开客户端接口配套，运行部署分别验收。
 
 下文命令默认从仓库根目录执行，也就是包含 `ServerS5A9.sln` 的目录。
 

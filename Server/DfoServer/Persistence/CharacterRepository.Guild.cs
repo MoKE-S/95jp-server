@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Guild;
@@ -28,7 +29,7 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
         return ReadGuildMembership(db, characterId, null);
     }
 
-    static GuildMembership? ReadGuildMembership(SqliteConnection db, ushort characterId, SqliteTransaction? transaction)
+    static GuildMembership? ReadGuildMembership(DbConnection db, ushort characterId, DbTransaction? transaction)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
@@ -37,13 +38,13 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
                 (SELECT count(*) FROM guild_members members WHERE members.guild_id=g.guild_id),
                 c.name,g.notice,g.experience,g.created_at_unix,g.tier,g.guild_crystal,g.master_character_id,m.grade
             FROM guild_members m JOIN guilds g ON g.guild_id=m.guild_id
-            JOIN characters c ON c.id=g.master_character_id WHERE m.character_id=$id
+            JOIN characters c ON c.id=g.master_character_id WHERE m.character_id=@id
             """;
-        command.Parameters.AddWithValue("$id", characterId);
+        DirectoryBind(command, "@id", characterId);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
-        var guild = new GuildMembership(checked((uint)reader.GetInt64(0)), reader.GetString(1), checked((byte)reader.GetInt32(2)),
-            checked((ushort)reader.GetInt32(3)), reader.GetString(4), reader.GetString(5),
+        var guild = new GuildMembership(checked((uint)reader.GetInt64(0)), DirectoryName(reader, 1), checked((byte)reader.GetInt32(2)),
+            checked((ushort)reader.GetInt32(3)), DirectoryName(reader, 4), reader.GetString(5),
             checked((uint)reader.GetInt64(6)), checked((uint)reader.GetInt64(7)))
             {
                 Tier = checked((byte)reader.GetInt32(8)), Crystals = checked((uint)reader.GetInt64(9)),

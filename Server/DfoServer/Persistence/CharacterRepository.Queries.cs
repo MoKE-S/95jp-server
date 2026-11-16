@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -98,10 +99,10 @@ internal sealed partial class CharacterRepository
     });
 
     // 仅在一次完整列表读取中共享，不跨请求缓存账号余额、限购或仓库。
-    sealed record AccountInventory(AccountWallet Wallet, AccountCargoState Cargo, EpicPieceBook Pieces,
+    internal sealed record AccountInventory(AccountWallet Wallet, AccountCargoState Cargo, EpicPieceBook Pieces,
         ImmutableArray<InventoryItem> Items, ImmutableArray<ShopPurchaseCount> Purchases, SkinStorageState Skins);
 
-    static AccountInventory ReadAccountInventory(SqliteConnection db, string account, SqliteTransaction? transaction, bool includeItems = true,
+    internal static AccountInventory ReadAccountInventory(DbConnection db, string account, DbTransaction? transaction, bool includeItems = true,
         EpicPieceBook? reuseEpicPieces = null) =>
         new(ReadAccountWallet(db, account, transaction), ReadAccountCargo(db, account, transaction),
             ReadEpicPieces(db, account, transaction, reuseEpicPieces), includeItems ? ReadInventoryItems(db, account, null, transaction) : [],

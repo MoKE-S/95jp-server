@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Guild;
 using DfoServer.GameWorld.Guilds;
@@ -7,10 +8,12 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository : IGuildAppearanceStore
 {
-    internal static GuildAppearance ReadAppearanceInTransaction(SqliteConnection db, SqliteTransaction? tx, uint guildId)
+    internal static GuildAppearance ReadAppearanceInTransaction(DbConnection db, DbTransaction? tx, uint guildId)
     {
-        using var command = ManagementCommand(db, tx,
-            "SELECT mark,aura_mark,aura_frame FROM guild_appearance WHERE guild_id=$guild", ("$guild", guildId));
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = "SELECT mark,aura_mark,aura_frame FROM guild_appearance WHERE guild_id=@guild";
+        DirectoryBind(command, "@guild", guildId);
         using var row = command.ExecuteReader();
         return row.Read() ? new(checked((uint)row.GetInt64(0)), checked((uint)row.GetInt64(1)),
             checked((uint)row.GetInt64(2))) : new();

@@ -70,10 +70,11 @@ internal static partial class GmWebServer
             }
             if (!HttpMethods.IsGet(context.Request.Method))
             {
-                // 仅注册与几何保留公开POST合同；管理来源不能由请求头替代证明。
+                // 账号注册/核验与几何使用公开POST合同；管理来源不能由请求头替代证明。
                 string? origin = context.Request.Headers.Origin;
                 bool geometryQuery = clientPages && HttpMethods.IsPost(context.Request.Method) && context.Request.Path == GeometryBatchRoute;
-                bool registration = clientPages && HttpMethods.IsPost(context.Request.Method) && context.Request.Path == AccountRegistrationRoute;
+                bool registration = clientPages && HttpMethods.IsPost(context.Request.Method) &&
+                    (context.Request.Path == AccountRegistrationRoute || context.Request.Path == AccountVerificationRoute || context.Request.Path == PlayerPasswordRoute);
                 if ((!geometryQuery && context.Request.Headers[registration ? "X-95-Account-Request" : "X-GM-Request"] != "1") ||
                     origin is not null && origin != "http://" + context.Request.Host.Value)
                 {

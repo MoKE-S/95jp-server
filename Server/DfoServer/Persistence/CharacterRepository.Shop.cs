@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Items;
@@ -7,23 +8,23 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static ImmutableArray<ShopPurchaseCount> ReadShopPurchases(SqliteConnection db, string account, ushort characterId, SqliteTransaction? transaction)
+    static ImmutableArray<ShopPurchaseCount> ReadShopPurchases(DbConnection db, string account, ushort characterId, DbTransaction? transaction)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
             SELECT npc_id,item_id,character_id,reset_daily,day,count FROM shop_purchase_counts
-            WHERE account=$account AND character_id=$id ORDER BY npc_id,item_id,character_id,reset_daily;
+            WHERE account=@account AND character_id=@id ORDER BY npc_id,item_id,character_id,reset_daily;
             """;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$id", characterId);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@id", characterId);
         var rows = ImmutableArray.CreateBuilder<ShopPurchaseCount>();
         using (var reader = command.ExecuteReader())
             while (reader.Read())
                 rows.Add(new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2) == 0, reader.GetBoolean(3), reader.GetInt32(4), reader.GetInt32(5)));
         command.CommandText = """
             SELECT item_id,period,day,count FROM item_purchase_counts
-            WHERE account=$account AND character_id=$id ORDER BY item_id,period;
+            WHERE account=@account AND character_id=@id ORDER BY item_id,period;
             """;
         using (var reader = command.ExecuteReader())
             while (reader.Read())

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -9,12 +10,12 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository : IEpicWishStore
 {
-    static EpicWishList ReadEpicWish(SqliteConnection db, ushort characterId, SqliteTransaction? tx)
+    static EpicWishList ReadEpicWish(DbConnection db, ushort characterId, DbTransaction? tx)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = "SELECT item_ids FROM character_epic_wishes WHERE character_id=$id";
-        query.Parameters.AddWithValue("$id", characterId);
+        query.CommandText = "SELECT item_ids FROM character_epic_wishes WHERE character_id=@id";
+        DirectoryBind(query, "@id", characterId);
         if (query.ExecuteScalar() is not string json) return EpicWishList.Empty;
         var state = new EpicWishList(JsonSerializer.Deserialize<ImmutableArray<int>>(json));
         state.Validate();

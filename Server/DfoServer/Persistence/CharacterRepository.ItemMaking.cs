@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Inventory.Models;
 using Microsoft.Data.Sqlite;
@@ -8,15 +9,15 @@ internal sealed partial class CharacterRepository
 {
     static readonly string[] MakingColumns = ["weapon", "cloth", "leather", "light_armor", "heavy_armor", "plate", "amulet", "wrist", "ring", "support", "magic_stone"];
 
-    static ItemMakingSkillState ReadItemMakingSkills(SqliteConnection db, SqliteTransaction? tx, ushort characterId, string account)
+    static ItemMakingSkillState ReadItemMakingSkills(DbConnection db, DbTransaction? tx, ushort characterId, string account)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT account," + string.Join(',', MakingColumns) + " FROM item_making_skill_info WHERE charac_no=$id";
-        command.Parameters.AddWithValue("$id", characterId);
+        command.CommandText = "SELECT account," + string.Join(',', MakingColumns) + " FROM item_making_skill_info WHERE charac_no=@id";
+        DirectoryBind(command, "@id", characterId);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return ItemMakingSkillState.Empty;
-        if (reader.GetString(0) != account) throw new InvalidDataException("制作熟练度账号归属不符");
+        if (DirectoryName(reader, 0) != account) throw new InvalidDataException("制作熟练度账号归属不符");
         var result = new ItemMakingSkillState(Enumerable.Range(1, ItemMakingSkillState.Count)
             .Select(index => checked((ushort)reader.GetInt32(index))).ToImmutableArray());
         result.Validate();

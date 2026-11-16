@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -8,14 +9,14 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static CollectBoxState ReadCollectBox(SqliteConnection db, ushort characterId, SqliteTransaction? transaction)
+    static CollectBoxState ReadCollectBox(DbConnection db, ushort characterId, DbTransaction? transaction)
     {
         byte selected = 0;
         using (var command = db.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "SELECT selected_box FROM character_collectbox_state WHERE character_id=$id";
-            command.Parameters.AddWithValue("$id", characterId);
+            command.CommandText = "SELECT selected_box FROM character_collectbox_state WHERE character_id=@id";
+            DirectoryBind(command, "@id", characterId);
             if (command.ExecuteScalar() is long value)
                 selected = checked((byte)value);
         }
@@ -26,9 +27,9 @@ internal sealed partial class CharacterRepository
             command.Transaction = transaction;
             command.CommandText = """
                 SELECT box_index,slot_index,item_id FROM character_collectbox_slots
-                WHERE character_id=$id ORDER BY box_index,slot_index
+                WHERE character_id=@id ORDER BY box_index,slot_index
                 """;
-            command.Parameters.AddWithValue("$id", characterId);
+            DirectoryBind(command, "@id", characterId);
             using var reader = command.ExecuteReader();
             while (reader.Read())
                 items.Add(new(checked((byte)reader.GetInt32(0)), checked((ushort)reader.GetInt32(1)), reader.GetInt32(2)));
@@ -40,9 +41,9 @@ internal sealed partial class CharacterRepository
             command.Transaction = transaction;
             command.CommandText = """
                 SELECT box_index,expires_at FROM character_collectbox_expirations
-                WHERE character_id=$id ORDER BY box_index
+                WHERE character_id=@id ORDER BY box_index
                 """;
-            command.Parameters.AddWithValue("$id", characterId);
+            DirectoryBind(command, "@id", characterId);
             using var reader = command.ExecuteReader();
             while (reader.Read())
                 expirations.Add(new(checked((byte)reader.GetInt32(0)), reader.GetInt64(1)));

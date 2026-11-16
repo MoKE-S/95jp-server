@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Skills;
@@ -49,16 +50,16 @@ internal sealed partial class CharacterRepository
     });
 
     static SkillSwitchInventoryState ReadSkillSwitchInventory(
-        SqliteConnection db,
+        DbConnection db,
         ushort characterId,
-        SqliteTransaction? transaction)
+        DbTransaction? transaction)
     {
         ushort skillId;
         using (var command = db.CreateCommand())
         {
             command.Transaction = transaction;
-            command.CommandText = "SELECT skill_id FROM character_skill_switch_inventory WHERE character_id=$id";
-            command.Parameters.AddWithValue("$id", characterId);
+            command.CommandText = "SELECT skill_id FROM character_skill_switch_inventory WHERE character_id=@id";
+            DirectoryBind(command, "@id", characterId);
             if (command.ExecuteScalar() is not long value)
                 return SkillSwitchInventoryState.Empty;
             skillId = checked((ushort)value);
@@ -70,9 +71,9 @@ internal sealed partial class CharacterRepository
             command.CommandText = """
                 SELECT equipment_part,item_uid,item_id
                 FROM character_skill_switch_inventory_items
-                WHERE character_id=$id ORDER BY equipment_part
+                WHERE character_id=@id ORDER BY equipment_part
                 """;
-            command.Parameters.AddWithValue("$id", characterId);
+            DirectoryBind(command, "@id", characterId);
             using var reader = command.ExecuteReader();
             while (reader.Read())
                 bindings.Add(new(checked((byte)reader.GetInt32(0)), reader.GetInt64(1), reader.GetInt32(2)));

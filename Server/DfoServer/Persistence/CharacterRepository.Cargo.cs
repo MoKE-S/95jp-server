@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Inventory.Models;
 using Microsoft.Data.Sqlite;
@@ -6,12 +7,12 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static AccountCargoState ReadAccountCargo(SqliteConnection db, string account, SqliteTransaction? transaction = null)
+    static AccountCargoState ReadAccountCargo(DbConnection db, string account, DbTransaction? transaction = null)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT revision,capacity,gold FROM account_cargo WHERE account=$account";
-        command.Parameters.AddWithValue("$account", account);
+        command.CommandText = "SELECT revision,capacity,gold FROM account_cargo WHERE account=@account";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
         using var reader = command.ExecuteReader();
         return reader.Read() ? new(reader.GetInt64(0), checked((ushort)reader.GetInt32(1)), reader.GetInt32(2)) : new();
     }

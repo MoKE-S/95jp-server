@@ -1,0 +1,126 @@
+<Window x:Class="Dfo95.Launcher.MainWindow" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" Title="魔界大战 · 95级" Width="1280" Height="780" MinWidth="980" MinHeight="640" Icon="Assets/app.ico" WindowStyle="None" ResizeMode="CanResize" Background="{StaticResource BgBrush}" WindowStartupLocation="CenterScreen" Loaded="OnLoaded" Closing="OnClosing" PreviewKeyDown="OnWindowKeyDown">
+ <WindowChrome.WindowChrome><WindowChrome CaptionHeight="0" ResizeBorderThickness="6" CornerRadius="12" GlassFrameThickness="0"/></WindowChrome.WindowChrome>
+ <Border BorderBrush="#484052" BorderThickness="1" CornerRadius="12" ClipToBounds="True">
+  <Grid>
+   <Grid.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0.7,1"><GradientStop Color="#29143F"/><GradientStop Color="#15101F" Offset="0.65"/><GradientStop Color="#100D18" Offset="1"/></LinearGradientBrush></Grid.Background>
+   <Grid.RowDefinitions><RowDefinition Height="86"/><RowDefinition Height="*"/><RowDefinition Height="24"/></Grid.RowDefinitions>
+   <Grid Grid.Row="0" Background="Transparent" MouseLeftButtonDown="DragWindow">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+    <Image Source="Assets/witch.png" Width="78" Height="68" Margin="34,7,0,0" HorizontalAlignment="Left" VerticalAlignment="Top"/>
+    <Border HorizontalAlignment="Left" Margin="135,28,0,20" Padding="14,6" CornerRadius="18" BorderBrush="#51415F" BorderThickness="1" Background="#2A2137"><TextBlock Text="95级  ·  魔界大战" FontSize="12"/></Border>
+    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,16,0">
+     <Button x:Name="NavPluginsButton" Content="插件设置" Click="NavPluginsClick" Background="Transparent" BorderBrush="Transparent" Foreground="{StaticResource GoldBrush}" Padding="12,8"/>
+     <Button Content="─" AutomationProperties.Name="最小化" Click="MinimizeClick" Background="Transparent" BorderBrush="Transparent" Margin="8,0,0,0" Width="36" Padding="0,8"/>
+     <Button Content="×" AutomationProperties.Name="关闭" Click="CloseClick" Background="Transparent" BorderBrush="Transparent" Width="36" FontSize="21" Padding="0,3"/>
+    </StackPanel>
+   </Grid>
+   <!-- 用户授权接入本地可编辑公告。 -->
+   <Grid Grid.Row="1" x:Name="PageLogin" Margin="30,7,30,9">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="352"/></Grid.ColumnDefinitions>
+    <Grid Grid.Column="0" Margin="10,18,70,8">
+     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <StackPanel VerticalAlignment="Bottom" Margin="28,0,0,18">
+      <TextBlock x:Name="BrandTitle" Text="魔界大战" FontSize="64" FontWeight="Light" Foreground="#BE8CF4"/>
+      <TextBlock Text="95  ·  DUNGEON &amp; FIGHTER" FontSize="12" Foreground="#887397" Margin="5,4,0,0"/>
+     </StackPanel>
+     <Border Grid.Row="1" CornerRadius="21" BorderBrush="#45334F" BorderThickness="1" MaxWidth="432" Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Grid}}" HorizontalAlignment="Left">
+      <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0.8,1"><GradientStop Color="#40244F"/><GradientStop Color="#1B1526" Offset="0.6"/><GradientStop Color="#17131F" Offset="1"/></LinearGradientBrush></Border.Background>
+      <Grid>
+       <Grid.RowDefinitions><RowDefinition Height="185"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+       <Grid Margin="22,18,22,13">
+        <StackPanel><TextBlock Text="D U N G E O N   &amp;   F I G H T E R" FontSize="10" Foreground="{StaticResource GoldBrush}"/>
+         <Button x:Name="FeaturedNewsButton" Style="{StaticResource PlainButton}" HorizontalContentAlignment="Left" Click="FeaturedNewsClick" Margin="0,13,0,0"><TextBlock x:Name="FeaturedTitle" FontSize="25" FontWeight="SemiBold" TextWrapping="Wrap" MaxWidth="355" Text="欢迎回到魔界大战"/></Button>
+         <TextBlock x:Name="FeaturedSummary" FontSize="11" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" MaxWidth="355" Margin="0,10,0,0" Text="登录与公告"/>
+        </StackPanel>
+        <Grid VerticalAlignment="Bottom"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <TextBlock x:Name="FeaturedPosition" Text="01 / 01" FontSize="10" Foreground="{StaticResource GoldBrush}" VerticalAlignment="Center"/>
+         <Button Grid.Column="1" Content="‹" Style="{StaticResource IconButton}" Click="PreviousNewsClick" AutomationProperties.Name="上一条推荐公告"/>
+         <Button Grid.Column="2" Content="→" Style="{StaticResource IconButton}" Click="NextNewsClick" Foreground="{StaticResource GoldBrush}" AutomationProperties.Name="下一条推荐公告"/>
+        </Grid>
+       </Grid>
+       <Border Grid.Row="1" Background="#B013101B" CornerRadius="0,0,21,21" Padding="20,8,20,13">
+        <StackPanel><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+         <Button x:Name="NewsAllTab" Content="综合" Style="{StaticResource TabButton}" Click="NewsAllClick" BorderBrush="{StaticResource GoldBrush}" Foreground="{StaticResource GoldBrush}"/>
+         <Button x:Name="NewsUpdateTab" Grid.Column="1" Content="更新" Style="{StaticResource TabButton}" Click="NewsUpdateClick" Margin="12,0,0,0"/>
+         <Button x:Name="NewsGuideTab" Grid.Column="2" Content="指南" Style="{StaticResource TabButton}" Click="NewsGuideClick" Margin="12,0,0,0"/>
+         <Button Grid.Column="3" Content="+" Style="{StaticResource IconButton}" HorizontalAlignment="Right" Click="NewsCenterClick" AutomationProperties.Name="公告中心"/>
+        </Grid>
+        <Border Height="1" Background="#3B2E45" Margin="0,4,0,8"/>
+        <StackPanel x:Name="NewsListPanel"/>
+        <TextBlock x:Name="NewsMessage" FontSize="10" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap"/>
+        </StackPanel>
+       </Border>
+      </Grid>
+     </Border>
+    </Grid>
+    <Border Grid.Column="1" Background="#EC1B1728" BorderBrush="#43384F" BorderThickness="1" CornerRadius="22" Padding="20,16">
+     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="0,0,4,0">
+      <StackPanel>
+       <Image Source="Assets/witch.png" Width="68" Height="68" HorizontalAlignment="Center"/>
+       <TextBlock Text="欢迎回到魔界大战" FontSize="20" HorizontalAlignment="Center" Margin="0,10,0,0"/>
+       <TextBlock Text="每一段冒险，都值得重新启程" FontSize="11" Foreground="{StaticResource MutedBrush}" HorizontalAlignment="Center" Margin="0,6,0,16"/>
+       <Grid Margin="0,0,0,14"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+        <Button x:Name="NavLoginButton" Content="开始游戏" Click="NavLoginClick" Style="{StaticResource TabButton}" BorderBrush="{StaticResource GoldBrush}" Foreground="{StaticResource GoldBrush}"/>
+        <Button x:Name="NavRegisterButton" Grid.Column="1" Content="账号注册" Click="NavRegisterClick" Style="{StaticResource TabButton}"/>
+        <Button x:Name="NavPasswordButton" Grid.Column="2" Content="修改密码" Click="NavPasswordClick" Style="{StaticResource TabButton}"/>
+       </Grid>
+       <StackPanel x:Name="LoginFields">
+        <TextBlock Text="账号" FontSize="12" Margin="0,0,0,6"/>
+        <Border CornerRadius="8" BorderBrush="#41374D" BorderThickness="1" Background="#181522"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="&#xE77B;" FontFamily="Segoe Fluent Icons" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="20"/><TextBox x:Name="AccountBox" Grid.Column="1" AutomationProperties.Name="账号" MaxLength="64" TextChanged="OnCredentialsChanged" MinHeight="38" Style="{StaticResource IconTextBox}"/></Grid></Border>
+        <TextBlock Text="密码" FontSize="12" Margin="0,14,0,6"/>
+        <Border CornerRadius="8" BorderBrush="#41374D" BorderThickness="1" Background="#181522"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="32"/><ColumnDefinition/><ColumnDefinition Width="30"/></Grid.ColumnDefinitions><TextBlock Text="&#xE72E;" FontFamily="Segoe Fluent Icons" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="20"/><PasswordBox x:Name="PasswordInput" Style="{StaticResource IconPasswordBox}" Grid.Column="1" AutomationProperties.Name="密码" MaxLength="128" PasswordChanged="OnCredentialsChanged" MinHeight="38"/><TextBox x:Name="PasswordVisible" Grid.Column="1" Style="{StaticResource IconTextBox}" Visibility="Collapsed" MaxLength="128" TextChanged="OnVisiblePasswordChanged"/><Button x:Name="RevealPasswordButton" Grid.Column="2" Content="◉" FontFamily="Segoe UI Symbol" Style="{StaticResource IconButton}" Click="RevealPasswordClick" AutomationProperties.Name="显示或隐藏密码"/></Grid></Border>
+        <Grid Margin="0,11,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+         <CheckBox x:Name="RememberAccount" Content="记住账号" FontSize="11" VerticalAlignment="Center" Unchecked="ForgetAccount"/>
+         <Button Grid.Column="1" Content="还没有账号？注册" Click="NavRegisterClick" FontSize="10" Background="Transparent" BorderBrush="Transparent" Foreground="{StaticResource GoldBrush}" Padding="0,4"/>
+        </Grid>
+       </StackPanel>
+       <StackPanel x:Name="RegisterFields" Visibility="Collapsed">
+        <TextBlock Text="注册账号" FontSize="12" Margin="0,0,0,5"/><TextBox x:Name="RegisterAccountBox" AutomationProperties.Name="注册账号" MaxLength="64" TextChanged="OnRegisterInputChanged"/>
+        <TextBlock Text="注册密码" FontSize="12" Margin="0,9,0,5"/><PasswordBox x:Name="RegisterPasswordBox" AutomationProperties.Name="注册密码" MaxLength="128" PasswordChanged="OnRegisterInputChanged"/>
+        <TextBlock Text="确认密码" FontSize="12" Margin="0,9,0,5"/><PasswordBox x:Name="RegisterConfirmBox" AutomationProperties.Name="注册确认密码" MaxLength="128" PasswordChanged="OnRegisterInputChanged"/>
+        <TextBlock x:Name="RegisterHint" Text="填写账号与两次密码" TextWrapping="Wrap" FontSize="10" Foreground="{StaticResource MutedBrush}" Margin="0,7,0,0"/>
+        <TextBlock x:Name="RegisterResult" Text="" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource AccentBrush}" Margin="0,6,0,0"/>
+        <Button x:Name="RegisterButton" Content="创建账号" Style="{StaticResource PrimaryButton}" Margin="0,12,0,0" IsEnabled="False" Click="RegisterClick"/>
+       </StackPanel>
+       <StackPanel x:Name="PasswordFields" Visibility="Collapsed">
+        <TextBlock Text="账号" FontSize="12" Margin="0,0,0,5"/><TextBox x:Name="ChangeAccountBox" AutomationProperties.Name="改密账号" MaxLength="30" TextChanged="OnPasswordChangeInput"/>
+        <TextBlock Text="原密码" FontSize="12" Margin="0,9,0,5"/><PasswordBox x:Name="ChangeCurrentBox" AutomationProperties.Name="原密码" MaxLength="128" PasswordChanged="OnPasswordChangeInput"/>
+        <TextBlock Text="新密码" FontSize="12" Margin="0,9,0,5"/><PasswordBox x:Name="ChangeNewBox" AutomationProperties.Name="新密码" MaxLength="128" PasswordChanged="OnPasswordChangeInput"/>
+        <TextBlock Text="确认新密码" FontSize="12" Margin="0,9,0,5"/><PasswordBox x:Name="ChangeConfirmBox" AutomationProperties.Name="确认新密码" MaxLength="128" PasswordChanged="OnPasswordChangeInput"/>
+        <TextBlock x:Name="ChangeHint" FontSize="10" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,8,0,0" Text="退出游戏后，使用原密码修改。"/>
+        <TextBlock x:Name="ChangeResult" FontSize="11" Foreground="{StaticResource AccentBrush}" TextWrapping="Wrap" Margin="0,7,0,0"/>
+        <Button x:Name="ChangePasswordButton" Content="确认修改密码" Style="{StaticResource PrimaryButton}" Margin="0,12,0,0" Click="ChangePasswordClick" IsEnabled="False"/>
+       </StackPanel>
+       <Border BorderBrush="#41374D" BorderThickness="1" CornerRadius="9" Padding="10,5" Margin="0,20,0,0"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <TextBlock Text="&#xE8B7;" FontFamily="Segoe Fluent Icons" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center"/>
+        <TextBox x:Name="ClientPath" Grid.Column="1" IsReadOnly="True" BorderThickness="0" Background="Transparent" Padding="0,5" FontSize="10" AutomationProperties.Name="客户端目录" TextChanged="OnProfileChanged" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"><TextBox.Template><ControlTemplate TargetType="TextBox"><ScrollViewer x:Name="PART_ContentHost" Margin="0,5" VerticalAlignment="Center"/></ControlTemplate></TextBox.Template></TextBox>
+        <Button x:Name="ChangePathButton" Grid.Column="2" Content="更改" Click="ChangePathClick" Padding="5,5" FontSize="10" Background="Transparent" BorderBrush="Transparent" Foreground="{StaticResource GoldBrush}"/>
+       </Grid></Border>
+       <TextBlock x:Name="StatusText" Text="正在连接登录器…" Foreground="{StaticResource MutedBrush}" FontSize="11" TextWrapping="Wrap" Margin="0,14,0,0" MinHeight="32"/>
+       <Button x:Name="LaunchButton" Content="登录并进入游戏  →" Style="{StaticResource PrimaryButton}" Margin="0,12,0,0" Padding="12,12" IsEnabled="False" Click="LaunchClick"/>
+       <TextBlock x:Name="LaunchHint" Text="密码仅用于本次登录" Foreground="{StaticResource MutedBrush}" FontSize="10" TextWrapping="Wrap" Margin="0,8,0,0" HorizontalAlignment="Center"/>
+       <TextBlock x:Name="VersionLabel" Foreground="{StaticResource MutedBrush}" FontSize="10" Margin="0,15,0,0" HorizontalAlignment="Center"/>
+      </StackPanel>
+     </ScrollViewer>
+    </Border>
+   </Grid>
+   <Grid x:Name="PagePlugins" Grid.Row="1" Margin="28,8,28,12" Visibility="Collapsed">
+    <Border Style="{StaticResource Card}"><Grid><Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+     <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <StackPanel><TextBlock Text="插件设置" FontSize="21"/><TextBlock x:Name="PluginSummary" Text="正在读取插件配置…" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="0,7,10,0"/></StackPanel>
+      <Button x:Name="ReloadPluginsButton" Grid.Column="1" Content="重新读取" Click="ReloadPluginsClick" Margin="0,0,8,0"/>
+      <Button x:Name="SavePrepareButton" Grid.Column="2" Content="保存配置" Click="SavePrepareClick" Style="{StaticResource GoldButton}" Margin="0,0,8,0"/>
+      <Button Grid.Column="3" Content="返回登录" Click="NavLoginClick"/>
+     </Grid>
+     <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" Margin="0,16,0,0"><StackPanel x:Name="PluginListPanel"/></ScrollViewer>
+     <Grid Grid.Row="2" Margin="0,10,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <TextBlock x:Name="PluginMessage" TextWrapping="Wrap" FontSize="11" Foreground="{StaticResource MutedBrush}" Margin="0,0,12,0"/>
+      <Button x:Name="StopButton" Grid.Column="1" Content="停止受管游戏" Foreground="{StaticResource WarnBrush}" Click="StopClick" IsEnabled="False"/>
+     </Grid>
+    </Grid></Border>
+   </Grid>
+   <Grid Grid.Row="2" Margin="34,0,30,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><TextBlock Text="魔界大战" FontSize="10" Foreground="#9B8FA9"/><TextBlock Grid.Column="1" Text="愿每一次重逢，都成为新的冒险。" FontSize="10" Foreground="#9B8FA9" HorizontalAlignment="Center"/><Button Grid.Column="2" Content="使用帮助" Style="{StaticResource PlainButton}" HorizontalAlignment="Right" Foreground="{StaticResource GoldBrush}" FontSize="10" Click="HelpClick"/></Grid>
+   <StackPanel Visibility="Collapsed"><TextBox x:Name="GameHost" TextChanged="OnProfileChanged"/><TextBox x:Name="DirectoryPort" TextChanged="OnProfileChanged"/><TextBox x:Name="GeometryUri" TextChanged="OnProfileChanged"/><TextBlock x:Name="ResourceStatus"/><TextBlock x:Name="ServiceStatus"/><TextBlock x:Name="WorkspaceLabel"/><TextBlock x:Name="ServerHostLabel"/></StackPanel>
+  </Grid>
+ </Border>
+</Window>

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Pvp;
@@ -7,11 +8,11 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static PvpPrivateCharacterState? ReadPvpPrivate(SqliteConnection db,ushort id,SqliteTransaction? transaction)
+    static PvpPrivateCharacterState? ReadPvpPrivate(DbConnection db,ushort id,DbTransaction? transaction)
     {
         using var command=db.CreateCommand();command.Transaction=transaction;
-        command.CommandText="SELECT recreate_days FROM account_pvp_private_characters WHERE character_id=$id";
-        command.Parameters.AddWithValue("$id",id);
+        command.CommandText="SELECT recreate_days FROM account_pvp_private_characters WHERE character_id=@id";
+        DirectoryBind(command, "@id",id);
         return command.ExecuteScalar() is long days ? new(checked((int)days)) : null;
     }
 

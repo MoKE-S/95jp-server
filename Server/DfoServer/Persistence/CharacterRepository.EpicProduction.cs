@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.EpicProduction;
@@ -7,11 +8,11 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static EpicProductionState ReadEpicProduction(SqliteConnection db,ushort id,SqliteTransaction? transaction)
+    static EpicProductionState ReadEpicProduction(DbConnection db,ushort id,DbTransaction? transaction)
     {
         using var command = db.CreateCommand(); command.Transaction = transaction;
-        command.CommandText = "SELECT weapon_id,charge,service_week,weekly_uses,since_big_chance,special_uses,additional_weekly_uses,intermediate_material_remainder,ordinary_material_remainder FROM character_epic_production WHERE character_id=$id";
-        command.Parameters.AddWithValue("$id",id);
+        command.CommandText = "SELECT weapon_id,charge,service_week,weekly_uses,since_big_chance,special_uses,additional_weekly_uses,intermediate_material_remainder,ordinary_material_remainder FROM character_epic_production WHERE character_id=@id";
+        DirectoryBind(command, "@id",id);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return EpicProductionState.Empty;
         var state = new EpicProductionState(reader.GetInt32(0),reader.GetInt32(1),reader.GetInt32(2),reader.GetInt32(3),

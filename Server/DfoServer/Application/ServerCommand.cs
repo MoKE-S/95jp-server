@@ -19,6 +19,7 @@ internal enum ServerCommandKind
     AccountStorageTest,
     CharacterDirectoryTest,
     CharacterProgressTest,
+    CharacterReadTest,
     StorageSourceCopy,
     TcpTest,
     TcpTestList,
@@ -75,6 +76,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --selftest-core            基础自测，无需 PVF
           --storage-source-copy <私有JSON>  从固定214冻结源生成新215副本，无监听/PVF
           --selftest-character-progress [私有MariaDB测试JSON]  定向角色任务/技能存储回归，无PVF/游戏监听
+          --selftest-character-read <私有JSON>  完整角色读取及物品存储参与者，无PVF/游戏监听
           --selftest-character-directory [私有MariaDB测试JSON]  定向角色目录存储回归，无PVF/游戏监听
           --selftest-account-storage [私有MariaDB测试JSON]  定向账号存储回归，无PVF/游戏监听
           --selftest-map-geometry-golden <world> <PVF> <向量文件> 离线导出完整副本几何闭包，不访问数据库或监听
@@ -98,6 +100,11 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
         {
             if (args.Length != 2 || string.IsNullOrWhiteSpace(args[1])) throw new InvalidDataException("用法：DfoServer --storage-source-copy <私有JSON>");
             return new(ServerCommandKind.StorageSourceCopy, args[1..]);
+        }
+        if (args.Length != 0 && args[0] == "--selftest-character-read")
+        {
+            if (args.Length != 2 || string.IsNullOrWhiteSpace(args[1])) throw new InvalidDataException("用法：DfoServer --selftest-character-read <私有JSON>");
+            return new(ServerCommandKind.CharacterReadTest, args[1..]);
         }
         if (args.Length != 0 && args[0] == "--selftest-character-progress")
         {

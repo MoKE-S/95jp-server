@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Library</OutputType>
+    <RootNamespace>Dfo95.Contracts</RootNamespace>
+    <AssemblyName>Dfo95.Contracts</AssemblyName>
+    <Description>95 独立登录器纯合同层（profile / 启动参数 / 插件元数据 / 串行诊断 RPC），不含运行态实现。</Description>
+  </PropertyGroup>
+
+</Project>

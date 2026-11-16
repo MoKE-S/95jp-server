@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
@@ -11,12 +12,12 @@ internal sealed partial class CharacterRepository
 {
     static readonly ConditionalWeakTable<EpicPieceBook, string> epicPieceCountsJson = new();
 
-    static EpicPieceBook ReadEpicPieces(SqliteConnection db, string account, SqliteTransaction? transaction, EpicPieceBook? reuse = null)
+    static EpicPieceBook ReadEpicPieces(DbConnection db, string account, DbTransaction? transaction, EpicPieceBook? reuse = null)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT revision,order_hash,counts FROM account_epic_books WHERE account=$account";
-        command.Parameters.AddWithValue("$account", account);
+        command.CommandText = "SELECT revision,order_hash,counts FROM account_epic_books WHERE account=@account";
+        DirectoryBind(command, "@account", DirectoryText(db, account));
         using var reader = command.ExecuteReader();
         if (!reader.Read())
             return EpicPieceBook.Empty;

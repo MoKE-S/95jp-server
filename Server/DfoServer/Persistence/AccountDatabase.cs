@@ -92,8 +92,10 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
                 row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterLearningSchema.MappingSha256;
             bool wallet = business == 215 && row.GetInt32(0) == AccountWalletSchema.PhysicalRevision && row.GetString(2) == AccountWalletSchema.Scope &&
                 row.GetString(3) == "progress_verified" && row.GetString(4) == AccountWalletSchema.MappingSha256;
-            if (!(legacy || progress || state || learning || wallet) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
-            boundedAccountKeys = progress || state || learning || wallet;
+            bool characterRead = business == 215 && row.GetInt32(0) == CharacterReadSchema.PhysicalRevision && row.GetString(2) == CharacterReadSchema.Scope &&
+                row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterReadSchema.MappingSha256;
+            if (!(legacy || progress || state || learning || wallet || characterRead) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
+            boundedAccountKeys = progress || state || learning || wallet || characterRead;
         }
         ValidateStructure(db);
     }

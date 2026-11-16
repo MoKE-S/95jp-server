@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -8,11 +9,11 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static PvpTrainingSkills? ReadPvpTrainingSkills(SqliteConnection db,ushort id,SqliteTransaction? transaction)
+    static PvpTrainingSkills? ReadPvpTrainingSkills(DbConnection db,ushort id,DbTransaction? transaction)
     {
         using var command=db.CreateCommand();command.Transaction=transaction;
-        command.CommandText="SELECT state_json FROM character_pvp_training_skills WHERE character_id=$id";
-        command.Parameters.AddWithValue("$id",id);
+        command.CommandText="SELECT state_json FROM character_pvp_training_skills WHERE character_id=@id";
+        DirectoryBind(command, "@id",id);
         if(command.ExecuteScalar() is not string json) return null;
         var state=JsonSerializer.Deserialize<PvpTrainingSkills>(json) ?? throw new InvalidDataException("空训练技能快照");
         state.Validate();

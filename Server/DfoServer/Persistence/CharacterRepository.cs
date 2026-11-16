@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Auction;
 using DfoServer.GameWorld.Characters;
@@ -207,19 +208,19 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
         CloneTitleItemId = checked((uint)reader.GetInt64(reader.GetOrdinal("clone_title_item_id"))),
         BlacklistCount = reader.GetInt32(reader.GetOrdinal("blacklist_count"))
     };
-    static Character ReadProgress(SqliteConnection db, Character character, SqliteTransaction? transaction = null, AccountInventory? shared = null,
+    internal static Character ReadProgress(DbConnection db, Character character, DbTransaction? transaction = null, AccountInventory? shared = null,
         (int[] Completed, System.Collections.Immutable.ImmutableDictionary<int,int> Daily, System.Collections.Immutable.ImmutableDictionary<int,byte> Answers)? accountQuests = null,
         InventorySnapshot? reuseInventory = null)
     {
         character = ReadQuestProgress(db, character, transaction, accountQuests);
         using var query = db.CreateCommand();
         query.Transaction = transaction;
-        query.Parameters.AddWithValue("$id", character.Id);
+        DirectoryBind(query, "@id", character.Id);
         query.CommandText = """
             SELECT COALESCE(g.game_options,a.game_options) FROM characters c
             LEFT JOIN character_game_settings g ON g.character_id=c.id AND g.account=c.account
             LEFT JOIN account_client_settings a ON a.account=c.account
-            WHERE c.id=$id
+            WHERE c.id=@id
             """;
         byte flags = DfoServer.Game.Settings.ClientSettingsRules.VisibilityFlags(
             query.ExecuteScalar() is byte[] options ? [.. options] : default);

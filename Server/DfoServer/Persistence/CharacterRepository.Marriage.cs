@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DfoServer.Game.Accounts;
@@ -135,13 +136,13 @@ internal sealed partial class CharacterRepository : IMarriageStore
     }
 
     // 共用角色装载事务；查询不读取配偶资产、不取得配偶owner，也不初始化或改写任何行。
-    internal static MarriageRecord? ReadMarriage(SqliteConnection db, SqliteTransaction? tx, ushort characterId)
+    internal static MarriageRecord? ReadMarriage(DbConnection db, DbTransaction? tx, ushort characterId)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = $"SELECT {MarriageColumns} FROM marriage_active_members m " +
-            "JOIN marriage_records r ON r.marriage_id=m.marriage_id WHERE m.character_id=$id";
-        command.Parameters.AddWithValue("$id", characterId);
+            "JOIN marriage_records r ON r.marriage_id=m.marriage_id WHERE m.character_id=@id";
+        DirectoryBind(command, "@id", characterId);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
         var record = ReadMarriageRow(reader);
@@ -159,7 +160,7 @@ internal sealed partial class CharacterRepository : IMarriageStore
         return reader.Read() ? ReadMarriageRow(reader) : null;
     }
 
-    static MarriageRecord ReadMarriageRow(SqliteDataReader row)
+    static MarriageRecord ReadMarriageRow(DbDataReader row)
     {
         MarriageRecord record;
         try { record = JsonSerializer.Deserialize<MarriageRecord>(row.GetString(8)) ?? throw new JsonException("null marriage aggregate"); }

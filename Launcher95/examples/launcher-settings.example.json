@@ -1,0 +1,9 @@
+{
+  "clientDirectory": "C:/Games/MoJie95",
+  "gameHost": "127.0.0.1",
+  "directoryPort": 23100,
+  "nativePort": 23120,
+  "webPort": 23104,
+  "geometryUri": "http://127.0.0.1:23104/client/displaycompat-world",
+  "workspaceLabel": "魔界大战95"
+}

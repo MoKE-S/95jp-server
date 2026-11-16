@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.PrivilegeServices;
 using DfoServer.Game.Accounts;
 using System.Collections.Immutable;
@@ -23,7 +24,7 @@ internal sealed partial class CharacterRepository : IPrivilegeServiceRoster
         return result.ToImmutable();
     });
 
-    static PrivilegeServiceState ReadPrivilegeService(SqliteConnection db, SqliteTransaction? transaction, ushort id, string account)
+    static PrivilegeServiceState ReadPrivilegeService(DbConnection db, DbTransaction? transaction, ushort id, string account)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
@@ -31,10 +32,10 @@ internal sealed partial class CharacterRepository : IPrivilegeServiceRoster
             SELECT p.started_at,p.expires_at,p.purchase_season,p.reward_season,p.last_login_day,
                    p.login_days,p.daily_claim_day,p.claimed_milestones
             FROM character_privilege_service p JOIN characters c ON c.id=p.character_id
-            WHERE c.id=$id AND c.account=$account;
+            WHERE c.id=@id AND c.account=@account;
             """;
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
+        DirectoryBind(command, "@id", id);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return PrivilegeServiceState.Empty;
         var state = new PrivilegeServiceState(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt32(2), reader.GetInt32(3),

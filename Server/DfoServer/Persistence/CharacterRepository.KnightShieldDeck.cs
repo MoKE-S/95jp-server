@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Inventory.Models;
@@ -7,13 +8,13 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static KnightShieldDeck ReadKnightShieldDeck(SqliteConnection db, SqliteTransaction? tx, ushort id, string account)
+    static KnightShieldDeck ReadKnightShieldDeck(DbConnection db, DbTransaction? tx, ushort id, string account)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT knight_shield_deck FROM characters WHERE id=$id AND account=$account";
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
+        command.CommandText = "SELECT knight_shield_deck FROM characters WHERE id=@id AND account=@account";
+        DirectoryBind(command, "@id", id);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
         if (command.ExecuteScalar() is not string json) throw new InvalidDataException("守护者盾牌角色归属不存在");
         var state = new KnightShieldDeck(JsonSerializer.Deserialize<ImmutableArray<int>>(json));
         state.Validate();

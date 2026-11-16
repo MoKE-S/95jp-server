@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -28,22 +29,22 @@ internal sealed partial class CharacterRepository
         return snapshot;
     });
 
-    static ImmutableDictionary<int, TitleProgress> ReadTitleProgress(SqliteConnection db, ushort id, SqliteTransaction? tx)
+    static ImmutableDictionary<int, TitleProgress> ReadTitleProgress(DbConnection db, ushort id, DbTransaction? tx)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "SELECT quest_id,remaining1,remaining2,remaining3,completed_revision FROM character_title_progress WHERE character_id=$id";
-        command.Parameters.AddWithValue("$id", id);
+        command.CommandText = "SELECT quest_id,remaining1,remaining2,remaining3,completed_revision FROM character_title_progress WHERE character_id=@id";
+        DirectoryBind(command, "@id", id);
         var progress = ImmutableDictionary.CreateBuilder<int, TitleProgress>();
         using var reader = command.ExecuteReader();
         while (reader.Read()) progress.Add(reader.GetInt32(0), new(new(checked((ushort)reader.GetInt32(1)),
             checked((ushort)reader.GetInt32(2)), checked((ushort)reader.GetInt32(3))), reader.GetInt64(4)));
         return progress.ToImmutable();
     }
-    static ImmutableHashSet<int> ReadTitleSections(SqliteConnection db, ushort id, SqliteTransaction? tx)
+    static ImmutableHashSet<int> ReadTitleSections(DbConnection db, ushort id, DbTransaction? tx)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "SELECT section_key FROM character_title_sections WHERE character_id=$id";
-        command.Parameters.AddWithValue("$id", id);
+        command.CommandText = "SELECT section_key FROM character_title_sections WHERE character_id=@id";
+        DirectoryBind(command, "@id", id);
         var sections = ImmutableHashSet.CreateBuilder<int>();
         using var reader = command.ExecuteReader();
         while (reader.Read()) sections.Add(reader.GetInt32(0));

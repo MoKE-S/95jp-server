@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Inventory.Models;
@@ -7,14 +8,14 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static ImmutableArray<VariousBuffState> ReadVariousBuffs(SqliteConnection db, SqliteTransaction? tx, ushort id, string account)
+    static ImmutableArray<VariousBuffState> ReadVariousBuffs(DbConnection db, DbTransaction? tx, ushort id, string account)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "SELECT account,buffs FROM character_various_buffs WHERE character_id=$id";
-        command.Parameters.AddWithValue("$id", id);
+        command.CommandText = "SELECT account,buffs FROM character_various_buffs WHERE character_id=@id";
+        DirectoryBind(command, "@id", id);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return [];
-        if (reader.GetString(0) != account) throw new InvalidDataException("通用Buff账号归属损坏");
+        if (DirectoryName(reader, 0) != account) throw new InvalidDataException("通用Buff账号归属损坏");
         var rows = JsonSerializer.Deserialize<ImmutableArray<VariousBuffState>>(reader.GetString(1));
         VariousBuffState.Validate(rows);
         return rows;

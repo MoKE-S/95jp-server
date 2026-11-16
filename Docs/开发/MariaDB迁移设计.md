@@ -2,9 +2,9 @@
 
 # MariaDB迁移设计与验收边界
 
-默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选，钱包/材料/审计另有28表的account_wallet_only候选；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
+默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选，钱包/材料/审计另有28表的account_wallet_only候选，完整角色读取与物品写入参与者使用69表的character_read_inventory候选；全游戏schema、其余玩法写仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
 
-游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`codex/r95-17-party-handshake`至`d5b085a27fd858e29b1418c222fc0d92ea552ff9`（SQLite215）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
+游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`codex/r95-17-party-handshake`至`4d707cd65dc30999c1e49cadcf659c1178b28544`（SQLite215）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 
 ## 范围与安全边界
 
@@ -80,7 +80,17 @@
 
 本profile迁入完整钱包元数据，尚未适配ReadAccountWallet所需货币余额/账号材料及其写账，也不代表完整库存/成长/技能请求均可在Maria运行。原owner、经验/资产提交和上层发布仍归原用例。
 
-### 钱包与账号材料
+#### 完整角色读取与物品存储参与者
+
+`character_read_inventory`为physical revision 7/215，共69张业务表。完整`ReadProgress`、账号共享读取以及物品实例、位置、avatar/creature详情和物品审计参与者使用调用方的ADO连接/事务。SQLite原入口保留，MariaDB查询显式使用NULL安全`<=>`比较可空角色owner，详情使用明确的Maria upsert；不在运行时翻译任意SQL，也不在内部提交事务。
+
+物理映射同时包含邮件托管和公会仓库依赖、原复合归属FK与位置唯一性、18个库存版本触发器。两个账号仓的部分唯一索引映射为生成判别列。跨容器位置检查先锁同一物品行，再锁定读取相斥位置，保留SQLite单writer原先隐含的同UID串行语义；普通冲突回滚后可继续操作，没有自动重试或永久失败位。MariaDB的FK级联不会调用子表触发器，但物品自身触发器仍使原owner版本失效；这些版本用于相等性失效检查，不是跨provider相同的DML计数。
+
+快照证明绑定实际数据库和完整连接选项摘要（包括端口/协议），不保存账号口令；不同数据库或实例不能复用旧物品数组。导入保留全部源列、生成列值、rowid别名与AUTOINCREMENT历史高水位。婚姻文本键上限764个UTF-16单元以适配原历史复合索引的3072字节预算，正式GUID仍为32位；超限存量保留源并拒绝本次导入，不截断或跳行。
+
+`--selftest-character-read <私有JSON>`按明确只读快照加载完整角色，将规范化快照与同一冻结SQLite逐角色比较，并在隔离MariaDB验证物品生成UID、详情、共享仓转移、回滚、版本失效与真实同UID跨容器竞争。它不启动游戏/PVF，也不代表全部玩法写入、GM联合运行或正式切库已完成。
+
+## 钱包与账号材料
 
 `WalletStorage`将完整钱包读取、账户材料读取、钱包CAS/余额/角色货币、材料及两类审计作为同连接事务参与者，接回原提交器。`LoadAccountWallet`使用明确只读快照；字段、owner.Generation、角色账号、expected wallet revision及原JSON验证保留。Maria使用自然唯一键的明确upsert，未使用INSERT IGNORE或重放。零变化不写；只改契约/幸运值等元数据或材料但余额相同，更新CAS后保留余额行，不再全删重插。
 

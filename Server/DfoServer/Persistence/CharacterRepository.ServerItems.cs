@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -69,11 +70,11 @@ internal sealed partial class CharacterRepository
         }
         tx.Commit(); return new ServerItemCycleCommit(current, mailChanged);
     });
-    static ServerItemUsageState ReadServerItems(SqliteConnection db, SqliteTransaction? tx, ushort id)
+    static ServerItemUsageState ReadServerItems(DbConnection db, DbTransaction? tx, ushort id)
     {
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "SELECT state_json FROM character_server_item_usage WHERE character_id=$id";
-        query.Parameters.AddWithValue("$id", id);
+        query.CommandText = "SELECT state_json FROM character_server_item_usage WHERE character_id=@id";
+        DirectoryBind(query, "@id", id);
         var state = query.ExecuteScalar() is string json ? JsonSerializer.Deserialize<ServerItemUsageState>(json) ??
             throw new InvalidDataException("全局物品周期状态缺失") : ServerItemUsageState.Empty;
         state.Validate(); return state;

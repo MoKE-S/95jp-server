@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Town;
@@ -10,11 +11,11 @@ namespace DfoServer.Persistence;
 internal sealed partial class CharacterRepository
 {
 
-    static TeleportCooldowns ReadTeleportCooldowns(SqliteConnection db, ushort id, SqliteTransaction? tx)
+    static TeleportCooldowns ReadTeleportCooldowns(DbConnection db, ushort id, DbTransaction? tx)
     {
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "SELECT potion_until,aura_until,upgrade_aura_until,party_aura_until,privilege_until FROM character_teleport_cooldowns WHERE character_id=$id";
-        query.Parameters.AddWithValue("$id", id);
+        query.CommandText = "SELECT potion_until,aura_until,upgrade_aura_until,party_aura_until,privilege_until FROM character_teleport_cooldowns WHERE character_id=@id";
+        DirectoryBind(query, "@id", id);
         using var reader = query.ExecuteReader();
         return reader.Read() ? new(reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4)) : new();
     }
