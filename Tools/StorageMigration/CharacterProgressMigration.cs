@@ -16,13 +16,14 @@ internal static class CharacterProgressMigration
         ("character_active_main_quests", "8a80181bdb7914a7ea6bc89631df1969fbd9e0720251e4b07259431a430035a1", "character_id,slot,quest_id,condition_state,acceptance_id", 1, 2)
     ];
     static bool BinaryText(string column) => column is "account" or "account_id" or "name";
-    internal static void Import(string directory, Package package, string config, string receipt, bool includeState = false, bool includeLearning = false)
+    internal static void Import(string directory, Package package, string config, string receipt, bool includeState = false, bool includeLearning = false, bool includeWallet = false)
     {
         if (File.Exists(receipt) || Directory.Exists(receipt)) throw new IOException("New progress receipt required");
         if (package.UserVersion is not (214 or 215)) throw new InvalidDataException("Progress source business version differs");
         (string Name, string Sha, string Columns, int ForeignKeys, int Indexes)[] sources = package.UserVersion == 214 ? Sources : [.. Sources,
             (Strongway2019EventSchema.Table, CanonicalRows.HashText(Strongway2019EventSchema.Definition.Trim().TrimEnd(';').Replace("\r\n", "\n", StringComparison.Ordinal)),
              "account,spec_id,period,character_id,claimed_at,mail_id", 0, 1)];
+        if (includeWallet) includeLearning = true;
         if (includeLearning) includeState = true;
         if (includeState)
         {
@@ -30,11 +31,14 @@ internal static class CharacterProgressMigration
             sources = [.. sources, .. CharacterStateSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
         }
         if (includeLearning) sources = [.. sources, .. CharacterLearningSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
+        if (includeWallet) sources = [.. sources, .. AccountWalletSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
+        var auditMax = new Dictionary<string,long>(StringComparer.Ordinal) { ["account_material_audit"]=0, ["currency_audit_log"]=0 };
+        var auditSequence = new Dictionary<string,long>(auditMax,StringComparer.Ordinal);
         var stateNames = CharacterStateSchema.Sources.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
         if (includeLearning) stateNames.UnionWith(["character_skill_point_sources", "character_tp_sources"]);
-        string mapping = includeLearning ? CharacterLearningSchema.MappingSha256 : includeState ? CharacterStateSchema.MappingSha256 : CharacterProgressSchema.MappingFor(package.UserVersion);
-        int physical = includeLearning ? CharacterLearningSchema.PhysicalRevision : includeState ? CharacterStateSchema.PhysicalRevision : CharacterProgressSchema.RevisionFor(package.UserVersion);
-        string scope = includeLearning ? CharacterLearningSchema.Scope : includeState ? CharacterStateSchema.Scope : CharacterProgressSchema.Scope;
+        string mapping = includeWallet ? AccountWalletSchema.MappingSha256 : includeLearning ? CharacterLearningSchema.MappingSha256 : includeState ? CharacterStateSchema.MappingSha256 : CharacterProgressSchema.MappingFor(package.UserVersion);
+        int physical = includeWallet ? AccountWalletSchema.PhysicalRevision : includeLearning ? CharacterLearningSchema.PhysicalRevision : includeState ? CharacterStateSchema.PhysicalRevision : CharacterProgressSchema.RevisionFor(package.UserVersion);
+        string scope = includeWallet ? AccountWalletSchema.Scope : includeLearning ? CharacterLearningSchema.Scope : includeState ? CharacterStateSchema.Scope : CharacterProgressSchema.Scope;
         var tables = sources.Select(source => package.Tables.Single(t => t.Name == source.Name)).ToArray();
         long maxId = 0, sequence = 0;
         for (int n = 0; n < tables.Length; n++)
@@ -55,6 +59,11 @@ internal static class CharacterProgressMigration
                     if (column.Name is "account" or "account_id" && cell.Kind == Kind.Text && cell.Bytes!.Length > CharacterProgressSchema.MaxAccountBytes)
                         throw new InvalidDataException("Progress source account exceeds reviewed 192-byte key; source retained");
                 }
+                if (includeWallet && auditMax.ContainsKey(table.Name))
+                {
+                    if (cells[0].Kind != Kind.Integer || cells[0].Integer != rowid) throw new InvalidDataException("Audit rowid alias differs");
+                    auditMax[table.Name] = Math.Max(auditMax[table.Name],rowid);
+                }
                 if (table.Name == "characters")
                 {
                     if (rowid is < 1 or > 65535 || cells[0].Integer != rowid) throw new InvalidDataException("Progress character identity differs");
@@ -71,6 +80,11 @@ internal static class CharacterProgressMigration
             throw new InvalidDataException("Progress source acceptance partial index differs");
         PackageFiles.ReadRows(directory, package.Tables.Single(t => t.Name == "sqlite_sequence"), (_, cells) =>
         {
+            if (includeWallet && cells[0].Kind == Kind.Text && auditSequence.ContainsKey(Cell.Utf8.GetString(cells[0].Bytes!)))
+            {
+                if (cells[1].Kind != Kind.Integer || cells[1].Integer < 0) throw new InvalidDataException("Audit source sequence differs");
+                string name = Cell.Utf8.GetString(cells[0].Bytes!); auditSequence[name] = Math.Max(auditSequence[name], cells[1].Integer);
+            }
             if (cells[0].Kind == Kind.Text && Cell.Utf8.GetString(cells[0].Bytes!) == "characters")
             {
                 if (cells[1].Kind != Kind.Integer || cells[1].Integer < 0) throw new InvalidDataException("Progress source sequence differs");
@@ -80,7 +94,7 @@ internal static class CharacterProgressMigration
         using var db = MariaStage.Open(config); string schema = "r95_progress_" + package.RunId;
         Execute(db, null, "CREATE DATABASE " + MariaStage.Quote(schema)); db.ChangeDatabase(schema);
         Execute(db, null, AccountSchemaDefinition.CreateMetadata);
-        foreach (string ddl in includeLearning ? CharacterLearningSchema.Tables : includeState ? CharacterStateSchema.Tables : CharacterProgressSchema.TablesFor(package.UserVersion)) Execute(db, null, ddl);
+        foreach (string ddl in includeWallet ? AccountWalletSchema.Tables : includeLearning ? CharacterLearningSchema.Tables : includeState ? CharacterStateSchema.Tables : CharacterProgressSchema.TablesFor(package.UserVersion)) Execute(db, null, ddl);
         using (var meta = db.CreateCommand())
         {
             meta.CommandText = "INSERT INTO __r95_account_schema VALUES(1,@physical,@business,@scope,'copying',@source,@mapping)";
@@ -93,8 +107,9 @@ internal static class CharacterProgressMigration
         {
             foreach (var table in tables)
             {
-                bool alias = table.Name == "characters" || includeState && stateNames.Contains(table.Name);
-                string rowidColumn = table.Name == "characters" ? "id" : alias ? "character_id" : "__r95_rowid";
+                bool auditAlias = includeWallet && auditMax.ContainsKey(table.Name);
+                bool alias = auditAlias || table.Name == "characters" || includeState && stateNames.Contains(table.Name);
+                string rowidColumn = auditAlias ? "audit_id" : table.Name == "characters" ? "id" : alias ? "character_id" : "__r95_rowid";
                 using var insert = db.CreateCommand(); insert.Transaction = tx;
                 string[] columns = table.Columns.Select(c => c.Name).ToArray();
                 insert.CommandText = "INSERT INTO " + MariaStage.Quote(table.Name) + "(" + (alias ? "" : "__r95_rowid,") +
@@ -144,10 +159,22 @@ internal static class CharacterProgressMigration
         Execute(db, null, "ALTER TABLE characters AUTO_INCREMENT=" + next.ToString(System.Globalization.CultureInfo.InvariantCulture));
         using var high = db.CreateCommand(); high.CommandText = "SELECT AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='characters'";
         if (Convert.ToInt64(high.ExecuteScalar()) != next) throw new InvalidDataException("Progress sequence differs");
+        var auditNext = new Dictionary<string,long>();
+        if (includeWallet)
+            foreach (string table in auditMax.Keys)
+            {
+                long value = checked(Math.Max(auditMax[table],auditSequence[table])+1);
+                Execute(db,null,"ALTER TABLE "+MariaStage.Quote(table)+" AUTO_INCREMENT="+value.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                using var verify = db.CreateCommand();
+                verify.CommandText = "SELECT AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table";
+                verify.Parameters.AddWithValue("@table",table);
+                if (Convert.ToInt64(verify.ExecuteScalar()) != value) throw new InvalidDataException("Audit high water differs");
+                auditNext.Add(table,value);
+            }
         Execute(db, null, "UPDATE __r95_account_schema SET phase='progress_verified' WHERE id=1 AND phase='copying'");
         JsonFiles.Create(receipt, new { State = "progress_verified", Schema = schema, Scope = scope, PhysicalRevision = physical, BusinessVersion = package.UserVersion,
             package.SourceSha256, MappingSha256 = mapping, Tables = results, SourceSequence = sequence, NextId = next,
-            MaxAccountBytes = CharacterProgressSchema.MaxAccountBytes, FullGameCompatible = false });
+            AuditNextIds = auditNext, MaxAccountBytes = CharacterProgressSchema.MaxAccountBytes, FullGameCompatible = false });
         Program.Print(new { State = "progress_verified", Tables = results.Count, Rows = results.Sum(t => t.Rows), Scope = scope });
     }
     static void Execute(MySqlConnection db, MySqlTransaction? tx, string sql)

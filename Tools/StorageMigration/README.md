@@ -44,4 +44,6 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 
 `import-character-learning`只接受215，新增physical revision 5/character_learning_only的24表部分候选，包含前16表与六技能表、钱包元数据/legacy达人契约。明确保留可空账号键、无FK钱包、复合绑定FK、完整keys/children字节与原rowid。旧profile不改号。只读27号权益有统一JSON语义；货币余额/账号材料、完整钱包/资产事务与全部玩法仍未兼容。
 
+`import-account-wallet`在215来源上提供physical6/account_wallet_only的28表部分候选。两个审计表以audit_id保持rowid别名，并分别读取sqlite_sequence恢复下一ID；已删除的高位ID不能只靠MAX忽略。created_at保持TEXT和原值，新写默认UTC秒级文本。迁入后钱包/材料组件可双provider验证，完整库存/其它业务仍未兼容。
+
 源码及发布程序遵循仓库[第三方声明](../../THIRD-PARTY-NOTICES.md)。Linux发布在本机执行，目标只运行已构建产物。后续最终schema、存储适配与切换边界见[迁移设计](../../Docs/开发/MariaDB迁移设计.md)。

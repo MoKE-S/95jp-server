@@ -2,7 +2,7 @@
 
 # MariaDB迁移设计与验收边界
 
-默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
+默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选，钱包/材料/审计另有28表的account_wallet_only候选；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
 
 游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`codex/r95-17-party-handshake`至`d5b085a27fd858e29b1418c222fc0d92ea552ff9`（SQLite215）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 
@@ -79,6 +79,14 @@
 27号权益只读取同账号legacy expires_at与premium_contracts文本，使用两端共用的JSON解析：解码转义键、选择第一个同名27键、要求正Int64整数，再与legacy取较大值。missing/SQL NULL不补造权益；JSON null、字符串、实数、非正数与超范围拒绝当前读取。原SQLite JSON函数对溢出数字可返回REAL，列转换可能饱和；共用解析明确拒绝，不把溢出变成最大期限。其它契约键不在此处重新解释。
 
 本profile迁入完整钱包元数据，尚未适配ReadAccountWallet所需货币余额/账号材料及其写账，也不代表完整库存/成长/技能请求均可在Maria运行。原owner、经验/资产提交和上层发布仍归原用例。
+
+### 钱包与账号材料
+
+`WalletStorage`将完整钱包读取、账户材料读取、钱包CAS/余额/角色货币、材料及两类审计作为同连接事务参与者，接回原提交器。`LoadAccountWallet`使用明确只读快照；字段、owner.Generation、角色账号、expected wallet revision及原JSON验证保留。Maria使用自然唯一键的明确upsert，未使用INSERT IGNORE或重放。零变化不写；只改契约/幸运值等元数据或材料但余额相同，更新CAS后保留余额行，不再全删重插。
+
+`account_wallet_only`为独立physical revision 6/215，新增账户余额、材料余额、材料审计和货币审计共28表。两个audit_id保留源rowid及历史AUTOINCREMENT下界，不只按现存MAX恢复；货币审计created_at使用原TEXT，历史文本逐值不规范化，新写为UTC秒级文本。原有/原无FK、余额范围和完整审计字段保持。
+
+索引优化以实际计划为依据：钱包账户唯一点查，余额/材料按(account,kind/item)前缀过滤和原键顺序读取。隔离用例记录EXPLAIN与余额DML屏障；语句次数、线协议往返、生产负载/尾延迟分别报告。完整物品UID/detail、仓库/跨账号交易等外层资产提交器和完整Maria地下城尚未完成，不能由钱包组件通过推断整服并发收益。
 
 ## 优化顺序与锁合同
 

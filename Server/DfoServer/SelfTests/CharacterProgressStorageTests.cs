@@ -48,9 +48,11 @@ internal static class CharacterProgressStorageTests
                     if (HasTable(admin, table.Name)) Execute(admin, null, "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + "." + table.Name + " TO '" + user + "'@'%'");
                 foreach (var table in CharacterLearningSchema.Sources)
                     if (HasTable(admin, table.Name)) Execute(admin, null, "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + "." + table.Name + " TO '" + user + "'@'%'");
+                foreach (var table in AccountWalletSchema.Sources)
+                    if (HasTable(admin, table.Name)) Execute(admin, null, "GRANT SELECT,INSERT,UPDATE,DELETE ON " + schema + "." + table.Name + " TO '" + user + "'@'%'");
                 settings.UserID = user; settings.Password = password;
                 var database = new MariaDbAccountDatabase(settings.ConnectionString);
-                Contract(database.Open, database);
+                Contract(database.Open, database, admin);
                 using var runtime = database.Open();
                 Reject(() => Execute(runtime, null, "UPDATE __r95_account_schema SET phase='wrong' WHERE id=0"), 1142, "progress runtime cannot alter mapping");
                 Reject(() => Execute(runtime, null, "CREATE TABLE forbidden_progress(id INT)"), 1142, "progress runtime cannot execute DDL");
@@ -68,7 +70,7 @@ internal static class CharacterProgressStorageTests
         finally { if (Directory.Exists(root)) TestFiles.DeleteDirectory(root, true); }
     }
 
-    static void Contract(Func<DbConnection> open, AccountDatabase accounts)
+    static void Contract(Func<DbConnection> open, AccountDatabase accounts, DbConnection? administrator = null)
     {
         string prefix = "p" + Guid.NewGuid().ToString("N")[..7], otherAccount = prefix + "other";
         var authentication = new AuthenticationService(new AuthenticationRepository(accounts), 100000);
@@ -189,6 +191,9 @@ internal static class CharacterProgressStorageTests
 
         using (var learningDb = open())
             if (HasTable(learningDb, "character_skill_points")) CharacterLearningStorageTests.Run(open, accounts);
+
+        using (var walletDb = open())
+            if (HasTable(walletDb, "account_currency_balances")) AccountWalletStorageTests.Run(open, accounts, administrator);
 
         void CheckRead(DbConnection db, DbTransaction tx)
         {
