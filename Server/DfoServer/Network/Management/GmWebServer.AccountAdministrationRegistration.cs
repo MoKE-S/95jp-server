@@ -15,9 +15,8 @@ internal static partial class GmWebServer
         app.MapPost("/api/accounts/register", async (HttpContext context) =>
         {
             IResult Reply(int status, string message) => Results.Json(new { ok = status == 201, message, error = status == 201 ? null : message }, statusCode: status);
-            if (register is null) return Reply(503, "账号注册服务尚未接入，请稍后重试");
             if (!context.Request.HasJsonContentType()) return Reply(415, "请求必须是JSON");
-            if (context.Request.ContentLength is not (> 0 and <= 1024)) return Reply(413, "账号注册请求长度无效");
+            if (context.Request.ContentLength is <= 0 or > 128 * 1024) return Reply(413, "账号注册请求长度无效");
             if (!requests.Wait(0)) return Reply(429, "账号注册繁忙，请稍后重试");
             string account = "";
             try
@@ -25,6 +24,10 @@ internal static partial class GmWebServer
                 using var doc = await JsonDocument.ParseAsync(context.Request.Body,
                     new JsonDocumentOptions { MaxDepth = 4 }, context.RequestAborted);
                 if (doc.RootElement.ValueKind != JsonValueKind.Object) return Reply(400, "账号注册格式无效");
+                if (!doc.RootElement.TryGetProperty("digest", out _) && doc.RootElement.TryGetProperty("password", out _))
+                    return ManageAccount(context, data, "register", ReadAccountWriteBody(doc.RootElement));
+                if (register is null) return Reply(503, "账号注册服务尚未接入，请稍后重试");
+                if (context.Request.ContentLength is not (> 0 and <= 1024)) return Reply(413, "账号注册请求长度无效");
                 var fields = doc.RootElement.EnumerateObject().ToArray();
                 if (fields.Length != 3 || fields.Select(x => x.Name).Distinct(StringComparer.Ordinal).Count() != 3 ||
                     fields.Any(x => x.Name is not ("account" or "digest" or "confirm")) ||

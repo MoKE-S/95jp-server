@@ -2,7 +2,7 @@
 
 本工具服务开发期调整已有角色的存档、金币、道具邮件及在线商城期限和疲劳调试。它不新增游戏 opcode，不代替正常升级、转职、任务领奖或技能学习。客户端没有 GM 面板；角色命令在服务进程内执行，或在服务停止后直接写 `game.db`，运行调试开关仅在线有效。
 
-当前命令行、管理端口及网页均属于开发调试工具。面向用户的独立 GM 工具将在邮件系统实现后另行提供。
+独立 GM 使用 Electron 界面、Rust 本地查询与管理传输，以及本地资源进程。物品目录、分类筛选、数值搜索、图标、NPK 和试衣间合成均归工具所有；服务端不再建立 GM 物品/属性全表、任务名称副本、全职业技能名称表或展示磁盘缓存，也不启动这些索引的后台预热。任务名称直接投影游戏已加载声明，已学技能按实际职业资源解释；管理操作继续使用游戏模板及服务端实际状态。
 
 `GET /api/characters/{account}/{name}/appearance`仅在管理监听提供角色外观元数据，复用只读`appearance`命令和原账号owner，返回实际穿戴、克隆外形来源及武器幻化，不加载NPK或在服务端生成图片。独立GM可用这些数据配合本机PVF/NPK渲染；本机资源只供展示，不替代服务端资产校验。
 
@@ -10,9 +10,26 @@
 
 容量设置使用`account <账号> capacity <角色名> <角色ID> [vault|account-cargo|bag|avatar|gold-limit|auction-limit]`，省略操作只读，带操作将对应项设到上限：个人金库264、账号金库240、背包扩展24、装扮扩展315，携带金币与拍卖上限2147483647。复用库存提交/审计及角色与账号仓库revision，同值不提交，不改变物品或实际货币。个人项要求目标未选中，账号金库项要求整个账号处于选角，防止其他已选角色继续使用共享仓库旧快照。HTTP查询为`GET /api/characters/{account}/{name}/capacity?characterId=...`，写入为`POST /api/capacity`（Account、Name、CharacterId、Op、Confirm=true），保留管理来源与确认头限制。
 
-管理端账号注册为`POST /api/accounts/register`，仅管理监听可调用，需`X-GM-Request: 1`，JSON只接收account、digest、confirm=true。摘要为原生32位十六进制，账号沿原生1–30位规则；复用同一AuthenticationService注册回调和账号唯一键事务。成功201，同名409且不改原密码/禁用/revision，繁忙429可重试，结果未确认503先查账号列表。凭据不进入普通日志或审计正文。该接口不创建角色、不取得在线会话，也不是玩家凭旧密码改密或GM重置密码接口。
+原管理桥的摘要注册为`POST /api/accounts/register`，仅管理监听可调用，需`X-GM-Request: 1`，该格式JSON只接收account、digest、confirm=true。摘要为原生32位十六进制，账号沿原生1–30位规则；复用同一AuthenticationService注册回调和账号唯一键事务。成功201，同名409且不改原密码/禁用/revision，繁忙429可重试，结果未确认503先查账号列表。凭据不进入普通日志或审计正文。该格式不创建角色、不取得在线会话，也不是玩家凭旧密码改密或GM重置密码接口。
 
-物品、任务名称和属性索引在管理入口启动时后台预热，查询期间继续显示已有的构建进度，并复用有效的磁盘缓存。索引任务归当前服务实例所有；管理入口停止、启动失败或双入口任一退出时，取消并等待全部已启动任务及管理监听，再释放借用的资源。停机后不能为该实例新建索引任务。
+旧物品搜索、说明、索引状态和人物图像 HTTP 展示入口返回 `410` 及 `local_gm_resource`；旧展示命令明确拒绝。独立 GM 查询本地预置或用户重建目录，目录不作为服务端发放依据。整套发放携带明确的成员编号，服务端按真实套装归属逐件复验并保持原有直接发放原子性及邮件部分成功语义。客户端充值、礼遇与活动窗口仍属于正常游戏功能，继续由服务端提供。
+
+## 独立工具管理接口
+
+管理接口仅接受明确业务，写请求继续要求 `X-GM-Request: 1` 和 `confirm=true`，保留原 Host/Origin 校验与审计。工具不直接访问玩家数据库；写后使用实际提交回执，结果不明先读取，不自动重复发放或重放命令。
+
+| 接口 | 合同 |
+|---|---|
+| `POST /api/accounts/{register|password|status}` | 注册、改密及封禁；修改附账号 `revision`，拒绝接管在线账号。密码不进入审计或工具持久设置 |
+| `GET /api/characters/{account}/{name}/management-progress`、`POST /api/characters/progress` | 荣誉和决斗。携角色编号/revision，决斗另携独立 `pvpRevision`；拒绝未结算战绩，保留胜负和历史最高，荣誉改级清空本级经验 |
+| `GET /api/characters/{account}/{name}/management-social`、`POST /api/characters/social` | 公会数值、名称、NPC及婚戒婚房。携角色及公会/婚姻双身份版本；婚姻取得双方离线账号 owner，同账号复用同一 owner。家具先保留到储物格，容量不足整笔拒绝 |
+| `GET /api/characters/{account}/{name}/management-appearance`、`POST /api/characters/appearance` | 幻化、武器装扮、字体插画、扩容、永久边框与表情。本地只规划候选，服务端复验真实资源、职业、已有资产与角色 revision；重置保留当前幻化，提交后重登生效 |
+| `GET /api/configurations/{monster-ai|drop-control|raid-start}` 及相应 `POST` | 携 `expectedRevision` 原子保存配置。团本人数同时回报当前生效值与保存值，明确重启生效，保留原安徒恩开关并按真实团本容量校验 |
+| `GET /api/accounts/{account}/support`、`POST /api/account-support` | 通过服务端账号支援命令读取及保存最多三个有序角色编号，携读取版本；能力和准入由支援核心校验 |
+
+技能、复制角色、冒险团、建会和直接婚姻使用各自窄 HTTP 入口，沿既有管理业务执行器；复制附源角色编号/revision，冒险团附当前版本，建会附读取时实际费用。数值留空表示保持的字段不会由工具补零覆盖。对在线 owner、过期版本、关系变化或资源不合法的拒绝均不得显示成功。
+
+账号注册和改密同时兼容独立工具的`password`请求与原管理桥的`digest`请求，二者沿各自既有认证业务校验；摘要请求保持原严格字段和状态码，不重复注册同路径处理器。账号状态更新回执同时保留直接`revision/disabled`及`data`对象，供两种工具读取。所有格式均限定管理监听、确认头及原账号owner/CAS，不把凭据写入审计。
 
 ## Debug 副本秒杀
 

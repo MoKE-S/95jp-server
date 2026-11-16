@@ -23,7 +23,8 @@ internal static partial class GmWebServerTests
         using var stop = new CancellationTokenSource();
         var ready = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         string audit = Path.Combine(root, "audit.jsonl");
-        var host = GmWebServer.RunWithRechargeAsync(port, clientPort, new FakeData(audit), stop.Token,
+        var data = new FakeData(audit) { AccountManagement = new Infrastructure.GmAccountManagement(repository, new Game.Accounts.AccountOwners()) };
+        var host = GmWebServer.RunWithRechargeAsync(port, clientPort, data, stop.Token,
             options: new ServerOptions { ListenAddress = "127.0.0.1" }, started: ready.SetResult,
             registerAccount: (account, value) => account == "storagefail" ? throw new IOException("synthetic failure")
                 : accounts.RegisterNativeAccount(account, value));
@@ -53,6 +54,14 @@ internal static partial class GmWebServerTests
                 repository.Find("gm_admin")!.Revision == current.Revision && Login(accounts, "gm_admin", digest), "同名不覆盖胜出凭据");
             That(await Post(management, Payload("storagefail")) == 503 && repository.Find("storagefail") is null, "存储异常不伪装成功");
             That(await Post(management, Payload("after_failure")) == 201, "普通失败后仍可注册");
+            string password = new('密', 256);
+            string plain = System.Text.Json.JsonSerializer.Serialize(new { account = "plain_gm", password, revision = 0, disabled = (bool?)null, confirm = true });
+            string expectedDigest = Convert.ToHexString(System.Security.Cryptography.MD5.HashData(Encoding.UTF8.GetBytes(password))).ToLowerInvariant();
+            That(Encoding.UTF8.GetByteCount(plain) > 1024 && await Post(management, plain) == 200 && Login(accounts, "plain_gm", expectedDigest),
+                "原生注册路由仍允许独立工具合法256字符密码，不被摘要请求的1KiB边界截断");
+            string mixed = System.Text.Json.JsonSerializer.Serialize(new { account = "mixed_gm", password = "123456", digest, confirm = true });
+            That(await Post(management, mixed) == 400 && repository.Find("mixed_gm") is null,
+                "混合密码和摘要不能绕过原摘要格式的严格字段校验");
             That(!File.ReadAllText(audit).Contains(digest, StringComparison.OrdinalIgnoreCase), "管理审计不保存原生凭据");
         }
         finally

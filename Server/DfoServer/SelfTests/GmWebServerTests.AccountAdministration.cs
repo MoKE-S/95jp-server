@@ -24,7 +24,8 @@ internal static partial class GmWebServerTests
         var issued=auth.VerifyOrCreateLogin("managed",first,IPAddress.Loopback,"fixture",TimeSpan.FromMinutes(1)).Identity!;
         int port=FreeWebPort(),clientPort=FreeWebPort();while(clientPort==port)clientPort=FreeWebPort();
         using var stop=new CancellationTokenSource();var ready=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var host=Network.Management.GmWebServer.RunWithRechargeAsync(port,clientPort,new FakeData(audit),stop.Token,
+        var data=new FakeData(audit){AccountManagement=new Infrastructure.GmAccountManagement(repository,owners)};
+        var host=Network.Management.GmWebServer.RunWithRechargeAsync(port,clientPort,data,stop.Token,
             options:new ServerOptions{ListenAddress="127.0.0.1"},started:ready.SetResult,
             updateAccount:(account,revision,digest,disabled)=>auth.UpdateNativeAccount(owners,account,revision,digest,disabled));
         try
@@ -50,7 +51,9 @@ internal static partial class GmWebServerTests
                 That(online.IsCurrent&&!disconnected&&repository.Find("managed")!.Revision==original,"管理拒绝不踢在线owner或改版本");
             }
             var disabled=await Post(management,"status",Status(original));
-            That(disabled.Code==200&&disabled.Value.GetProperty("revision").GetInt64()==original+1&&repository.Find("managed")!.Disabled,"离线后同请求可恢复并返回已提交版本");
+            That(disabled.Code==200&&disabled.Value.GetProperty("revision").GetInt64()==original+1&&repository.Find("managed")!.Disabled&&
+                disabled.Value.GetProperty("data").GetProperty("account").GetString()=="managed"&&
+                disabled.Value.GetProperty("data").GetProperty("revision").GetInt64()==original+1,"离线后同请求恢复，原桥和独立工具均收到已提交版本");
             That((await Post(management,"status",Status(original,false))).Code==409&&repository.Find("managed")!.Disabled,"旧版本不覆盖较新封禁");
             That((await Post(management,"status",Status(original+1,false))).Code==200,"刷新版本后可以解封");
             var changed=await Post(management,"password",new{account="managed",revision=original+2,digest=next.ToUpperInvariant(),confirm=true});
@@ -68,6 +71,9 @@ internal static partial class GmWebServerTests
             That((await Post(management,"status",Status(original+3))).Code==200,"存储故障解除后同版本可恢复");
             var race=await Task.WhenAll(Post(management,"status",Status(original+4,false)),Post(management,"status",Status(original+4,false)));
             That(race.Count(x=>x.Code==200)==1&&race.Count(x=>x.Code==409)==1&&repository.Find("managed")!.Revision==original+5,"并发同版本只有一个CAS成功");
+            var plain=await Post(management,"password",new{account="managed",revision=original+5,password="123456",confirm=true});
+            That(plain.Code==200&&plain.Value.GetProperty("ok").GetBoolean()&&repository.Find("managed")!.Revision==original+6&&Login(auth,"managed",first),
+                "原摘要回调已装配时独立工具密码仍沿相同owner和真实CAS提交");
             That(owners.TrackedAccounts==0,"管理请求结束释放精确离线owner");
             string events=File.ReadAllText(audit);That(!events.Contains(first)&&!events.Contains(next)&&!events.Contains("fixture-secret-must-not-log"),"审计不记录凭据或可能携带凭据的异常消息");
         }
