@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
@@ -19,6 +20,28 @@ internal sealed partial class CharacterRepository
         IReadOnlySet<long>? firstTransfers = null, IReadOnlySet<long>? secondTransfers = null, TradeTicket? ticket = null, ItemCatalog? items = null) =>
         AccountOwners.Lease.ExecuteTogether(firstOwner, secondOwner, () =>
         {
+            var transfer = PreparePlayerTrade(firstOwner, secondOwner, first, second, firstPlan, secondPlan, firstTransfers, secondTransfers, ticket, items);
+            using var connection = database.Open();
+            using var write = connection.BeginWrite("CharacterRepository.CommitPlayerTrade");
+            using var transaction = write.Transaction;
+            var saved = ApplyPlayerTradeInTransaction(connection, transaction, firstOwner, secondOwner, first, second, firstPlan, secondPlan, transfer, ticket);
+            try { transaction.Commit(); }
+            catch (Exception error) when (error is not OutOfMemoryException) { throw new PlayerTradeCommitUnknownException(error); }
+            return saved;
+        });
+
+    internal (Character First, Character Second) CommitPlayerTradeInTransaction(System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction, AccountOwners.Lease firstOwner, AccountOwners.Lease secondOwner,
+        Character first, Character second, InventoryPlan firstPlan, InventoryPlan secondPlan,
+        IReadOnlySet<long>? firstTransfers = null, IReadOnlySet<long>? secondTransfers = null, TradeTicket? ticket = null, ItemCatalog? items = null)
+    {
+        var transfer = PreparePlayerTrade(firstOwner, secondOwner, first, second, firstPlan, secondPlan, firstTransfers, secondTransfers, ticket, items);
+        return ApplyPlayerTradeInTransaction(connection, transaction, firstOwner, secondOwner, first, second, firstPlan, secondPlan, transfer, ticket);
+    }
+
+    (Dictionary<long, InventoryItem> FirstIncoming, Dictionary<long, InventoryItem> SecondIncoming, IReadOnlySet<long> FirstTransfers, IReadOnlySet<long> SecondTransfers) PreparePlayerTrade(AccountOwners.Lease firstOwner, AccountOwners.Lease secondOwner,
+        Character first, Character second, InventoryPlan firstPlan, InventoryPlan secondPlan,
+        IReadOnlySet<long>? firstTransfers = null, IReadOnlySet<long>? secondTransfers = null, TradeTicket? ticket = null, ItemCatalog? items = null)
+    {
             if (first.Id == second.Id || firstPlan.Reason != "player_trade" || secondPlan.Reason != "player_trade" ||
                 (long)firstPlan.Before.Gold + secondPlan.Before.Gold != (long)firstPlan.After.Gold + secondPlan.After.Gold ||
                 HasSideEffects(firstPlan) || HasSideEffects(secondPlan) ||
@@ -47,9 +70,15 @@ internal sealed partial class CharacterRepository
             }
             ValidateInventoryPlan(first, firstPlan);
             ValidateInventoryPlan(second, secondPlan);
-            using var connection = database.Open();
-            using var write = connection.BeginWrite("CharacterRepository.CommitPlayerTrade");
-            using var transaction = write.Transaction;
+            return (firstIncoming, secondIncoming, firstTransfers!, secondTransfers!);
+    }
+
+    (Character First, Character Second) ApplyPlayerTradeInTransaction(System.Data.Common.DbConnection connection, System.Data.Common.DbTransaction transaction,
+        AccountOwners.Lease firstOwner, AccountOwners.Lease secondOwner, Character first, Character second,
+        InventoryPlan firstPlan, InventoryPlan secondPlan, (Dictionary<long, InventoryItem> FirstIncoming, Dictionary<long, InventoryItem> SecondIncoming, IReadOnlySet<long> FirstTransfers, IReadOnlySet<long> SecondTransfers) transfer, TradeTicket? ticket)
+    {
+        var db = connection;
+        var (firstIncoming, secondIncoming, firstTransfers, secondTransfers) = transfer;
             var currentFirst = Require(connection, transaction, firstOwner.Account, first.Name);
             var currentSecond = Require(connection, transaction, secondOwner.Account, second.Name);
             ValidateCurrentInventoryPlan(currentFirst, first, firstPlan);
@@ -62,13 +91,8 @@ internal sealed partial class CharacterRepository
             TransferItems(connection, transaction, secondOwner.Account, second.Id, firstOwner.Account, first.Id, firstIncoming.Values);
             var savedFirst = CommitInventoryInTransaction(connection, transaction, firstOwner, currentFirst, first, firstPlan, firstTransfers, firstIncoming);
             var savedSecond = CommitInventoryInTransaction(connection, transaction, secondOwner, currentSecond, second, secondPlan, secondTransfers, secondIncoming);
-            try { transaction.Commit(); }
-            catch (Exception error) when (error is not OutOfMemoryException)
-            {
-                throw new PlayerTradeCommitUnknownException(error);
-            }
             return (savedFirst, savedSecond);
-        });
+    }
 
     static bool OutgoingExpired(TradeOffer? offer, Character owner, IReadOnlySet<long> transfers, long now)
     {
@@ -111,23 +135,24 @@ internal sealed partial class CharacterRepository
         return received;
     }
 
-    static void TransferItems(SqliteConnection connection, SqliteTransaction transaction, string fromAccount,
+    static void TransferItems(DbConnection connection, DbTransaction transaction, string fromAccount,
         ushort fromCharacter, string toAccount, ushort toCharacter, IEnumerable<InventoryItem> items)
     {
+        var db = connection;
         foreach (var item in items)
         {
             using var command = connection.CreateCommand();
             command.Transaction = transaction;
-            command.Parameters.AddWithValue("$fromAccount", fromAccount);
-            command.Parameters.AddWithValue("$fromCharacter", fromCharacter);
-            command.Parameters.AddWithValue("$toAccount", toAccount);
-            command.Parameters.AddWithValue("$toCharacter", toCharacter);
-            command.Parameters.AddWithValue("$uid", item.Uid);
-            command.Parameters.AddWithValue("$list", (byte)item.Position.List);
-            command.Parameters.AddWithValue("$slot", item.Position.Index);
-            command.CommandText = "DELETE FROM character_inventory_slots WHERE account=$fromAccount AND character_id=$fromCharacter AND list_type=$list AND slot_index=$slot AND item_uid=$uid";
+            DirectoryBind(command, "@fromAccount", DirectoryText(db, fromAccount));
+            DirectoryBind(command, "@fromCharacter", fromCharacter);
+            DirectoryBind(command, "@toAccount", DirectoryText(db, toAccount));
+            DirectoryBind(command, "@toCharacter", toCharacter);
+            DirectoryBind(command, "@uid", item.Uid);
+            DirectoryBind(command, "@list", (byte)item.Position.List);
+            DirectoryBind(command, "@slot", item.Position.Index);
+            command.CommandText = "DELETE FROM character_inventory_slots WHERE account=@fromAccount AND character_id=@fromCharacter AND list_type=@list AND slot_index=@slot AND item_uid=@uid";
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("交易物品槽位已变化");
-            command.CommandText = "UPDATE character_inventory_items SET account=$toAccount,character_id=$toCharacter,updated_at=CURRENT_TIMESTAMP WHERE account=$fromAccount AND character_id=$fromCharacter AND item_uid=$uid";
+            command.CommandText = (db is SqliteConnection ? "UPDATE character_inventory_items SET account=@toAccount,character_id=@toCharacter,updated_at=CURRENT_TIMESTAMP WHERE account=@fromAccount AND character_id=@fromCharacter AND item_uid=@uid" : "UPDATE character_inventory_items SET account=@toAccount,character_id=@toCharacter,updated_at=UTC_TIMESTAMP() WHERE account=@fromAccount AND character_id=@fromCharacter AND item_uid=@uid");
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("交易物品所有权已变化");
         }
     }

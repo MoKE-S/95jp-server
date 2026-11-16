@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Auction;
 using DfoServer.Game.Characters;
@@ -46,6 +47,35 @@ internal sealed partial class CharacterRepository
         using var write = db.BeginWrite("CharacterRepository.RebalanceAuctionGoldMails");
         using var tx = write.Transaction;
         command.Transaction = tx;
+        var changed = RebalanceAuctionGoldMailsInTransaction(db, tx, owner, expected, chunkLimit, now);
+        tx.Commit(); return changed;
+    });
+
+    internal bool RebalanceAuctionGoldMailsInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected, int chunkLimit, long now)
+    {
+        if (chunkLimit < 1) throw new InvalidDataException("本金分封上限无效");
+        RequireMailOwner(db, tx, owner, expected.Id);
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        DirectoryBind(command, "@id", expected.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@limit", chunkLimit);
+        DirectoryBind(command, "@characterRevision", expected.Revision);
+        DirectoryBind(command, "@level", expected.Level);
+        DirectoryBind(command, "@carry", expected.Inventory.GoldCarryLimit);
+        void RequireCurrent()
+        {
+            command.CommandText = """
+                SELECT 1 FROM characters WHERE id=@id AND account=@account AND revision=@characterRevision
+                  AND level=@level AND gold_carry_limit=@carry
+                """;
+            if (command.ExecuteScalar() is null) throw new InvalidOperationException("本金分封角色快照已变化");
+        }
+        const string candidates = """
+            SELECT active_mail_id FROM auction_gold_deliveries
+            WHERE recipient_id=@id AND recipient_account=@account AND pending_gold>@limit
+            ORDER BY source_key
+            """;
         RequireCurrent();
         command.CommandText = candidates;
         var ids = new List<uint>();
@@ -59,34 +89,33 @@ internal sealed partial class CharacterRepository
                 source.Pending != mail.Gold || source.Pending <= chunkLimit)
                 throw new InvalidOperationException("本金分封邮件或来源已变化");
             long remaining = checked(source.Remaining + source.Pending - chunkLimit);
-            command.Parameters.AddWithValue("$mail", id);
-            command.Parameters.AddWithValue("$mailRevision", mail.Revision);
-            command.Parameters.AddWithValue("$sourceRevision", source.Revision);
-            command.Parameters.AddWithValue("$key", source.Key);
-            command.Parameters.AddWithValue("$pending", source.Pending);
-            command.Parameters.AddWithValue("$remaining", remaining);
-            command.Parameters.AddWithValue("$body", GoldContinuationText(source.Total, checked((uint)chunkLimit), remaining));
+            DirectoryBind(command, "@mail", id);
+            DirectoryBind(command, "@mailRevision", mail.Revision);
+            DirectoryBind(command, "@sourceRevision", source.Revision);
+            DirectoryBind(command, "@key", source.Key);
+            DirectoryBind(command, "@pending", source.Pending);
+            DirectoryBind(command, "@remaining", remaining);
+            DirectoryBind(command, "@body", GoldContinuationText(source.Total, checked((uint)chunkLimit), remaining));
             command.CommandText = """
-                UPDATE mailbox_messages SET gold=$limit,body=$body,revision=revision+1
-                WHERE mail_id=$mail AND recipient_id=$id AND recipient_account=$account AND revision=$mailRevision AND gold=$pending
+                UPDATE mailbox_messages SET gold=@limit,body=@body,revision=revision+1
+                WHERE mail_id=@mail AND recipient_id=@id AND recipient_account=@account AND revision=@mailRevision AND gold=@pending
                 """;
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("本金分封邮件版本冲突");
             command.CommandText = """
-                UPDATE auction_gold_deliveries SET pending_gold=$limit,remaining_gold=$remaining,revision=revision+1
-                WHERE source_key=$key AND active_mail_id=$mail AND recipient_id=$id AND recipient_account=$account
-                  AND revision=$sourceRevision AND pending_gold=$pending
+                UPDATE auction_gold_deliveries SET pending_gold=@limit,remaining_gold=@remaining,revision=revision+1
+                WHERE source_key=@key AND active_mail_id=@mail AND recipient_id=@id AND recipient_account=@account
+                  AND revision=@sourceRevision AND pending_gold=@pending
                 """;
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("本金分封来源版本冲突");
             AuditMail(db, tx, id, owner.Account, expected.Id, owner.Generation, "gold-rebalance", now,
                 new { source.Key, Before = source.Pending, Pending = chunkLimit, Remaining = remaining });
-            foreach (string name in new[] { "$mail", "$mailRevision", "$sourceRevision", "$key", "$pending", "$remaining", "$body" })
+            foreach (string name in new[] { "@mail", "@mailRevision", "@sourceRevision", "@key", "@pending", "@remaining", "@body" })
                 command.Parameters.RemoveAt(name);
         }
-        tx.Commit();
         return true;
-    });
+    }
 
-    static (MailboxError Error, uint MailId) DeliverAuctionCustody(SqliteConnection db, SqliteTransaction tx,
+    internal static (MailboxError Error, uint MailId) DeliverAuctionCustody(DbConnection db, DbTransaction tx,
         AuctionCustodyMail mail, MailboxRecipient recipient)
     {
         if (mail.PrincipalGold == 0)
@@ -97,16 +126,16 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("本金投递的来源形状不合法");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$key", mail.Key);
+        DirectoryBind(command, "@key", mail.Key);
         command.CommandText = """
             SELECT d.recipient_id,d.recipient_account,d.total_gold,m.mail_id
             FROM auction_gold_deliveries d JOIN mailbox_messages m ON m.delivery_key=d.source_key
-            WHERE d.source_key=$key
+            WHERE d.source_key=@key
             """;
         using (var reader = command.ExecuteReader())
             if (reader.Read())
             {
-                if (reader.GetInt64(0) != recipient.Id || reader.GetString(1) != recipient.Account || reader.GetInt64(2) != mail.PrincipalGold)
+                if (reader.GetInt64(0) != recipient.Id || DirectoryName(reader, 1) != recipient.Account || reader.GetInt64(2) != mail.PrincipalGold)
                     throw new InvalidOperationException("本金来源重放的资产或收件人变化");
                 return (MailboxError.None, checked((uint)reader.GetInt64(3)));
             }
@@ -117,14 +146,14 @@ internal sealed partial class CharacterRepository
         if (result.Error != MailboxError.None) return result;
         command.CommandText = """
             INSERT INTO auction_gold_deliveries(source_key,recipient_id,recipient_account,total_gold,pending_gold,remaining_gold,active_mail_id)
-            VALUES($key,$id,$account,$total,$pending,$remaining,$mail)
+            VALUES(@key,@id,@account,@total,@pending,@remaining,@mail)
             """;
-        command.Parameters.AddWithValue("$id", recipient.Id);
-        command.Parameters.AddWithValue("$account", recipient.Account);
-        command.Parameters.AddWithValue("$total", mail.PrincipalGold);
-        command.Parameters.AddWithValue("$pending", gold);
-        command.Parameters.AddWithValue("$remaining", remaining);
-        command.Parameters.AddWithValue("$mail", result.MailId);
+        DirectoryBind(command, "@id", recipient.Id);
+        DirectoryBind(command, "@account", DirectoryText(db, recipient.Account));
+        DirectoryBind(command, "@total", mail.PrincipalGold);
+        DirectoryBind(command, "@pending", gold);
+        DirectoryBind(command, "@remaining", remaining);
+        DirectoryBind(command, "@mail", result.MailId);
         command.ExecuteNonQuery();
         return result;
     }
@@ -132,21 +161,21 @@ internal sealed partial class CharacterRepository
     static string GoldContinuationText(long total, uint current, long remaining) =>
         $"金币寄售：本来源合计 {total} 金币，本封 {current}，待续发 {remaining}。领取本封后自动续发下一封。";
 
-    static AuctionGoldMailSource? ReadAuctionGoldSource(SqliteConnection db, SqliteTransaction tx, uint mailId)
+    static AuctionGoldMailSource? ReadAuctionGoldSource(DbConnection db, DbTransaction tx, uint mailId)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
             SELECT source_key,revision,total_gold,claimed_gold,pending_gold,remaining_gold
-            FROM auction_gold_deliveries WHERE active_mail_id=$mail
+            FROM auction_gold_deliveries WHERE active_mail_id=@mail
             """;
-        command.Parameters.AddWithValue("$mail", mailId);
+        DirectoryBind(command, "@mail", mailId);
         using var reader = command.ExecuteReader();
-        return reader.Read() ? new(reader.GetString(0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5)) : null;
+        return reader.Read() ? new(DirectoryName(reader, 0), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt64(3), reader.GetInt64(4), reader.GetInt64(5)) : null;
     }
 
     // 仅原批次实际成功领取的本金封进入这里；新封不会进入本次冻结前缀。
-    static bool ContinueAuctionGold(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static bool ContinueAuctionGold(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         ushort characterId, MailboxEntry mail, int chunkLimit, long now)
     {
         if (mail.GoldSource is not { } source) return false;
@@ -169,26 +198,26 @@ internal sealed partial class CharacterRepository
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
-            UPDATE auction_gold_deliveries SET claimed_gold=$claimed,pending_gold=$pending,remaining_gold=$remaining,
-              active_mail_id=$next,revision=revision+1 WHERE source_key=$key AND active_mail_id=$old AND revision=$revision
-              AND recipient_id=$id AND recipient_account=$account
+            UPDATE auction_gold_deliveries SET claimed_gold=@claimed,pending_gold=@pending,remaining_gold=@remaining,
+              active_mail_id=@next,revision=revision+1 WHERE source_key=@key AND active_mail_id=@old AND revision=@revision
+              AND recipient_id=@id AND recipient_account=@account
             """;
-        command.Parameters.AddWithValue("$claimed", claimed);
-        command.Parameters.AddWithValue("$pending", nextGold);
-        command.Parameters.AddWithValue("$remaining", remaining);
-        command.Parameters.AddWithValue("$next", (object?)nextMail ?? DBNull.Value);
-        command.Parameters.AddWithValue("$key", source.Key);
-        command.Parameters.AddWithValue("$old", mail.Id);
-        command.Parameters.AddWithValue("$revision", source.Revision);
-        command.Parameters.AddWithValue("$id", characterId);
-        command.Parameters.AddWithValue("$account", owner.Account);
+        DirectoryBind(command, "@claimed", claimed);
+        DirectoryBind(command, "@pending", nextGold);
+        DirectoryBind(command, "@remaining", remaining);
+        DirectoryBind(command, "@next", (object?)nextMail ?? DBNull.Value);
+        DirectoryBind(command, "@key", source.Key);
+        DirectoryBind(command, "@old", mail.Id);
+        DirectoryBind(command, "@revision", source.Revision);
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("本金续封版本冲突");
         AuditMail(db, tx, mail.Id, owner.Account, characterId, owner.Generation, "gold-continue", now,
             new { source.Key, Claimed = claimed, Pending = nextGold, Remaining = remaining, NextMail = nextMail });
         return nextMail is not null;
     }
 
-    static void VoidAuctionGold(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void VoidAuctionGold(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         ushort characterId, MailboxEntry mail, long now)
     {
         if (mail.GoldSource is not { } source) return;
@@ -197,14 +226,14 @@ internal sealed partial class CharacterRepository
         command.CommandText = """
             UPDATE auction_gold_deliveries SET voided_gold=voided_gold+pending_gold+remaining_gold,
               pending_gold=0,remaining_gold=0,active_mail_id=NULL,revision=revision+1
-            WHERE source_key=$key AND active_mail_id=$mail AND revision=$revision
-              AND recipient_id=$id AND recipient_account=$account
+            WHERE source_key=@key AND active_mail_id=@mail AND revision=@revision
+              AND recipient_id=@id AND recipient_account=@account
             """;
-        command.Parameters.AddWithValue("$key", source.Key);
-        command.Parameters.AddWithValue("$mail", mail.Id);
-        command.Parameters.AddWithValue("$revision", source.Revision);
-        command.Parameters.AddWithValue("$id", characterId);
-        command.Parameters.AddWithValue("$account", owner.Account);
+        DirectoryBind(command, "@key", source.Key);
+        DirectoryBind(command, "@mail", mail.Id);
+        DirectoryBind(command, "@revision", source.Revision);
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("本金强制销毁来源变化");
         AuditMail(db, tx, mail.Id, owner.Account, characterId, owner.Generation, "gold-void", now,
             new { source.Key, VoidedGold = source.Pending + source.Remaining });

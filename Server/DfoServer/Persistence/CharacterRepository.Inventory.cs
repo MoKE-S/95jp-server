@@ -35,26 +35,49 @@ internal sealed partial class CharacterRepository
     /// （它内部重新 `Require` 角色并比对完整背包快照），因此这里只按提交后的角色补挂牌明细，
     /// 不重复维护第二套一致性检查。
     /// </summary>
-    public AuctionListingRegisterResult RegisterListing(AccountOwners.Lease owner, Character expected, AuctionRegisterPlan plan) =>
-        owner.Execute(() =>
-        {
-            using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.RegisterListing");
-            using var transaction = write.Transaction;
-            var character = CommitInventoryInTransaction(db, transaction, owner, expected, plan.Inventory);
-            AuctionListingRepository.InsertListing(db, transaction, plan, character);
-            transaction.Commit();
+        public AuctionListingRegisterResult RegisterListing(AccountOwners.Lease owner, Character expected, AuctionRegisterPlan plan) => owner.Execute(() =>
+    {
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.RegisterListing");
+        using var tx = write.Transaction;
+        var result = RegisterListingInTransaction(db, tx, owner, expected, plan);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateRegisterListing(AccountOwners.Lease owner, Character expected, AuctionRegisterPlan plan)
+    {
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal AuctionListingRegisterResult RegisterListingInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, AuctionRegisterPlan plan)
+    {
+        ValidateRegisterListing(owner, expected, plan);
+            var character = CommitInventoryInTransaction(db, tx, owner, expected, plan.Inventory);
+            AuctionListingRepository.InsertListing(db, tx, plan, character);
             return new AuctionListingRegisterResult(AuctionRegisterError.None, character);
-        });
+    }
 
     /// <summary>取消上架：挂牌内容复核、条件下架与返物托管邮件共用原事务，库存资格只校验不写入。</summary>
-    public AuctionListingCancelResult CancelListing(AccountOwners.Lease owner, Character expected, AuctionCancelPlan plan) =>
-        owner.Execute(() =>
-        {
-            using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CancelListing");
-            using var transaction = write.Transaction;
-            var listing = AuctionListingRepository.LoadListing(db, transaction, plan.ListingId);
+        public AuctionListingCancelResult CancelListing(AccountOwners.Lease owner, Character expected, AuctionCancelPlan plan) => owner.Execute(() =>
+    {
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.CancelListing");
+        using var tx = write.Transaction;
+        var result = CancelListingInTransaction(db, tx, owner, expected, plan);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateCancelListing(AccountOwners.Lease owner, Character expected, AuctionCancelPlan plan)
+    {
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal AuctionListingCancelResult CancelListingInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, AuctionCancelPlan plan)
+    {
+        ValidateCancelListing(owner, expected, plan);
+            var listing = AuctionListingRepository.LoadListing(db, tx, plan.ListingId);
             if (listing is null) return AuctionListingCancelResult.Reject(AuctionCancelError.NotFound);
             if (listing.SellerCharacterId != expected.Id) return AuctionListingCancelResult.Reject(AuctionCancelError.NotOwner);
             if (listing.State != AuctionListingState.Active) return AuctionListingCancelResult.Reject(AuctionCancelError.AlreadyInactive);
@@ -72,17 +95,16 @@ internal sealed partial class CharacterRepository
                 (byte)plan.Mail.Items[0].Core.Kind != listing.ItemKind || plan.Mail.Items[0].Core.Count != listing.ItemCount))
                 return AuctionListingCancelResult.Reject(AuctionCancelError.StalePlan);
             // 挂牌先复核；无变化的库存计划复用原 owner/revision/完整快照校验，不递增 revision、不造审计。
-            var character = CommitInventoryInTransaction(db, transaction, owner, expected, plan.Inventory);
-            AuctionListingRepository.MarkCancelled(db, transaction, plan.ListingId, character.Id);
-            var recipient = FindMailRecipientById(db, transaction, character.Id)
+            var character = CommitInventoryInTransaction(db, tx, owner, expected, plan.Inventory);
+            AuctionListingRepository.MarkCancelled(db, tx, plan.ListingId, character.Id);
+            var recipient = FindMailRecipientById(db, tx, character.Id)
                 ?? throw new InvalidOperationException("取消返物的收件角色不存在");
             var mail = plan.Mail;
-            var (error, mailId) = DeliverAuctionCustody(db, transaction, mail, recipient);
+            var (error, mailId) = DeliverAuctionCustody(db, tx, mail, recipient);
             if (error != MailboxError.None)
                 throw new InvalidOperationException($"取消返物邮件投递失败：{error}");
-            transaction.Commit();
             return new AuctionListingCancelResult(AuctionCancelError.None, character) { MailId = mailId };
-        });
+    }
 
     /// <summary>
     /// 到期结算提交（**到期未售**）：**挂牌置为已过期 + 一封系统退回邮件（道具 + 退还的保证金）
@@ -95,42 +117,57 @@ internal sealed partial class CharacterRepository
     /// 批量语义：一行失败（投递被拒）会让**整批**回滚 —— 这批里其它行的状态与邮件一起退回，
     /// 下次访问重试。宁可整批重来，也不留下「状态流转了但邮件没发出去」的半成品。
     /// </summary>
-    public AuctionExpiryResult SettleExpiredListings(AccountOwners.Lease owner, Character expected, AuctionExpiryPlan plan) =>
-        owner.Execute(() =>
-        {
+        public AuctionExpiryResult SettleExpiredListings(AccountOwners.Lease owner, Character expected, AuctionExpiryPlan plan) => owner.Execute(() =>
+    {
             if (plan.IsEmpty && plan.Skipped.IsDefaultOrEmpty)
                 return AuctionExpiryResult.None;
             if (expected.Id != plan.SellerCharacterId)
                 throw new InvalidOperationException($"到期结算的卖家 {plan.SellerCharacterId} 与计划不一致（当前角色 {expected.Id}）");
-            using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.SettleExpiredListings");
-            using var transaction = write.Transaction;
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.SettleExpiredListings");
+        using var tx = write.Transaction;
+        var result = SettleExpiredListingsInTransaction(db, tx, owner, expected, plan);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateSettleExpiredListings(AccountOwners.Lease owner, Character expected, AuctionExpiryPlan plan)
+    {
+            if (plan.IsEmpty && plan.Skipped.IsDefaultOrEmpty)
+                return;
+            if (expected.Id != plan.SellerCharacterId)
+                throw new InvalidOperationException($"到期结算的卖家 {plan.SellerCharacterId} 与计划不一致（当前角色 {expected.Id}）");
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal AuctionExpiryResult SettleExpiredListingsInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, AuctionExpiryPlan plan)
+    {
+        ValidateSettleExpiredListings(owner, expected, plan);
             var receipts = ImmutableArray.CreateBuilder<AuctionExpiryRow>(plan.Rows.Length);
             foreach (var row in plan.Rows)
             {
-                var source = AuctionListingRepository.LoadListing(db, transaction, row.ListingId);
+                var source = AuctionListingRepository.LoadListing(db, tx, row.ListingId);
                 if (row.Source is null || source is null || !SameAuctionSource(source, row.Source) || source.ExpiresAtUnix > plan.SettledAtUnix)
                 {
                     receipts.Add(row with { Delivered = false, Note = "挂牌来源内容变化，旧到期计划未投递" });
                     continue;
                 }
                 // ① 状态条件更新：0 行 = 这一行已被下架/成交/并发结算 ⇒ 跳过，不发行邮件。
-                if (!AuctionListingRepository.TryMarkExpired(db, transaction, row.ListingId, plan.SellerCharacterId))
+                if (!AuctionListingRepository.TryMarkExpired(db, tx, row.ListingId, plan.SellerCharacterId))
                 {
                     receipts.Add(row with { Delivered = false, Note = "条件更新 state=0→3 影响 0 行：已被下架、成交或并发结算" });
                     continue;
                 }
                 // ② 退回邮件：收件人就是当前角色（本人），角色行必然存在；投不出去整批回滚。
-                var recipient = FindMailRecipientById(db, transaction, plan.SellerCharacterId)
+                var recipient = FindMailRecipientById(db, tx, plan.SellerCharacterId)
                     ?? throw new InvalidOperationException($"到期退回邮件的收件人角色行不存在：{plan.SellerCharacterId}");
-                var (error, mailId) = DeliverAuctionCustody(db, transaction, row.Mail, recipient);
+                var (error, mailId) = DeliverAuctionCustody(db, tx, row.Mail, recipient);
                 if (error != MailboxError.None)
                     throw new InvalidOperationException($"到期退回邮件投递失败（{error}）：key={row.Mail.Key} 收件人={plan.SellerCharacterId}");
                 receipts.Add(row with { Delivered = true, Note = $"mail_id={mailId}（保证金 {row.Mail.Gold} 金币 + 道具已退回）" });
             }
-            transaction.Commit();
             return new AuctionExpiryResult(receipts.ToImmutable(), plan.Skipped);
-        });
+    }
 
     /// <summary>
     /// 一口价购买提交（<see cref="IAuctionListingStore"/> 的第三条写路径，也是本仓库唯一**跨账号**的写入）：
@@ -153,19 +190,31 @@ internal sealed partial class CharacterRepository
     /// ★ **道具不进买方背包**：进托管邮件，容量判定发生在领取时。购买时直接入包就必须补发含金币槽的
     /// 背包差量，而客户端 185 回调已本地乐观扣过一次金币，补发会被叠加成「再扣一次」。
     /// </summary>
-    public AuctionListingBuyResult BuyListing(AccountOwners.Lease owner, Character expected, AuctionBuyPlan plan) =>
-        owner.Execute(() =>
-        {
-            using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.BuyListing");
-            using var transaction = write.Transaction;
+        public AuctionListingBuyResult BuyListing(AccountOwners.Lease owner, Character expected, AuctionBuyPlan plan) => owner.Execute(() =>
+    {
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.BuyListing");
+        using var tx = write.Transaction;
+        var result = BuyListingInTransaction(db, tx, owner, expected, plan);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateBuyListing(AccountOwners.Lease owner, Character expected, AuctionBuyPlan plan)
+    {
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal AuctionListingBuyResult BuyListingInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, AuctionBuyPlan plan)
+    {
+        ValidateBuyListing(owner, expected, plan);
 
             // ① 事务内重读挂牌：只复核内容与过期；**状态竞态留给 ② 的条件更新**——
             //    在这里先判一次 state 会让「影响行数必须为 1」那条唯一幂等判据永远走不到。
-            if (RejectStaleBuy(AuctionListingRepository.LoadListing(db, transaction, plan.ListingId), plan) is { } reject)
+            if (RejectStaleBuy(AuctionListingRepository.LoadListing(db, tx, plan.ListingId), plan) is { } reject)
                 return reject;
             bool coupon = plan.SellerCharacterId is long sellerId &&
-                AuctionCouponActive(db, transaction, sellerId, plan.SettledAtUnix);
+                AuctionCouponActive(db, tx, sellerId, plan.SettledAtUnix);
             long expectedProceeds = AuctionService.SellerProceeds(plan.TotalPrice, AuctionService.TaxPercent(coupon));
             if (expectedProceeds != plan.SellerProceeds)
                 return AuctionListingBuyResult.Reject(AuctionBuyError.StalePlan,
@@ -174,22 +223,22 @@ internal sealed partial class CharacterRepository
             // ② 挂牌置为已成交或扣减堆叠余量（条件更新，影响 0 行即整笔回滚并翻成静默码 0x7e）。
             if (plan.RemainingCount > 0)
             {
-                AuctionListingRepository.DeductListingCount(db, transaction, plan.ListingId, plan.ItemCount,
+                AuctionListingRepository.DeductListingCount(db, tx, plan.ListingId, plan.ItemCount,
                     plan.RemainingCount, plan.RemainingItemEntry.ToArray());
             }
             else
             {
-                AuctionListingRepository.MarkSold(db, transaction, plan.ListingId, plan.SettledAtUnix);
+                AuctionListingRepository.MarkSold(db, tx, plan.ListingId, plan.SettledAtUnix);
             }
 
             // ③ 买方扣款。
-            var character = CommitInventoryInTransaction(db, transaction, owner, expected, plan.Inventory);
+            var character = CommitInventoryInTransaction(db, tx, owner, expected, plan.Inventory);
 
             // ④ 托管邮件。
             var custody = ImmutableArray.CreateBuilder<AuctionCustodyReceipt>(plan.Custody.Length);
             foreach (var mail in plan.Custody)
             {
-                var recipient = FindMailRecipientById(db, transaction, mail.RecipientCharacterId);
+                var recipient = FindMailRecipientById(db, tx, mail.RecipientCharacterId);
                 if (recipient is null)
                 {
                     // ⚠ 邮件表有指向 characters(id,account) 的外键：**不能先插再等约束报错**。
@@ -201,15 +250,13 @@ internal sealed partial class CharacterRepository
                         "卖方角色行不存在（机器人卖家或已被删除）：金币不入账，成交照常"));
                     continue;
                 }
-                var (error, mailId) = DeliverAuctionCustody(db, transaction, mail, recipient);
+                var (error, mailId) = DeliverAuctionCustody(db, tx, mail, recipient);
                 if (error != MailboxError.None)
                     throw new InvalidOperationException($"托管邮件投递失败（{error}）：key={mail.Key} 收件人={mail.RecipientCharacterId}");
                 custody.Add(new(mail.Key, mail.RecipientCharacterId, mail.Gold, Delivered: true, $"mail_id={mailId}"));
             }
-
-            transaction.Commit();
             return new AuctionListingBuyResult(AuctionBuyError.None, character) { Custody = custody.ToImmutable() };
-        });
+    }
 
     /// <summary>
     /// 购买提交前的事务内**内容**复核：返回 null 表示可以继续成交，否则返回要拒绝的结果（事务随
@@ -260,14 +307,19 @@ internal sealed partial class CharacterRepository
         return AuctionCouponActive(db, read, sellerCharacterId, now);
     }
 
-    static bool AuctionCouponActive(SqliteConnection db, SqliteTransaction? transaction, long sellerCharacterId, long now)
+    static bool AuctionCouponActive(DbConnection db, DbTransaction? transaction, long sellerCharacterId, long now)
     {
         if (sellerCharacterId <= 0) return false;
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT account FROM characters WHERE id=$id";
-        command.Parameters.AddWithValue("$id", sellerCharacterId);
-        if (command.ExecuteScalar() is not string account) return false;
+        command.CommandText = "SELECT account FROM characters WHERE id=@id";
+        DirectoryBind(command, "@id", sellerCharacterId);
+        string account;
+        using (var reader = command.ExecuteReader())
+        {
+            if (!reader.Read()) return false;
+            account = DirectoryName(reader, 0);
+        }
         return ReadAccountWallet(db, account, transaction).ContractExpiry(AuctionService.AuctionCouponContractType) > now;
     }
 

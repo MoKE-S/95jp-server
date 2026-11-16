@@ -25,8 +25,8 @@ internal sealed partial class CharacterRepository
     /// </summary>
     const string RecipientColumns = "id,account,name,job,grow_type,level";
 
-    static MailboxRecipient? FindMailRecipient(SqliteConnection db, SqliteTransaction? tx, string name) =>
-        FindRecipient(db, tx, "name=$key", name);
+    static MailboxRecipient? FindMailRecipient(DbConnection db, DbTransaction? tx, string name) =>
+        FindRecipient(db, tx, db is SqliteConnection ? "name=@key" : "__r95_name_key=" + CharacterDirectorySchema.NameKey("@key"), DirectoryText(db, name));
 
     /// <summary>
     /// **在调用方的事务内**按角色 id 查收件人。拍卖行购买必须这样重查卖方角色行：
@@ -48,32 +48,36 @@ internal sealed partial class CharacterRepository
             checked((byte)reader.GetInt32(3)), checked((byte)reader.GetInt32(4)), checked((byte)reader.GetInt32(5))) : null;
     }
 
-    static void RequireMailOwner(SqliteConnection db, SqliteTransaction? tx, AccountOwners.Lease owner, ushort characterId)
+    static void RequireMailOwner(DbConnection db, DbTransaction? tx, AccountOwners.Lease owner, ushort characterId)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT 1 FROM characters WHERE id=$id AND account=$account";
-        command.Parameters.AddWithValue("$id", characterId);
-        command.Parameters.AddWithValue("$account", owner.Account);
+        command.CommandText = "SELECT 1 FROM characters WHERE id=@id AND account=@account";
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
         if (command.ExecuteScalar() is null)
             throw new InvalidOperationException("邮箱角色不属于当前账号");
     }
 
     public MailboxPage LoadMailbox(AccountOwners.Lease owner, ushort characterId, long now) => owner.Execute(() =>
     {
-        using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = db.BeginRead();
+        var result = LoadMailboxInTransaction(db, tx, owner, characterId, now); tx.Commit(); return result;
+    });
+
+    internal MailboxPage LoadMailboxInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, ushort characterId, long now)
+    {
         RequireMailOwner(db, tx, owner, characterId);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", characterId);
-        command.Parameters.AddWithValue("$now", now);
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@now", now);
         command.CommandText = """
-            SELECT mail_id FROM mailbox_messages WHERE recipient_id=$id AND state>0
-              AND (state=3 OR expires_at IS NULL OR expires_at>$now)
+            SELECT mail_id FROM mailbox_messages WHERE recipient_id=@id AND state>0
+              AND (state=3 OR expires_at IS NULL OR expires_at>@now)
               AND (state=3 OR mail_id IN (
-                SELECT mail_id FROM mailbox_messages WHERE recipient_id=$id AND state IN (1,2)
-                  AND (expires_at IS NULL OR expires_at>$now) ORDER BY created_at,mail_id LIMIT 20))
+                SELECT eligible.mail_id FROM (SELECT mail_id FROM mailbox_messages WHERE recipient_id=@id AND state IN (1,2)
+                  AND (expires_at IS NULL OR expires_at>@now) ORDER BY created_at,mail_id LIMIT 20) eligible))
             ORDER BY CASE WHEN state=3 THEN 1 ELSE 0 END,created_at DESC,mail_id DESC;
             """;
         var ids = new List<uint>();
@@ -81,22 +85,21 @@ internal sealed partial class CharacterRepository
             while (reader.Read())
                 ids.Add(checked((uint)reader.GetInt64(0)));
         var entries = ids.Select(id => ReadMail(db, tx, characterId, id)!).ToImmutableArray();
-        command.CommandText = "SELECT count(*) FROM mailbox_messages WHERE recipient_id=$id AND state IN (1,2) AND (expires_at IS NULL OR expires_at>$now)";
+        command.CommandText = "SELECT count(*) FROM mailbox_messages WHERE recipient_id=@id AND state IN (1,2) AND (expires_at IS NULL OR expires_at>@now)";
         int total = checked((int)(long)command.ExecuteScalar()!);
-        tx.Commit();
         return new MailboxPage(entries, total - entries.Count(entry => entry.State != 3));
-    });
+    }
 
-    static MailboxEntry? ReadMail(SqliteConnection db, SqliteTransaction tx, ushort characterId, uint id)
+    internal static MailboxEntry? ReadMail(DbConnection db, DbTransaction tx, ushort characterId, uint id)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
             SELECT mail_id,revision,recipient_id,sender_id,sender_name,body,gold,created_at,expires_at,state,system_mail,recipient_account
-            FROM mailbox_messages WHERE mail_id=$mail AND recipient_id=$id;
+            FROM mailbox_messages WHERE mail_id=@mail AND recipient_id=@id;
             """;
-        command.Parameters.AddWithValue("$mail", id);
-        command.Parameters.AddWithValue("$id", characterId);
+        DirectoryBind(command, "@mail", id);
+        DirectoryBind(command, "@id", characterId);
         MailboxEntry entry;
         string account;
         using (var reader = command.ExecuteReader())
@@ -104,9 +107,9 @@ internal sealed partial class CharacterRepository
             if (!reader.Read())
                 return null;
             entry = new(checked((uint)reader.GetInt64(0)), reader.GetInt64(1), checked((ushort)reader.GetInt32(2)),
-                checked((ushort)reader.GetInt32(3)), reader.GetString(4), reader.GetString(5), checked((uint)reader.GetInt64(6)),
+                checked((ushort)reader.GetInt32(3)), DirectoryName(reader, 4), DirectoryName(reader, 5), checked((uint)reader.GetInt64(6)),
                 reader.GetInt64(7), reader.IsDBNull(8) ? null : reader.GetInt64(8), checked((ushort)reader.GetInt32(9)), reader.GetInt32(10) != 0, []);
-            account = reader.GetString(11);
+            account = DirectoryName(reader, 11);
         }
         command.CommandText = """
             SELECT m.attachment_id,i.item_uid,m.source_list,m.source_slot,i.item_core,a.detail,p.detail,
@@ -115,21 +118,21 @@ internal sealed partial class CharacterRepository
             FROM mailbox_attachments m JOIN character_inventory_items i ON i.item_uid=m.item_uid
             LEFT JOIN inventory_avatar_details a ON a.item_uid=i.item_uid
             LEFT JOIN inventory_creature_details p ON p.item_uid=i.item_uid
-            WHERE m.mail_id=$mail AND m.claimed=0 ORDER BY m.ordinal;
+            WHERE m.mail_id=@mail AND m.claimed=0 ORDER BY m.ordinal;
             """;
         var attachments = ImmutableArray.CreateBuilder<MailboxAttachment>();
         using (var reader = command.ExecuteReader())
             while (reader.Read())
             {
-                var core = JsonSerializer.Deserialize<ItemCore>(reader.GetString(4)) ?? throw new InvalidDataException("邮件核心缺失");
+                var core = JsonSerializer.Deserialize<ItemCore>(DirectoryName(reader, 4)) ?? throw new InvalidDataException("邮件核心缺失");
                 var item = new InventoryItem(reader.GetInt64(1), new((InventoryListType)reader.GetInt32(2), checked((short)reader.GetInt32(3))), core)
                 {
-                    Avatar = reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<AvatarDetail>(reader.GetString(5)),
-                    Creature = reader.IsDBNull(6) ? null : JsonSerializer.Deserialize<CreatureDetail>(reader.GetString(6))
+                    Avatar = reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<AvatarDetail>(DirectoryName(reader, 5)),
+                    Creature = reader.IsDBNull(6) ? null : JsonSerializer.Deserialize<CreatureDetail>(DirectoryName(reader, 6))
                 };
                 core.Validate();
                 item.ValidateDetails(false);
-                if (reader.GetString(7) != account || reader.GetInt32(8) != characterId || reader.GetInt32(9) != 0)
+                if (DirectoryName(reader, 7) != account || reader.GetInt32(8) != characterId || reader.GetInt32(9) != 0)
                     throw new InvalidDataException("邮件附件所有权失配或同时存在真实库存槽位");
                 attachments.Add(new(checked((uint)reader.GetInt64(0)), item));
             }
@@ -146,15 +149,15 @@ internal sealed partial class CharacterRepository
         return claims;
     });
 
-    static ImmutableArray<MailboxClaim> ReadClaims(SqliteConnection db, SqliteTransaction tx, ushort characterId, ImmutableArray<uint> ids, long now)
+    internal static ImmutableArray<MailboxClaim> ReadClaims(DbConnection db, DbTransaction tx, ushort characterId, ImmutableArray<uint> ids, long now)
     {
         ValidateMailIds(ids);
         var mails = new Dictionary<uint, MailboxEntry?>();
         var claims = ImmutableArray.CreateBuilder<MailboxClaim>();
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT mail_id FROM mailbox_attachments WHERE attachment_id=$attachment AND claimed=0";
-        var attachmentId = command.Parameters.Add("$attachment", SqliteType.Integer);
+        command.CommandText = "SELECT mail_id FROM mailbox_attachments WHERE attachment_id=@attachment AND claimed=0";
+        var attachmentId = IntegerParameter(command, "@attachment");
         foreach (uint id in ids)
         {
             uint mailId = id;
@@ -184,11 +187,24 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("邮件对象列表无效");
     }
 
-    public MailboxResult SendMail(AccountOwners.Lease owner, Character expected, MailboxSendPlan plan) => owner.Execute(() =>
+        public MailboxResult SendMail(AccountOwners.Lease owner, Character expected, MailboxSendPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.SendMail");
         using var tx = write.Transaction;
+        var result = SendMailInTransaction(db, tx, owner, expected, plan);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateSendMail(AccountOwners.Lease owner, Character expected, MailboxSendPlan plan)
+    {
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal MailboxResult SendMailInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, MailboxSendPlan plan)
+    {
+        ValidateSendMail(owner, expected, plan);
         if (plan.Attachments.Any(item => item.IsExpired(ObservedUnixSeconds(plan.Created))))
             return MailboxResult.Reject(MailboxError.ExpiredItem);
         var recipient = FindMailRecipient(db, tx, plan.Request.Recipient);
@@ -200,17 +216,17 @@ internal sealed partial class CharacterRepository
         {
             using var counter = db.CreateCommand();
             counter.Transaction = tx;
-            counter.Parameters.AddWithValue("$id", expected.Id);
-            counter.Parameters.AddWithValue("$day", plan.Day);
-            counter.CommandText = "SELECT amount FROM mailbox_sent_gold WHERE character_id=$id AND day=$day";
+            DirectoryBind(counter, "@id", expected.Id);
+            DirectoryBind(counter, "@day", plan.Day);
+            counter.CommandText = "SELECT amount FROM mailbox_sent_gold WHERE character_id=@id AND day=@day";
             long sent = counter.ExecuteScalar() as long? ?? 0;
             if (sent + plan.Request.Gold > MailboxService.DailyGoldLimit(expected.Level))
                 return MailboxResult.Reject(MailboxError.DailyGoldLimit);
-            counter.Parameters.AddWithValue("$amount", sent + plan.Request.Gold);
-            counter.CommandText = """
-                INSERT INTO mailbox_sent_gold(character_id,day,amount) VALUES($id,$day,$amount)
+            DirectoryBind(counter, "@amount", sent + plan.Request.Gold);
+            counter.CommandText = (db is SqliteConnection ? """
+                INSERT INTO mailbox_sent_gold(character_id,day,amount) VALUES(@id,@day,@amount)
                 ON CONFLICT(character_id) DO UPDATE SET day=excluded.day,amount=excluded.amount;
-                """;
+                """ : "INSERT INTO mailbox_sent_gold(character_id,day,amount) VALUES(@id,@day,@amount) ON DUPLICATE KEY UPDATE day=VALUES(day),amount=VALUES(amount)");
             counter.ExecuteNonQuery();
         }
         var retained = plan.Attachments.Where(item => item.Uid != 0).Select(item => item.Uid).ToHashSet();
@@ -237,15 +253,27 @@ internal sealed partial class CharacterRepository
         }
         AuditMail(db, tx, id, owner.Account, expected.Id, owner.Generation, "send", plan.Created,
             new { Gold = plan.Request.Gold, plan.Fee, Items = held.ToImmutable() });
-        tx.Commit();
         return new(MailboxError.None, character, id) { Recipient = plan.Recipient };
-    });
+    }
 
-    public MailboxResult ClaimMail(AccountOwners.Lease owner, Character expected, MailboxClaimPlan plan) => owner.Execute(() =>
+        public MailboxResult ClaimMail(AccountOwners.Lease owner, Character expected, MailboxClaimPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.ClaimMail");
         using var tx = write.Transaction;
+        var result = ClaimMailInTransaction(db, tx, owner, expected, plan);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateClaimMail(AccountOwners.Lease owner, Character expected, MailboxClaimPlan plan)
+    {
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal MailboxResult ClaimMailInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, MailboxClaimPlan plan)
+    {
+        ValidateClaimMail(owner, expected, plan);
         RequireMailOwner(db, tx, owner, expected.Id);
         var ids = plan.Claims.Select(claim => claim.ClaimId).ToImmutableArray();
         long now = Math.Max(plan.Now, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
@@ -266,8 +294,8 @@ internal sealed partial class CharacterRepository
         foreach (var item in plan.Items)
         {
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$uid", item.Uid);
-            command.CommandText = "UPDATE mailbox_attachments SET claimed=1,item_uid=NULL WHERE item_uid=$uid AND claimed=0";
+            DirectoryBind(command, "@uid", item.Uid);
+            command.CommandText = "UPDATE mailbox_attachments SET claimed=1,item_uid=NULL WHERE item_uid=@uid AND claimed=0";
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException("邮件附件领取失去资格");
         }
@@ -279,10 +307,10 @@ internal sealed partial class CharacterRepository
             if (!successes.Contains(mail.Id))
                 continue;
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$mail", mail.Id);
-            command.Parameters.AddWithValue("$revision", mail.Revision);
-            command.Parameters.AddWithValue("$gold", plan.GoldMails.Contains(mail.Id) ? 0 : mail.Gold);
-            command.CommandText = "UPDATE mailbox_messages SET gold=$gold,state=CASE WHEN state=3 THEN 3 ELSE 2 END,revision=revision+1 WHERE mail_id=$mail AND revision=$revision";
+            DirectoryBind(command, "@mail", mail.Id);
+            DirectoryBind(command, "@revision", mail.Revision);
+            DirectoryBind(command, "@gold", plan.GoldMails.Contains(mail.Id) ? 0 : mail.Gold);
+            command.CommandText = "UPDATE mailbox_messages SET gold=@gold,state=CASE WHEN state=3 THEN 3 ELSE 2 END,revision=revision+1 WHERE mail_id=@mail AND revision=@revision";
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException("邮件领取版本已变化");
             if (plan.GoldMails.Contains(mail.Id))
@@ -297,10 +325,9 @@ internal sealed partial class CharacterRepository
         // 原成功附件已真实入包并完成原认领/审计；来源随本笔原事务一起提交。
         ApplyBattlePassUndefeatedSongMail(db, tx, owner.Account, expected.Id, plan, DateTimeOffset.FromUnixTimeSeconds(now));
         var continuedRecipient = continuedGold ? FindMailRecipientById(db, tx, expected.Id) : null;
-        tx.Commit();
         return new(MailboxError.None, character) { Claimed = plan.Results,
             Recipient = continuedRecipient };
-    });
+    }
 
     // force：仅供开发 GM 强制删除（state=0）。跳过「未领取资产」「已过期」两条常规限制，
     // 附件行不单独清理——与过期邮件同一语义，状态置删除后邮箱不再列出。
@@ -324,6 +351,15 @@ internal sealed partial class CharacterRepository
         }
         using var write = db.BeginWrite("CharacterRepository.ChangeMailState");
         using var tx = write.Transaction;
+        var result = ChangeMailStateInTransaction(db, tx, owner, characterId, ids, state, now, force);
+        tx.Commit(); return result;
+    });
+
+    internal MailboxResult ChangeMailStateInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, ushort state, long now, bool force = false)
+    {
+        ValidateMailIds(ids);
+        if (state is not (0 or 2 or 3) || ids.Any(id => id >= MailboxAttachment.ClaimFlag)) return MailboxResult.Reject(MailboxError.InvalidRequest);
+        RequireMailOwner(db, tx, owner, characterId);
         var mails = ids.Select(id => ReadMail(db, tx, characterId, id)).ToArray();
         if (mails.Any(mail => mail is null || !(state == 0 && mail.State == 0) && !mail.Available(now) && !force))
             return MailboxResult.Reject(MailboxError.MailMissing);
@@ -332,10 +368,10 @@ internal sealed partial class CharacterRepository
             return MailboxResult.Reject(MailboxError.UnclaimedAssets);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", characterId);
+        DirectoryBind(command, "@id", characterId);
         if (state == 3)
         {
-            command.CommandText = "SELECT count(*) FROM mailbox_messages WHERE recipient_id=$id AND state=3";
+            command.CommandText = "SELECT count(*) FROM mailbox_messages WHERE recipient_id=@id AND state=3";
             if ((long)command.ExecuteScalar()! + mails.Count(mail => mail!.State != 3) > MailboxService.StorageLimit)
                 return MailboxResult.Reject(MailboxError.StorageFull);
         }
@@ -349,13 +385,13 @@ internal sealed partial class CharacterRepository
             if (voidExpired)
                 VoidExpiredMailAttachments(db, tx, owner.Account, characterId, mail, now);
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$mail", mail.Id);
-            command.Parameters.AddWithValue("$state", next);
+            DirectoryBind(command, "@mail", mail.Id);
+            DirectoryBind(command, "@state", next);
             command.CommandText = voidExpired
-                ? "UPDATE mailbox_messages SET state=$state,gold=0,revision=revision+1 WHERE mail_id=$mail AND gold=0"
+                ? "UPDATE mailbox_messages SET state=@state,gold=0,revision=revision+1 WHERE mail_id=@mail AND gold=0"
                 : state == 0 && force && mail.GoldSource is not null
-                ? "UPDATE mailbox_messages SET state=$state,gold=0,revision=revision+1 WHERE mail_id=$mail"
-                : "UPDATE mailbox_messages SET state=$state,revision=revision+1 WHERE mail_id=$mail";
+                ? "UPDATE mailbox_messages SET state=@state,gold=0,revision=revision+1 WHERE mail_id=@mail"
+                : "UPDATE mailbox_messages SET state=@state,revision=revision+1 WHERE mail_id=@mail";
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException(voidExpired ? "过期附件邮件状态已变化" : "邮件状态已变化");
             if (voidExpired)
@@ -364,9 +400,8 @@ internal sealed partial class CharacterRepository
             else
                 AuditMail(db, tx, mail.Id, owner.Account, characterId, owner.Generation, "state", now, new { Before = mail.State, After = next });
         }
-        tx.Commit();
         return new() { Changes = mails.Select(mail => new MailboxStateChange(mail!.Id, state == 2 && mail.State == 3 ? (ushort)3 : state)).ToImmutableArray() };
-    });
+    }
 
     static bool RetainsUnclaimedAssets(MailboxEntry mail, long now) =>
         mail.Gold != 0 || mail.Attachments.Any(attachment => !attachment.Item.IsExpired(now));
@@ -374,14 +409,14 @@ internal sealed partial class CharacterRepository
     /// <summary>
     /// 到期附件随普通删除作废：不入包。资格、托管实例和邮件状态在调用方事务里一起提交或一起回滚。
     /// </summary>
-    static void VoidExpiredMailAttachments(SqliteConnection db, SqliteTransaction tx, string account, ushort characterId, MailboxEntry mail, long now)
+    static void VoidExpiredMailAttachments(DbConnection db, DbTransaction tx, string account, ushort characterId, MailboxEntry mail, long now)
     {
         if (mail.Gold != 0 || mail.Attachments.Length == 0 || mail.Attachments.Any(attachment => !attachment.Item.IsExpired(now)))
             throw new InvalidOperationException("只有全部到期且没有金币的附件可以随邮件作废");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$mail", mail.Id);
-        command.CommandText = "UPDATE mailbox_attachments SET claimed=1,item_uid=NULL WHERE mail_id=$mail AND claimed=0";
+        DirectoryBind(command, "@mail", mail.Id);
+        command.CommandText = "UPDATE mailbox_attachments SET claimed=1,item_uid=NULL WHERE mail_id=@mail AND claimed=0";
         if (command.ExecuteNonQuery() != mail.Attachments.Length)
             throw new InvalidOperationException("过期邮件附件资格已变化");
         foreach (var attachment in mail.Attachments)
@@ -393,15 +428,30 @@ internal sealed partial class CharacterRepository
     /// 附件按到期回收的同一条路径销毁：claimed=1 + item_uid=NULL + 删除 held 实例，
     /// 全程写 mailbox_audit_log（action=gm-delete），金币与附件在审计里可追溯。
     /// </summary>
-    public MailboxResult ForceDeleteMails(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now) => owner.Execute(() =>
+        public MailboxResult ForceDeleteMails(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now) => owner.Execute(() =>
     {
         ValidateMailIds(ids);
         if (ids.Any(id => id >= MailboxAttachment.ClaimFlag))
             return MailboxResult.Reject(MailboxError.InvalidRequest);
         using var db = database.Open();
-        RequireMailOwner(db, null, owner, characterId);
         using var write = db.BeginWrite("CharacterRepository.ForceDeleteMails");
         using var tx = write.Transaction;
+        var result = ForceDeleteMailsInTransaction(db, tx, owner, characterId, ids, now);
+        tx.Commit();
+        return result;
+    });
+
+    internal void ValidateForceDeleteMails(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now)
+    {
+        ValidateMailIds(ids);
+        if (ids.Any(id => id >= MailboxAttachment.ClaimFlag))
+            return;
+    }
+
+    // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
+    internal MailboxResult ForceDeleteMailsInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now)
+    {
+        ValidateForceDeleteMails(owner, characterId, ids, now);
         var mails = ids.Select(id => ReadMail(db, tx, characterId, id)).ToArray();
         if (mails.Any(mail => mail is null))
             return MailboxResult.Reject(MailboxError.MailMissing);
@@ -413,8 +463,8 @@ internal sealed partial class CharacterRepository
                 new { mail.State, mail.Gold, mail.Attachments });
             VoidAuctionGold(db, tx, owner, characterId, mail, now);
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$mail", mail.Id);
-            command.CommandText = "UPDATE mailbox_attachments SET claimed=1,item_uid=NULL WHERE mail_id=$mail AND claimed=0";
+            DirectoryBind(command, "@mail", mail.Id);
+            command.CommandText = "UPDATE mailbox_attachments SET claimed=1,item_uid=NULL WHERE mail_id=@mail AND claimed=0";
             command.ExecuteNonQuery();
             foreach (var attachment in mail.Attachments)
             {
@@ -422,12 +472,11 @@ internal sealed partial class CharacterRepository
                 try { DeleteHeldItem(db, tx, owner.Account, characterId, attachment.Item.Uid); }
                 catch (InvalidOperationException) { }
             }
-            command.CommandText = "UPDATE mailbox_messages SET state=0,gold=0,revision=revision+1 WHERE mail_id=$mail";
+            command.CommandText = "UPDATE mailbox_messages SET state=0,gold=0,revision=revision+1 WHERE mail_id=@mail";
             command.ExecuteNonQuery();
         }
-        tx.Commit();
         return new() { Changes = mails.Select(mail => new MailboxStateChange(mail!.Id, (ushort)0)).ToImmutableArray() };
-    });
+    }
 
     public void ExpireMailbox(AccountOwners.Lease owner, ushort characterId, long now) => owner.Execute(() =>
     {
@@ -446,6 +495,23 @@ internal sealed partial class CharacterRepository
         using var write = db.BeginWrite("CharacterRepository.ExpireMailbox");
         using var tx = write.Transaction;
         command.Transaction = tx;
+        ExpireMailboxInTransaction(db, tx, owner, characterId, now, ids);
+        tx.Commit(); return true;
+    });
+
+    internal void ExpireMailboxInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, ushort characterId, long now, IReadOnlyList<uint>? frozenIds = null)
+    {
+        RequireMailOwner(db, tx, owner, characterId);
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        IReadOnlyList<uint> ids;
+        if (frozenIds is not null) ids = frozenIds;
+        else
+        {
+            command.CommandText = "SELECT mail_id FROM mailbox_messages WHERE recipient_id=@id AND state IN(1,2) AND expires_at<=@now ORDER BY expires_at,mail_id LIMIT 200";
+            DirectoryBind(command, "@id", characterId); DirectoryBind(command, "@now", now);
+            var selected = new List<uint>(); using (var reader = command.ExecuteReader()) while (reader.Read()) selected.Add(checked((uint)reader.GetInt64(0)));
+            ids = selected;
+        }
         foreach (uint id in ids)
         {
             var mail = ReadMail(db, tx, characterId, id);
@@ -453,17 +519,15 @@ internal sealed partial class CharacterRepository
                 continue;
             AuditMail(db, tx, id, owner.Account, characterId, owner.Generation, "expire", now, new { mail.Gold, mail.Attachments });
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$mail", id);
-            command.CommandText = "UPDATE mailbox_attachments SET claimed=1,item_uid=NULL WHERE mail_id=$mail AND claimed=0";
+            DirectoryBind(command, "@mail", id);
+            command.CommandText = "UPDATE mailbox_attachments SET claimed=1,item_uid=NULL WHERE mail_id=@mail AND claimed=0";
             command.ExecuteNonQuery();
             foreach (var attachment in mail.Attachments)
                 DeleteHeldItem(db, tx, owner.Account, characterId, attachment.Item.Uid);
-            command.CommandText = "UPDATE mailbox_messages SET state=0,gold=0,revision=revision+1 WHERE mail_id=$mail";
+            command.CommandText = "UPDATE mailbox_messages SET state=0,gold=0,revision=revision+1 WHERE mail_id=@mail";
             command.ExecuteNonQuery();
         }
-        tx.Commit();
-        return true;
-    });
+    }
 
     public MailboxResult DeliverMail(MailboxDelivery delivery)
     {
@@ -680,14 +744,14 @@ internal sealed partial class CharacterRepository
         command.ExecuteNonQuery();
     }
 
-    static void DeleteHeldItem(SqliteConnection db, SqliteTransaction tx, string account, ushort characterId, long uid)
+    static void DeleteHeldItem(DbConnection db, DbTransaction tx, string account, ushort characterId, long uid)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "DELETE FROM character_inventory_items WHERE item_uid=$uid AND account=$account AND character_id=$id AND NOT EXISTS(SELECT 1 FROM character_inventory_slots WHERE item_uid=$uid) AND NOT EXISTS(SELECT 1 FROM character_title_book_slots WHERE item_uid=$uid)";
-        command.Parameters.AddWithValue("$uid", uid);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$id", characterId);
+        command.CommandText = "DELETE FROM character_inventory_items WHERE item_uid=@uid AND account=@account AND character_id=@id AND NOT EXISTS(SELECT 1 FROM character_inventory_slots WHERE item_uid=@uid) AND NOT EXISTS(SELECT 1 FROM character_title_book_slots WHERE item_uid=@uid)";
+        DirectoryBind(command, "@uid", uid);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@id", characterId);
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("已领取或到期的邮件实例仍被库存引用");
     }

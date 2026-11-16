@@ -2,7 +2,7 @@
 
 # MariaDB迁移设计与验收边界
 
-默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选，钱包/材料/审计另有28表的account_wallet_only候选，完整角色读取与物品写入参与者使用69表的character_read_inventory候选，建角/保存/完整库存事务闭包使用91表的character_write_inventory候选，成长/任务/结算回执使用143表的character_growth_quests候选；全游戏schema、其余玩法写仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
+默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度和领奖记录另有六表/214与七表/215同库character_progress_only候选，角色附属状态另有16表/215的character_state_only候选，学习与契约依赖另有24表/215的character_learning_only候选，钱包/材料/审计另有28表的account_wallet_only候选，完整角色读取与物品写入参与者使用69表的character_read_inventory候选，建角/保存/完整库存事务闭包使用91表的character_write_inventory候选，成长/任务/结算回执使用143表的character_growth_quests候选，邮件/拍卖/双方交易使用146表的character_transfer_assets候选；全游戏schema、其余玩法写仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
 
 游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`server-master-sqlite`至`897ff7663d68a7d779fa2ce3e0d4d2eb3fa8dfff`（SQLite215）。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 
@@ -117,6 +117,18 @@ SQLite与Maria使用明确的静态SQL分支。条件upsert在Maria按同事务�
 新52表逐列保留类型、NULL、JSON/BLOB、rowid和历史序列。新增回执外键使用一致的256码点事件/操作/接取键预算（正常GUID仍32位），超限源保留并拒绝；不是任意无限长SQLite身份键的通用映射。两个部分唯一索引分别以有效模拟战账号、每日公会来源1/2的生成判别列表达；其它历史/非每日来源仍可并存。SQLite名称NOCASE索引复用完整名称键，非唯一长文本访问索引使用前缀、完整值继续比较。碎片/账号材料回执的JSON整数类型以NULL安全比较表达，缺失字段不能因SQL NULL而绕过CHECK。
 
 `--selftest-character-growth <私有JSON>`只读复用PVF中的必要成长/奖励目录，以真实冻结死亡/结算及任务规划验证新提交、精确回放、篡改/错误角色拒绝、晚失败整笔回滚、内存确认边界、手册回滚和日切；不启动游戏监听、不修改资源。特殊玩法/活动未逐条实机验证；其它外层事务及统一provider、GM和无损回退继续迁移。
+
+## 邮件、拍卖与双方交易
+
+`character_transfer_assets`为physical revision 10/215，共146表，加入拍卖挂牌、寄金币额度及金币本金续封来源账本。寄信/领取/状态/删除/过期、本金下调和续封、拍卖上架/购买/取消/到期及双方交易使用传入的同一ADO连接/事务；原默认SQLite入口保留只读零变化、身份校验、固定双方owner顺序和提交后会话发布。
+
+拍卖购买仍先对挂牌做条件更新，再扣买方资产及投递托管；不直接写卖方在线背包或金币。取消/到期也只返托管邮件。双方交易先重验冻结报价、归属、期限和完整快照，再转移原UID并保存两方，任一失败全部回滚。公开交易入口COMMIT异常仍使用原PlayerTradeCommitUnknownException，未增加整业务重试。
+
+MariaDB金币本金外键使用即时约束；实际投递/续封总是先创建邮件再引用已存在ID，强删先终结来源/清active_mail_id，删角原清理顺序也先来源后邮件。本profile不能模拟任意临时悬空ID的SQLite deferred事务；已接入链路按上述实际顺序保留原子性和约束，不能直接删除FK。总额=已领+当前封+待续发+销毁仍由原CHECK约束。
+
+查询保持名称ASCII NOCASE语义、完整分页/计数快照、邮箱20封原序前缀和保存状态；Maria不支持LIMIT直接置于IN子查询时使用派生表，筛选和完整字段不裁剪。账号二进制值在收件人及卖方优惠券读取中正确解码，不能把blob当成缺失账号丢失税率资格。
+
+`--selftest-character-transfer [私有JSON]`覆盖真实跨账号邮件/UID/detail、双方交易晚失败、冻结条目和押金、优惠券税率、购买托管晚失败、取消/到期、本金防重/下调/续封/强删及过期回收。SQLite另复用既有交易、拍卖查询及提交后发布用例。全游戏provider装配、GM和无损回退仍未完成，未由此宣称实机或整服并发收益。
 
 ## 优化顺序与锁合同
 

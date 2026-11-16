@@ -62,3 +62,8 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 `import-character-growth`提供215/physical9/character_growth_quests的143表候选，追加成长/任务/结算、掉落与公会/活动回执依赖。事件/操作/接取FK键当前预算256码点，源超限拒绝且保留；全部列/rowid/序列及部分索引、NULL安全JSON约束单独映射。旧profile保持，不据此启动全游戏。
 
 `DfoServer --selftest-character-growth <私有JSON>`要求Purpose为`isolated-r95-character-growth-tests`、PvfPath指向可只读解析的资源；无ConnectionString测试SQLite，有ConnectionString则仅允许自有r95_progress_隔离Maria库。它复用必要目录、冻结事实与原事务参与者，不计算整包PVF哈希，不监听游戏、不访问玩家运行库。
+
+
+`import-character-transfer`提供215/physical10/character_transfer_assets的146表候选，加入拍卖挂牌/寄金币额度/本金续封来源账本。来源长键保留完整唯一性与独立rowid，挂牌历史高水位和ID范围保持。本金的即时FK依赖已验证的先建邮件/再引用及先清来源/再删邮件顺序，不能当作任意deferred事务的通用映射。
+
+`DfoServer --selftest-character-transfer [私有JSON]`无配置验证SQLite，有配置时Purpose须为`isolated-r95-character-transfer-tests`且ConnectionString仅指自有r95_progress_隔离库。真实参与者使用外层事务，不监听游戏、不访问玩家源；全游戏运行仍不能从此profile启动。

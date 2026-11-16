@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Auction;
@@ -24,11 +25,16 @@ internal sealed class AuctionListingRepository(string path)
 
     readonly SqliteGameDatabase database = new(path);
 
-    public AuctionSearchPage Search(AuctionSearchFilter filter, long now, int offset, int limit)
+        public AuctionSearchPage Search(AuctionSearchFilter filter, long now, int offset, int limit)
     {
-        // 计数与分页放在同一读事务里，避免两批挂牌在两次查询之间到期导致「总数」与「本批」互相对不上。
         using var db = database.Open();
         using var tx = db.BeginRead();
+        var result = Search(db, tx, filter, now, offset, limit);
+        tx.Commit(); return result;
+    }
+
+    internal static AuctionSearchPage Search(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, AuctionSearchFilter filter, long now, int offset, int limit)
+    {
         int total;
         using (var count = db.CreateCommand())
         {
@@ -41,14 +47,13 @@ internal sealed class AuctionListingRepository(string path)
         {
             query.Transaction = tx;
             query.CommandText = $"SELECT {Columns} FROM auction_listings WHERE {Filter(filter, query, now)} " +
-                "ORDER BY listing_id LIMIT $limit OFFSET $offset";
-            query.Parameters.AddWithValue("$limit", limit >= 0 ? limit : 0);
-            query.Parameters.AddWithValue("$offset", offset >= 0 ? offset : 0);
+                "ORDER BY listing_id LIMIT @limit OFFSET @offset";
+            AccountDatabase.Bind(query, "@limit", limit >= 0 ? limit : 0);
+            AccountDatabase.Bind(query, "@offset", offset >= 0 ? offset : 0);
             using var reader = query.ExecuteReader();
             while (reader.Read())
                 rows.Add(Read(reader));
         }
-        tx.Commit();
         return new(rows.ToImmutable(), total);
     }
 
@@ -57,10 +62,16 @@ internal sealed class AuctionListingRepository(string path)
     /// 带装备部位的分类要先在内存里过滤再分页，因此必须先拿到全量（见 <see cref="AuctionService.Search"/>）。
     /// `item_entry` 也一并读回：内存过滤可能丢掉部分行，提前截断页会在过滤后留下空页。
     /// </summary>
-    public ImmutableArray<AuctionListing> LoadMatches(AuctionSearchFilter filter, long now)
+        public ImmutableArray<AuctionListing> LoadMatches(AuctionSearchFilter filter, long now)
     {
         using var db = database.Open();
+        return LoadMatches(db, null, filter, now);
+    }
+
+    internal static ImmutableArray<AuctionListing> LoadMatches(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, AuctionSearchFilter filter, long now)
+    {
         using var query = db.CreateCommand();
+        query.Transaction = tx;
         query.CommandText = $"SELECT {Columns} FROM auction_listings WHERE {Filter(filter, query, now)} ORDER BY listing_id";
         var rows = ImmutableArray.CreateBuilder<AuctionListing>();
         using var reader = query.ExecuteReader();
@@ -69,10 +80,16 @@ internal sealed class AuctionListingRepository(string path)
         return rows.ToImmutable();
     }
 
-    public int CountListings()
+        public int CountListings()
     {
         using var db = database.Open();
+        return CountListings(db, null);
+    }
+
+    internal static int CountListings(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx)
+    {
         using var command = db.CreateCommand();
+        command.Transaction = tx;
         command.CommandText = "SELECT count(*) FROM auction_listings";
         return checked((int)(long)command.ExecuteScalar()!);
     }
@@ -83,16 +100,22 @@ internal sealed class AuctionListingRepository(string path)
     /// 为真时取该卖家的全部状态（190 的历史）。**不读 state 列**：两个面板的客户端行结构里没有它，
     /// 行的取舍完全由这里的 WHERE 决定。
     /// </summary>
-    public ImmutableArray<AuctionListing> LoadSellerListings(long sellerCharacterId, long now, bool includeInactive)
+        public ImmutableArray<AuctionListing> LoadSellerListings(long sellerCharacterId, long now, bool includeInactive)
     {
         using var db = database.Open();
+        return LoadSellerListings(db, null, sellerCharacterId, now, includeInactive);
+    }
+
+    internal static ImmutableArray<AuctionListing> LoadSellerListings(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, long sellerCharacterId, long now, bool includeInactive)
+    {
         using var query = db.CreateCommand();
+        query.Transaction = tx;
         query.CommandText = includeInactive
-            ? $"SELECT {Columns} FROM auction_listings WHERE seller_character_id=$seller ORDER BY listing_id"
-            : $"SELECT {Columns} FROM auction_listings WHERE seller_character_id=$seller AND state=0 AND expires_at_unix>$now ORDER BY listing_id";
-        query.Parameters.AddWithValue("$seller", sellerCharacterId);
+            ? $"SELECT {Columns} FROM auction_listings WHERE seller_character_id=@seller ORDER BY listing_id"
+            : $"SELECT {Columns} FROM auction_listings WHERE seller_character_id=@seller AND state=0 AND expires_at_unix>@now ORDER BY listing_id";
+        AccountDatabase.Bind(query, "@seller", sellerCharacterId);
         if (!includeInactive)
-            query.Parameters.AddWithValue("$now", now);
+            AccountDatabase.Bind(query, "@now", now);
         var rows = ImmutableArray.CreateBuilder<AuctionListing>();
         using var reader = query.ExecuteReader();
         while (reader.Read())
@@ -104,13 +127,19 @@ internal sealed class AuctionListingRepository(string path)
     /// 某卖家在售且未过期的挂牌数（上架数量上限）。条件与 <see cref="Search"/> 的在售口径一致，
     /// 走 <c>auction_listings_seller</c> 索引，只发一条纯 SELECT：不申请 writer、不建行、不补默认值。
     /// </summary>
-    public int CountSellerListings(long sellerCharacterId, long now)
+        public int CountSellerListings(long sellerCharacterId, long now)
     {
         using var db = database.Open();
+        return CountSellerListings(db, null, sellerCharacterId, now);
+    }
+
+    internal static int CountSellerListings(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, long sellerCharacterId, long now)
+    {
         using var command = db.CreateCommand();
-        command.CommandText = "SELECT count(*) FROM auction_listings WHERE seller_character_id=$seller AND state=0 AND expires_at_unix>$now";
-        command.Parameters.AddWithValue("$seller", sellerCharacterId);
-        command.Parameters.AddWithValue("$now", now);
+        command.Transaction = tx;
+        command.CommandText = "SELECT count(*) FROM auction_listings WHERE seller_character_id=@seller AND state=0 AND expires_at_unix>@now";
+        AccountDatabase.Bind(command, "@seller", sellerCharacterId);
+        AccountDatabase.Bind(command, "@now", now);
         return checked((int)(long)command.ExecuteScalar()!);
     }
 
@@ -119,7 +148,7 @@ internal sealed class AuctionListingRepository(string path)
     /// <see cref="CharacterRepository.RegisterListing"/>（背包扣减 + 挂牌同事务）共用同一条语句与同一份校验，
     /// 避免「种子能过、上架过不了」这类只在实机上暴露的不一致。
     /// </summary>
-    internal static void InsertListing(SqliteConnection db, SqliteTransaction transaction, AuctionListingDraft listing)
+    internal static void InsertListing(DbConnection db, DbTransaction transaction, AuctionListingDraft listing)
     {
         Validate(listing);
         using var command = db.CreateCommand();
@@ -127,22 +156,22 @@ internal sealed class AuctionListingRepository(string path)
         command.CommandText = """
             INSERT INTO auction_listings(seller_character_id,seller_name,item_template_id,item_kind,item_count,item_entry,
               starting_price,buyout_price,current_bid,state,posted_at_unix,expires_at_unix,deposit_gold,custody_source,price_currency)
-            VALUES($seller,$name,$template,$kind,$count,$entry,$starting,$buyout,0,0,$posted,$expires,$deposit,$source,$currency)
+            VALUES(@seller,@name,@template,@kind,@count,@entry,@starting,@buyout,0,0,@posted,@expires,@deposit,@source,@currency)
             """;
-        command.Parameters.AddWithValue("$seller", (object?)listing.SellerCharacterId ?? DBNull.Value);
-        command.Parameters.AddWithValue("$name", listing.SellerName);
-        command.Parameters.AddWithValue("$template", listing.ItemTemplateId);
-        command.Parameters.AddWithValue("$kind", listing.ItemKind);
-        command.Parameters.AddWithValue("$count", listing.ItemCount);
-        command.Parameters.AddWithValue("$entry", listing.ItemEntry);
-        command.Parameters.AddWithValue("$starting", listing.StartingPrice);
-        command.Parameters.AddWithValue("$buyout", listing.BuyoutPrice);
-        command.Parameters.AddWithValue("$posted", listing.PostedAtUnix);
-        command.Parameters.AddWithValue("$expires", listing.ExpiresAtUnix);
+        AccountDatabase.Bind(command, "@seller", (object?)listing.SellerCharacterId ?? DBNull.Value);
+        AccountDatabase.Bind(command, "@name", listing.SellerName);
+        AccountDatabase.Bind(command, "@template", listing.ItemTemplateId);
+        AccountDatabase.Bind(command, "@kind", listing.ItemKind);
+        AccountDatabase.Bind(command, "@count", listing.ItemCount);
+        AccountDatabase.Bind(command, "@entry", listing.ItemEntry);
+        AccountDatabase.Bind(command, "@starting", listing.StartingPrice);
+        AccountDatabase.Bind(command, "@buyout", listing.BuyoutPrice);
+        AccountDatabase.Bind(command, "@posted", listing.PostedAtUnix);
+        AccountDatabase.Bind(command, "@expires", listing.ExpiresAtUnix);
         // 保证金逐行落库（历史行为 0）：到期结算按这一列退，而不是按当前政策常数退。
-        command.Parameters.AddWithValue("$deposit", listing.DepositGold);
-        command.Parameters.AddWithValue("$source", (int)listing.CustodySource);
-        command.Parameters.AddWithValue("$currency", (int)listing.PriceCurrency);
+        AccountDatabase.Bind(command, "@deposit", listing.DepositGold);
+        AccountDatabase.Bind(command, "@source", (int)listing.CustodySource);
+        AccountDatabase.Bind(command, "@currency", (int)listing.PriceCurrency);
         command.ExecuteNonQuery();
     }
 
@@ -184,7 +213,7 @@ internal sealed class AuctionListingRepository(string path)
     /// 事务由调用方拥有，背包写入只参与、不提交；挂牌插入失败时抛异常往上走，事务未提交
     /// ⇒ 背包、审计、revision 与挂牌表一起回滚。
     /// </summary>
-    internal static void InsertListing(SqliteConnection db, SqliteTransaction transaction, AuctionRegisterPlan plan, Character character)
+    internal static void InsertListing(DbConnection db, DbTransaction transaction, AuctionRegisterPlan plan, Character character)
     {
         InsertListing(db, transaction, new AuctionListingDraft(
             SellerCharacterId: character.Id,
@@ -213,10 +242,10 @@ internal sealed class AuctionListingRepository(string path)
     /// 排除自己时机器人挂牌（seller 为 NULL）保留。
     /// 命令文本按条件拼装而不是用 NULL 参数比较，保证 <c>auction_listings_template</c> 索引用得上。
     /// </summary>
-    static string Filter(AuctionSearchFilter filter, SqliteCommand command, long now)
+    static string Filter(AuctionSearchFilter filter, DbCommand command, long now)
     {
-        var conditions = new List<string> { "state=0", "expires_at_unix>$now" };
-        command.Parameters.AddWithValue("$now", now);
+        var conditions = new List<string> { "state=0", "expires_at_unix>@now" };
+        AccountDatabase.Bind(command, "@now", now);
         if (!filter.ItemTemplateIds.IsDefault)
         {
             if (filter.ItemTemplateIds.IsEmpty)
@@ -226,29 +255,29 @@ internal sealed class AuctionListingRepository(string path)
                 var names = new string[filter.ItemTemplateIds.Length];
                 for (int index = 0; index < names.Length; index++)
                 {
-                    names[index] = "$template" + index;
-                    command.Parameters.AddWithValue(names[index], filter.ItemTemplateIds[index]);
+                    names[index] = "@template" + index;
+                    AccountDatabase.Bind(command, names[index], filter.ItemTemplateIds[index]);
                 }
                 conditions.Add($"item_template_id IN ({string.Join(',', names)})");
             }
         }
         else if (filter.ItemTemplateId is { } template)
         {
-            conditions.Add("item_template_id=$template");
-            command.Parameters.AddWithValue("$template", template);
+            conditions.Add("item_template_id=@template");
+            AccountDatabase.Bind(command, "@template", template);
         }
         if (filter.ExcludeSellerCharacterId is { } seller)
         {
-            conditions.Add("(seller_character_id IS NULL OR seller_character_id<>$seller)");
-            command.Parameters.AddWithValue("$seller", seller);
+            conditions.Add("(seller_character_id IS NULL OR seller_character_id<>@seller)");
+            AccountDatabase.Bind(command, "@seller", seller);
         }
         if (filter.Kinds is { IsDefaultOrEmpty: false } kinds)
         {
             var names = new string[kinds.Length];
             for (int index = 0; index < kinds.Length; index++)
             {
-                names[index] = "$kind" + index;
-                command.Parameters.AddWithValue(names[index], kinds[index]);
+                names[index] = "@kind" + index;
+                AccountDatabase.Bind(command, names[index], kinds[index]);
             }
             conditions.Add($"item_kind IN ({string.Join(',', names)})");
         }
@@ -261,7 +290,7 @@ internal sealed class AuctionListingRepository(string path)
         return string.Join(" AND ", conditions);
     }
 
-    static AuctionListing Read(SqliteDataReader reader) => new(
+    static AuctionListing Read(DbDataReader reader) => new(
         checked((int)reader.GetInt64(0)),
         reader.IsDBNull(1) ? null : reader.GetInt64(1),
         reader.GetString(2),
@@ -295,12 +324,12 @@ internal sealed class AuctionListingRepository(string path)
     /// **在调用方的事务内**按挂牌 id 读一行（购买提交要在同一事务里复核价格/数量/模板/卖家）。
     /// 与只读入口共用同一条 SELECT 与同一份投影，避免两处读法漂移。
     /// </summary>
-    internal static AuctionListing? LoadListing(SqliteConnection db, SqliteTransaction? transaction, int listingId)
+    internal static AuctionListing? LoadListing(DbConnection db, DbTransaction? transaction, int listingId)
     {
         using var query = db.CreateCommand();
         query.Transaction = transaction;
-        query.CommandText = $"SELECT {Columns} FROM auction_listings WHERE listing_id=$id";
-        query.Parameters.AddWithValue("$id", listingId);
+        query.CommandText = $"SELECT {Columns} FROM auction_listings WHERE listing_id=@id";
+        AccountDatabase.Bind(query, "@id", listingId);
         using var reader = query.ExecuteReader();
         return reader.Read() ? Read(reader) : null;
     }
@@ -314,15 +343,15 @@ internal sealed class AuctionListingRepository(string path)
     /// 是跨账号资产，任何「钱扣了、挂牌还是别人的」都只能人工补偿。
     /// 这里**不做「先查后改」**：查与改之间的窗口正是并发购买出问题的地方。
     /// </summary>
-    internal static void MarkSold(SqliteConnection db, SqliteTransaction transaction, int listingId, long settledAtUnix)
+    internal static void MarkSold(DbConnection db, DbTransaction transaction, int listingId, long settledAtUnix)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "UPDATE auction_listings SET state=$sold,settled_at_unix=$settled WHERE listing_id=$id AND state=$active";
-        command.Parameters.AddWithValue("$sold", AuctionListingState.Sold);
-        command.Parameters.AddWithValue("$settled", settledAtUnix);
-        command.Parameters.AddWithValue("$id", listingId);
-        command.Parameters.AddWithValue("$active", AuctionListingState.Active);
+        command.CommandText = "UPDATE auction_listings SET state=@sold,settled_at_unix=@settled WHERE listing_id=@id AND state=@active";
+        AccountDatabase.Bind(command, "@sold", AuctionListingState.Sold);
+        AccountDatabase.Bind(command, "@settled", settledAtUnix);
+        AccountDatabase.Bind(command, "@id", listingId);
+        AccountDatabase.Bind(command, "@active", AuctionListingState.Active);
         if (command.ExecuteNonQuery() != 1)
             throw new AuctionBuyRaceLostException($"挂牌 {listingId} 的条件更新（state=0→1）影响 0 行：已被买走、已下架或已过期");
     }
@@ -330,21 +359,21 @@ internal sealed class AuctionListingRepository(string path)
     /// <summary>
     /// 单件/拆分购买（CMD 334 `AUCTION_BUY_ITEM_APIECE`）未买空整堆时的挂牌更新：
     /// 在调用方的事务内把 `item_count` 与 `item_entry` 条件更新为剩余数量，保持 `state=0` 在售。
-    /// 条件是 `state=0 AND item_count=$expectedCount`：并发购买或重复点击导致数量已变时影响 0 行，
+    /// 条件是 `state=0 AND item_count=@expectedCount`：并发购买或重复点击导致数量已变时影响 0 行，
     /// 抛出 <see cref="AuctionBuyRaceLostException"/> 让整个事务回滚。
     /// </summary>
-    internal static void DeductListingCount(SqliteConnection db, SqliteTransaction transaction, int listingId,
+    internal static void DeductListingCount(DbConnection db, DbTransaction transaction, int listingId,
         int expectedCount, int remainingCount, byte[] remainingItemEntry)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "UPDATE auction_listings SET item_count=$remainingCount,item_entry=$remainingEntry " +
-            "WHERE listing_id=$id AND state=$active AND item_count=$expectedCount";
-        command.Parameters.AddWithValue("$remainingCount", remainingCount);
-        command.Parameters.AddWithValue("$remainingEntry", remainingItemEntry);
-        command.Parameters.AddWithValue("$id", listingId);
-        command.Parameters.AddWithValue("$active", AuctionListingState.Active);
-        command.Parameters.AddWithValue("$expectedCount", expectedCount);
+        command.CommandText = "UPDATE auction_listings SET item_count=@remainingCount,item_entry=@remainingEntry " +
+            "WHERE listing_id=@id AND state=@active AND item_count=@expectedCount";
+        AccountDatabase.Bind(command, "@remainingCount", remainingCount);
+        AccountDatabase.Bind(command, "@remainingEntry", remainingItemEntry);
+        AccountDatabase.Bind(command, "@id", listingId);
+        AccountDatabase.Bind(command, "@active", AuctionListingState.Active);
+        AccountDatabase.Bind(command, "@expectedCount", expectedCount);
         if (command.ExecuteNonQuery() != 1)
             throw new AuctionBuyRaceLostException($"挂牌 {listingId} 的拆分购买条件更新（item_count={expectedCount}→{remainingCount}）影响 0 行：已被买走、下架或数量已变");
     }
@@ -356,15 +385,15 @@ internal sealed class AuctionListingRepository(string path)
     /// 这里直接抛异常让**整个事务回滚**（道具不会第二次回到背包）；若只按 listing_id 更新，
     /// 就会出现「同一件道具被还两次」的资产复制。
     /// </summary>
-    internal static void MarkCancelled(SqliteConnection db, SqliteTransaction transaction, int listingId, long sellerCharacterId)
+    internal static void MarkCancelled(DbConnection db, DbTransaction transaction, int listingId, long sellerCharacterId)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "UPDATE auction_listings SET state=$cancelled WHERE listing_id=$id AND seller_character_id=$seller AND state=$active";
-        command.Parameters.AddWithValue("$cancelled", AuctionListingState.Cancelled);
-        command.Parameters.AddWithValue("$active", AuctionListingState.Active);
-        command.Parameters.AddWithValue("$id", listingId);
-        command.Parameters.AddWithValue("$seller", sellerCharacterId);
+        command.CommandText = "UPDATE auction_listings SET state=@cancelled WHERE listing_id=@id AND seller_character_id=@seller AND state=@active";
+        AccountDatabase.Bind(command, "@cancelled", AuctionListingState.Cancelled);
+        AccountDatabase.Bind(command, "@active", AuctionListingState.Active);
+        AccountDatabase.Bind(command, "@id", listingId);
+        AccountDatabase.Bind(command, "@seller", sellerCharacterId);
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("挂牌已被取消、成交或不属于当前角色");
     }
@@ -374,13 +403,19 @@ internal sealed class AuctionListingRepository(string path)
     /// 按 <c>listing_id</c> 稳定排序，与两个「我的拍卖品」读路径同一口径；
     /// 机器人挂牌（`seller_character_id IS NULL`）不会被任何卖家查到，因此没有可退的对象。
     /// </summary>
-    public ImmutableArray<AuctionListing> LoadExpiredListings(long sellerCharacterId, long now)
+        public ImmutableArray<AuctionListing> LoadExpiredListings(long sellerCharacterId, long now)
     {
         using var db = database.Open();
+        return LoadExpiredListings(db, null, sellerCharacterId, now);
+    }
+
+    internal static ImmutableArray<AuctionListing> LoadExpiredListings(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, long sellerCharacterId, long now)
+    {
         using var query = db.CreateCommand();
-        query.CommandText = $"SELECT {Columns} FROM auction_listings WHERE seller_character_id=$seller AND state=0 AND expires_at_unix<=$now ORDER BY listing_id";
-        query.Parameters.AddWithValue("$seller", sellerCharacterId);
-        query.Parameters.AddWithValue("$now", now);
+        query.Transaction = tx;
+        query.CommandText = $"SELECT {Columns} FROM auction_listings WHERE seller_character_id=@seller AND state=0 AND expires_at_unix<=@now ORDER BY listing_id";
+        AccountDatabase.Bind(query, "@seller", sellerCharacterId);
+        AccountDatabase.Bind(query, "@now", now);
         var rows = ImmutableArray.CreateBuilder<AuctionListing>();
         using var reader = query.ExecuteReader();
         while (reader.Read())
@@ -396,15 +431,15 @@ internal sealed class AuctionListingRepository(string path)
     /// 一行被卖走不该让整批都结算不了；调用方对 false 的处理是「跳过这一行并记原因」——
     /// 既不重复退保证金，也不重复退道具（退回邮件另有 `auction:return:{id}` 唯一键兜底）。
     /// </summary>
-    internal static bool TryMarkExpired(SqliteConnection db, SqliteTransaction transaction, int listingId, long sellerCharacterId)
+    internal static bool TryMarkExpired(DbConnection db, DbTransaction transaction, int listingId, long sellerCharacterId)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "UPDATE auction_listings SET state=$expired WHERE listing_id=$id AND seller_character_id=$seller AND state=$active";
-        command.Parameters.AddWithValue("$expired", AuctionListingState.Expired);
-        command.Parameters.AddWithValue("$active", AuctionListingState.Active);
-        command.Parameters.AddWithValue("$id", listingId);
-        command.Parameters.AddWithValue("$seller", sellerCharacterId);
+        command.CommandText = "UPDATE auction_listings SET state=@expired WHERE listing_id=@id AND seller_character_id=@seller AND state=@active";
+        AccountDatabase.Bind(command, "@expired", AuctionListingState.Expired);
+        AccountDatabase.Bind(command, "@active", AuctionListingState.Active);
+        AccountDatabase.Bind(command, "@id", listingId);
+        AccountDatabase.Bind(command, "@seller", sellerCharacterId);
         return command.ExecuteNonQuery() == 1;
     }
 }
