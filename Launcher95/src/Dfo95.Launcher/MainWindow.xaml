@@ -23,9 +23,9 @@
       <TextBlock x:Name="BrandTitle" Text="魔界大战" FontSize="64" FontWeight="Light" Foreground="#BE8CF4"/>
       <TextBlock Text="95  ·  DUNGEON &amp; FIGHTER" FontSize="12" Foreground="#887397" Margin="5,4,0,0"/>
      </StackPanel>
-     <Border Grid.Row="1" CornerRadius="21" BorderBrush="#45334F" BorderThickness="1" MaxWidth="432" HorizontalAlignment="Left">
+     <Border Grid.Row="1" CornerRadius="21" BorderBrush="#45334F" BorderThickness="1" MaxWidth="432" Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=Grid}}" HorizontalAlignment="Left">
       <Border.Background><LinearGradientBrush StartPoint="0,0" EndPoint="0.8,1"><GradientStop Color="#40244F"/><GradientStop Color="#1B1526" Offset="0.6"/><GradientStop Color="#17131F" Offset="1"/></LinearGradientBrush></Border.Background>
-      <Grid Width="430">
+      <Grid>
        <Grid.RowDefinitions><RowDefinition Height="185"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
        <Grid Margin="22,18,22,13">
         <StackPanel><TextBlock Text="D U N G E O N   &amp;   F I G H T E R" FontSize="10" Foreground="{StaticResource GoldBrush}"/>
