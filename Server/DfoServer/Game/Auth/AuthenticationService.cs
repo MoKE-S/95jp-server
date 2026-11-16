@@ -8,6 +8,7 @@ public enum AccountRegistrationResult { Created, AlreadyExists, InvalidCredentia
 
 public sealed partial class AuthenticationService : ILoginAuthenticator
 {
+    internal const int MaxAccountLength = 64;
     const int SaltSize = 16, HashSize = 32, DefaultIterations = 120000;
     readonly IAccountCredentialStore store;
     readonly int iterations;
@@ -110,7 +111,7 @@ public sealed partial class AuthenticationService : ILoginAuthenticator
 
     static string Normalize(string account)
     {
-        if (string.IsNullOrWhiteSpace(account) || account.Length > 64)
+        if (string.IsNullOrWhiteSpace(account) || account.Length > MaxAccountLength)
             throw new ArgumentException("Invalid account id", nameof(account));
         return account.Trim().ToLowerInvariant();
     }

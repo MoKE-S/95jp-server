@@ -52,6 +52,7 @@ internal sealed class AccountWriteLease(DbTransaction transaction, IDisposable? 
 internal sealed class MariaDbAccountDatabase : AccountDatabase
 {
     readonly string connectionString;
+    readonly bool boundedAccountKeys;
     internal string Schema { get; }
     internal override bool UsesUpdateReturning => false;
 
@@ -79,26 +80,31 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         string mapping = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(AccountSchemaDefinition.CreateAccounts + "\n" + AccountSchemaDefinition.CreateMetadata)));
         using (var row = metadata.ExecuteReader())
         {
-            if (!row.Read() || row.GetInt32(0) != AccountSchemaDefinition.PhysicalRevision || row.GetInt32(1) != AccountSchemaDefinition.BusinessVersion ||
-                row.GetString(2) != AccountSchemaDefinition.Scope || row.GetString(3) != "account_verified" || row.GetString(4) != mapping || row.Read())
-                throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
+            if (!row.Read()) throw new InvalidDataException("MariaDB account schema metadata missing");
+            bool legacy = row.GetInt32(0) == AccountSchemaDefinition.PhysicalRevision && row.GetInt32(1) == AccountSchemaDefinition.BusinessVersion &&
+                row.GetString(2) == AccountSchemaDefinition.Scope && row.GetString(3) == "account_verified" && row.GetString(4) == mapping;
+            bool progress = row.GetInt32(0) == CharacterProgressSchema.PhysicalRevision && row.GetInt32(1) == AccountSchemaDefinition.BusinessVersion &&
+                row.GetString(2) == CharacterProgressSchema.Scope && row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterProgressSchema.MappingSha256;
+            if (!(legacy || progress) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
+            boundedAccountKeys = progress;
         }
         ValidateStructure(db);
     }
 
-    static void ValidateStructure(DbConnection db)
+    void ValidateStructure(DbConnection db)
     {
         using var command = db.CreateCommand();
-        command.CommandText = "SELECT COLUMN_NAME,DATA_TYPE,IS_NULLABLE,EXTRA,COLUMN_DEFAULT,COLUMN_TYPE FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='accounts' ORDER BY ORDINAL_POSITION";
+        command.CommandText = "SELECT COLUMN_NAME,DATA_TYPE,IS_NULLABLE,EXTRA,COLUMN_DEFAULT,COLUMN_TYPE,CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='accounts' ORDER BY ORDINAL_POSITION";
         string[] names = ["__r95_rowid", "account_id", "salt", "password_hash", "iterations", "disabled", "revision"];
         using (var row = command.ExecuteReader())
         {
             for (int i = 0; i < names.Length; i++)
             {
-                string type = i is 1 or 2 or 3 ? "longblob" : "bigint";
+                string type = i == 1 && boundedAccountKeys ? "varbinary" : i is 1 or 2 or 3 ? "longblob" : "bigint";
                 if (!row.Read() || row.GetString(0) != names[i] || row.GetString(1) != type ||
                     row.GetString(2) != (i == 1 ? "YES" : "NO") || row.GetString(3) != (i == 0 ? "auto_increment" : "") ||
                     row.GetString(5).Contains("unsigned", StringComparison.OrdinalIgnoreCase) ||
+                    i == 1 && boundedAccountKeys && (row.IsDBNull(6) || row.GetInt64(6) != CharacterProgressSchema.MaxAccountBytes) ||
                     i >= 5 && (row.IsDBNull(4) || row.GetString(4) != (i == 5 ? "0" : "1")))
                     throw new InvalidDataException("MariaDB account column structure differs");
             }

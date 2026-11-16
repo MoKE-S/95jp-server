@@ -35,7 +35,7 @@ internal static class AccountStorageProviderTests
             var fixture = JsonSerializer.Deserialize<MariaFixture>(File.ReadAllText(configPath)) ?? throw new InvalidDataException("Fixture configuration required");
             if (fixture.Purpose != "isolated-r95-account-tests") throw new InvalidDataException("Explicit isolated account fixture required");
             var settings = new MySqlConnectionStringBuilder(fixture.ConnectionString) { Pooling = false };
-            if (!settings.Database.StartsWith("r95_accounts_", StringComparison.Ordinal)) throw new InvalidDataException("Account fixture schema required");
+            if (!settings.Database.StartsWith("r95_accounts_", StringComparison.Ordinal) && !settings.Database.StartsWith("r95_progress_", StringComparison.Ordinal)) throw new InvalidDataException("Account fixture schema required");
             using var admin = new MySqlConnection(settings.ConnectionString);
             admin.Open();
             string user = "r95_" + Guid.NewGuid().ToString("N")[..16];
@@ -60,18 +60,35 @@ internal static class AccountStorageProviderTests
                     RefusePermission(() => Execute(runtime, "UPDATE __r95_account_schema SET phase='wrong' WHERE id=0"));
                 }
                 await ContractAsync(database, admin);
-                Execute(admin, "ALTER TABLE accounts DROP KEY uq_accounts_account_id");
-                bool invalidKey = false;
-                try { _ = new MariaDbAccountDatabase(settings.ConnectionString); }
-                catch (InvalidDataException) { invalidKey = true; }
-                finally { Execute(admin, "ALTER TABLE accounts ADD UNIQUE KEY uq_accounts_account_id(account_id)"); }
-                TestCheck.That(invalidKey, "account factory rejects missing full identity key");
-                _ = new MariaDbAccountDatabase(settings.ConnectionString);
+                if (settings.Database.StartsWith("r95_accounts_", StringComparison.Ordinal))
+                {
+                    Execute(admin, "ALTER TABLE accounts DROP KEY uq_accounts_account_id");
+                    bool invalidKey = false;
+                    try { _ = new MariaDbAccountDatabase(settings.ConnectionString); }
+                    catch (InvalidDataException) { invalidKey = true; }
+                    finally { Execute(admin, "ALTER TABLE accounts ADD UNIQUE KEY uq_accounts_account_id(account_id)"); }
+                    TestCheck.That(invalidKey, "account factory rejects missing full identity key");
+                    _ = new MariaDbAccountDatabase(settings.ConnectionString);
+                }
+                else
+                {
+                    TestCheck.That(CharacterProgressSchema.MaxAccountBytes == AuthenticationService.MaxAccountLength * 3, "binary key covers all legal UTF16 account inputs");
+                    string maximum = new string(Guid.NewGuid().ToString("N").Select(c => (char)('一' + c)).ToArray()).PadRight(AuthenticationService.MaxAccountLength, '汉');
+                    var service = new AuthenticationService(new AuthenticationRepository(database), 100000);
+                    service.Create(maximum, "boundary-password");
+                    TestCheck.That(new AuthenticationRepository(database).Find(maximum) is not null, "64 Chinese account units fit full 192-byte identity without truncation");
+                    var boundaryStore = new AuthenticationRepository(database);
+                    bool oversized = false;
+                    try { boundaryStore.TryCreate(maximum + "汉", boundaryStore.Find(maximum)!.Password); }
+                    catch (MySqlException error) when (error.Number == 1406) { oversized = true; }
+                    TestCheck.That(oversized && boundaryStore.Find(maximum + "汉") is null && boundaryStore.Find(maximum) is not null,
+                        "oversized binary identity rejects without truncating or changing the valid account");
+                }
                 Execute(admin, "UPDATE __r95_account_schema SET phase='copying' WHERE id=1");
                 bool rejected = false;
                 try { _ = new MariaDbAccountDatabase(settings.ConnectionString); }
                 catch (InvalidDataException) { rejected = true; }
-                finally { Execute(admin, "UPDATE __r95_account_schema SET phase='account_verified' WHERE id=1"); }
+                finally { Execute(admin, "UPDATE __r95_account_schema SET phase='" + (settings.Database.StartsWith("r95_progress_", StringComparison.Ordinal) ? "progress_verified" : "account_verified") + "' WHERE id=1"); }
                 TestCheck.That(rejected, "account factory rejects incomplete mapping phase");
                 _ = new MariaDbAccountDatabase(settings.ConnectionString);
             }

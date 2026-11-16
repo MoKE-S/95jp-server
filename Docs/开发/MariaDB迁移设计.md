@@ -2,7 +2,7 @@
 
 # MariaDB迁移设计与验收边界
 
-默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射与同连接SQL边界；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
+默认运行仍使用SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供stage_only运输及原副本恢复，认证仓储已有account_only的MariaDB候选，角色目录另有character_directory_only物理映射，任务/技能进度另有六表同库character_progress_only候选；全游戏schema、完整角色仓储、GM联合运行、性能收益和正式切换尚未完成。目标是保持95现有C#业务合同，并减少数据库等待和事务/owner持有时间。单纯更换数据库不保证响应变快，远端SQL往返还可能放大现有逐条查询成本。
 
 游戏基线为`4ff2f550c8b55e949b097d15f05086ce7f342e09`（含上游`6d8638625da3cf47da7771e7e542128e5a55f8c6`），已同步用户主开发分支`codex/r95-17-party-handshake`至`bfeffcf64556d02fdcccb0de58dccfd8b000652a`。GM运行源码独立为`36edd30e1a5ebbb1ebde9439b1c838de45277957`；游戏树内旧RemoteGm目录不能代替GM r11。以后同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 
@@ -43,6 +43,16 @@
 两个provider都用同连接`INSERT RETURNING id`。MariaDB的AUTO_INCREMENT列不能直接用于原ID范围CHECK，目录在AFTER INSERT和BEFORE UPDATE触发器中保持1至65535范围；失败随事务回滚。导入使用源历史sequence与最大ID的较大值恢复下一ID，普通约束冲突可回滚后继续新输入。长唯一键竞争可能返回1062或1213；仓储不吞掉或自动重放这些异常，后续用例层恢复必须先确认事务终态和原操作身份。
 
 定向入口`--selftest-character-directory [私有MariaDB测试JSON]`验证目录真实SQL、外层回滚、名称/槽位争用及一致快照。无配置时同时覆盖原SQLite完整建角/读取、决斗身份创建回滚/冷却和同步的Native帧用例；旧降版schema夹具仍留在原完整入口，定向目录入口不执行它。运行游戏与GM仍须完整仓储和物理schema闭合。
+
+### 任务、技能与账号共享进度
+
+`CharacterRepository.ProgressStorage`提供同连接任务/技能读取和初始写入，接入原完整`ReadProgress`与`Create`。接取GUID由`Create`一次性冻结后传入，helper不生成替代身份、不另开事务或提交；账号任务按角色实际account查询，保留同账号跨角色共享、可空历史来源、每日周期、NULL/零答案与原顺序。其它库存/学习/副本等读取仍按原完整调用链执行，不能将本组件当完整角色进度。
+
+`character_progress_only`是physical revision 2，六表同库为accounts、characters、两张已完成任务表、技能和活动主线任务表。它保留真实账号FK、角色FK及角色/账号复合FK，不依赖关闭外键检查。源隐式rowid映射到独立的`__r95_rowid`；角色ID仍为原id。活动任务的全零GUID按原部分索引豁免，其余接取身份在同角色内唯一；生成的完整二进制键保留NUL后缀与尾空格，源length/GLOB对NUL前缀的约束另行表达。
+
+本profile账号键使用VARBINARY(192)。现有认证规范化接口最多接受64个UTF-16单元，合法UTF-8最大为192字节；原接口值未变，原生账号的更窄规则也未放宽。迁入预检拒绝超过192字节的存量键并保留源，不截断、不跳行；这不是任意SQLite TEXT长度的通用映射。扩大合法账号接口或处理超限存量须新增相应profile及迁移。legacy account_only的完整LONGBLOB键继续支持，账号工厂按明确的revision/scope/phase/映射和实际列/完整唯一键选择，连接失败不回落SQLite。
+
+工具`import-character-progress`在依赖顺序下逐表导入并核全部列、NULL/BLOB/文本、源rowid摘要，保留角色历史序列，再安装ID触发器并标`progress_verified`。MariaDB DDL与数据不构成一笔可回滚大事务，失败目标仍保留隔离。`--selftest-character-progress [私有MariaDB测试JSON]`覆盖共享进度、复合归属、部分索引、初始化晚失败及快照；账号provider命令另验证两个profile与192字节边界。该profile仍不能装配全游戏、GM或完整资产事务。
 
 ## 优化顺序与锁合同
 

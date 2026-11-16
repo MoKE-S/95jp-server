@@ -1,0 +1,138 @@
+using System.Data;
+using DfoServer.Persistence;
+using MySqlConnector;
+
+namespace StorageMigration;
+
+internal static class CharacterProgressMigration
+{
+    static readonly (string Name, string Sha, string Columns, int ForeignKeys, int Indexes)[] Sources =
+    [
+        ("accounts", AccountSchemaDefinition.SqliteAccountsSha256, "account_id,salt,password_hash,iterations,disabled,revision", 0, 1),
+        ("characters", CharacterDirectorySchema.SourceSha256, CharacterDirectorySchema.SourceColumns, 0, 3),
+        ("character_completed_quests", "b313c0b72f76a7a14042209dc0533cd869e5f8f19a2cc005ea69f90a6c4677a1", "character_id,quest_id,daily_period,answer", 1, 1),
+        ("account_completed_quests", "36c31473b66ce0b9f4b0b36b86ecae840c217666ba267f0e9351f4899577420e", "account,quest_id,character_id,acceptance_id,daily_period,answer", 3, 1),
+        ("character_skills", "ab2ac8efef8fc37574e82efa8265fe141372df49c26f8bdc8e0fba0eb25775d7", "character_id,skill_id,level", 1, 1),
+        ("character_active_main_quests", "8a80181bdb7914a7ea6bc89631df1969fbd9e0720251e4b07259431a430035a1", "character_id,slot,quest_id,condition_state,acceptance_id", 1, 2)
+    ];
+    static bool BinaryText(string column) => column is "account" or "account_id" or "name";
+    internal static void Import(string directory, Package package, string config, string receipt)
+    {
+        if (File.Exists(receipt) || Directory.Exists(receipt)) throw new IOException("New progress receipt required");
+        if (package.UserVersion != AccountSchemaDefinition.BusinessVersion) throw new InvalidDataException("Progress source business version differs");
+        var tables = Sources.Select(source => package.Tables.Single(t => t.Name == source.Name)).ToArray();
+        long maxId = 0, sequence = 0;
+        for (int n = 0; n < tables.Length; n++)
+        {
+            var table = tables[n]; var expected = Sources[n];
+            if (CanonicalRows.HashText(table.Sql.Replace("\r\n", "\n", StringComparison.Ordinal)) != expected.Sha ||
+                !table.Columns.Select(c => c.Name).SequenceEqual(expected.Columns.Split(',')) || table.Columns.Any(c => c.Hidden != 0) ||
+                table.ForeignKeys.Length != expected.ForeignKeys || table.Indexes.Length != expected.Indexes || table.Indexes.Any(i => !i.Unique) ||
+                package.Objects.Any(o => o.Type == "trigger" && o.Table == table.Name))
+                throw new InvalidDataException("Progress source mapping needs review: " + table.Name);
+            PackageFiles.ReadRows(directory, table, (rowid, cells) =>
+            {
+                for (int c = 0; c < cells.Length; c++)
+                {
+                    var column = table.Columns[c]; var cell = cells[c];
+                    Kind kind = column.Declaration switch { "TEXT" => Kind.Text, "INTEGER" => Kind.Integer, "BLOB" => Kind.Blob, _ => throw new InvalidDataException("Progress source declaration differs") };
+                    if (cell.Kind != kind && !(cell.Kind == Kind.Null && !column.NotNull)) throw new InvalidDataException("Progress source storage class differs");
+                    if (column.Name is "account" or "account_id" && cell.Kind == Kind.Text && cell.Bytes!.Length > CharacterProgressSchema.MaxAccountBytes)
+                        throw new InvalidDataException("Progress source account exceeds reviewed 192-byte key; source retained");
+                }
+                if (table.Name == "characters")
+                {
+                    if (rowid is < 1 or > 65535 || cells[0].Integer != rowid) throw new InvalidDataException("Progress character identity differs");
+                    maxId = Math.Max(maxId, rowid);
+                }
+            });
+        }
+        var activeIndex = package.Objects.Single(o => o.Name == "character_active_quest_acceptance");
+        // 显式部分索引不能被同名普通索引冒充；源SQL的CR/LF历史形式单独规范化。
+        string indexSql = (activeIndex.Sql ?? "").Replace("\r", "", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal);
+        string normalized = string.Join(" ", indexSql.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (normalized != "CREATE UNIQUE INDEX character_active_quest_acceptance ON character_active_main_quests(character_id,acceptance_id) WHERE acceptance_id<>'00000000000000000000000000000000'" ||
+            !tables[5].Indexes.Single(i => i.Name == "character_active_quest_acceptance").Partial)
+            throw new InvalidDataException("Progress source acceptance partial index differs");
+        PackageFiles.ReadRows(directory, package.Tables.Single(t => t.Name == "sqlite_sequence"), (_, cells) =>
+        {
+            if (cells[0].Kind == Kind.Text && Cell.Utf8.GetString(cells[0].Bytes!) == "characters")
+            {
+                if (cells[1].Kind != Kind.Integer || cells[1].Integer < 0) throw new InvalidDataException("Progress source sequence differs");
+                sequence = Math.Max(sequence, cells[1].Integer);
+            }
+        });
+        using var db = MariaStage.Open(config); string schema = "r95_progress_" + package.RunId;
+        Execute(db, null, "CREATE DATABASE " + MariaStage.Quote(schema)); db.ChangeDatabase(schema);
+        Execute(db, null, AccountSchemaDefinition.CreateMetadata);
+        foreach (string ddl in CharacterProgressSchema.Tables) Execute(db, null, ddl);
+        using (var meta = db.CreateCommand())
+        {
+            meta.CommandText = "INSERT INTO __r95_account_schema VALUES(1,2,214,@scope,'copying',@source,@mapping)";
+            meta.Parameters.AddWithValue("@scope", CharacterProgressSchema.Scope); meta.Parameters.AddWithValue("@source", package.SourceSha256);
+            meta.Parameters.AddWithValue("@mapping", CharacterProgressSchema.MappingSha256); meta.ExecuteNonQuery();
+        }
+        var results = new List<TableResult>();
+        using (var tx = db.BeginTransaction(IsolationLevel.ReadCommitted))
+        {
+            foreach (var table in tables)
+            {
+                bool characters = table.Name == "characters";
+                using var insert = db.CreateCommand(); insert.Transaction = tx;
+                string[] columns = table.Columns.Select(c => c.Name).ToArray();
+                insert.CommandText = "INSERT INTO " + MariaStage.Quote(table.Name) + "(" + (characters ? "" : "__r95_rowid,") +
+                    string.Join(",", columns.Select(MariaStage.Quote)) + ") VALUES(" + (characters ? "" : "@rowid,") +
+                    string.Join(",", columns.Select((_, i) => "@p" + i)) + ")";
+                if (!characters) insert.Parameters.Add("@rowid", MySqlDbType.Int64);
+                for (int i = 0; i < columns.Length; i++)
+                    insert.Parameters.Add("@p" + i, table.Columns[i].Declaration == "INTEGER" ? MySqlDbType.Int64 :
+                        table.Columns[i].Declaration == "BLOB" || BinaryText(columns[i]) ? MySqlDbType.LongBlob : MySqlDbType.LongText);
+                PackageFiles.ReadRows(directory, table, (rowid, cells) =>
+                {
+                    if (!characters) insert.Parameters["@rowid"].Value = rowid;
+                    for (int i = 0; i < columns.Length; i++) insert.Parameters["@p" + i].Value = cells[i].Kind == Kind.Text && BinaryText(columns[i]) ? cells[i].Bytes! : cells[i].DatabaseValue;
+                    if (insert.ExecuteNonQuery() != 1) throw new InvalidDataException("Progress insert count differs");
+                });
+                string hash = CanonicalRows.HashRows(columns.Length, table.Rows, writer =>
+                {
+                    using var query = db.CreateCommand(); query.Transaction = tx;
+                    query.CommandText = "SELECT " + (characters ? "" : "__r95_rowid,") + string.Join(",", columns.Select(MariaStage.Quote)) +
+                        " FROM " + MariaStage.Quote(table.Name) + " ORDER BY " + (characters ? "id" : "__r95_rowid");
+                    using var row = query.ExecuteReader(); long count = 0;
+                    while (row.Read())
+                    {
+                        writer.Write(row.GetInt64(0));
+                        for (int i = 0; i < columns.Length; i++)
+                        {
+                            int ordinal = characters ? i : i + 1;
+                            Cell cell = row.IsDBNull(ordinal) ? new(Kind.Null) : table.Columns[i].Declaration switch
+                            {
+                                "INTEGER" => new(Kind.Integer, row.GetInt64(ordinal)),
+                                "BLOB" => new(Kind.Blob, Bytes: (byte[])row[ordinal]),
+                                _ => new(Kind.Text, Bytes: BinaryText(columns[i]) ? (byte[])row[ordinal] : Cell.Utf8.GetBytes(row.GetString(ordinal)))
+                            };
+                            CanonicalRows.WriteCell(writer, cell);
+                        }
+                        count++;
+                    }
+                    if (count != table.Rows) throw new InvalidDataException("Progress row count differs");
+                });
+                if (hash != table.DataSha256) throw new InvalidDataException("Progress values/rowids differ: " + table.Name);
+                results.Add(new(table.Name, table.Rows, hash, 0));
+            }
+            tx.Commit();
+        }
+        Execute(db, null, CharacterDirectorySchema.InsertGuard); Execute(db, null, CharacterDirectorySchema.UpdateGuard);
+        long next = checked(Math.Max(sequence, maxId) + 1);
+        Execute(db, null, "ALTER TABLE characters AUTO_INCREMENT=" + next.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        using var high = db.CreateCommand(); high.CommandText = "SELECT AUTO_INCREMENT FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='characters'";
+        if (Convert.ToInt64(high.ExecuteScalar()) != next) throw new InvalidDataException("Progress sequence differs");
+        Execute(db, null, "UPDATE __r95_account_schema SET phase='progress_verified' WHERE id=1 AND phase='copying'");
+        JsonFiles.Create(receipt, new { State = "progress_verified", Schema = schema, Scope = CharacterProgressSchema.Scope, PhysicalRevision = 2,
+            package.SourceSha256, MappingSha256 = CharacterProgressSchema.MappingSha256, Tables = results, SourceSequence = sequence, NextId = next,
+            MaxAccountBytes = CharacterProgressSchema.MaxAccountBytes, FullGameCompatible = false });
+        Program.Print(new { State = "progress_verified", Tables = results.Count, Rows = results.Sum(t => t.Rows), Scope = CharacterProgressSchema.Scope });
+    }
+    static void Execute(MySqlConnection db, MySqlTransaction? tx, string sql)
+    { using var command = db.CreateCommand(); command.Transaction = tx; command.CommandText = sql; command.ExecuteNonQuery(); }
+}

@@ -50,19 +50,20 @@ public static class ServerApplication
             Console.WriteLine(ServerCommand.Usage);
             return 0;
         }
-        if (command.Kind is ServerCommandKind.AccountStorageTest or ServerCommandKind.CharacterDirectoryTest)
+        if (command.Kind is ServerCommandKind.AccountStorageTest or ServerCommandKind.CharacterDirectoryTest or ServerCommandKind.CharacterProgressTest)
         {
             try
             {
                 string? config = command.Arguments.Length == 0 ? null : command.Arguments[0];
-                if (command.Kind == ServerCommandKind.CharacterDirectoryTest) await CharacterDirectoryStorageTests.RunAsync(config);
+                if (command.Kind == ServerCommandKind.CharacterProgressTest) await CharacterProgressStorageTests.RunAsync(config);
+                else if (command.Kind == ServerCommandKind.CharacterDirectoryTest) await CharacterDirectoryStorageTests.RunAsync(config);
                 else await AccountStorageProviderTests.RunAsync(config);
                 return 0;
             }
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 // 驱动异常可能含配置或SQL参数；此诊断入口只输出分类和合成断言信息。
-                Console.Error.WriteLine(JsonSerializer.Serialize(new { State = command.Kind == ServerCommandKind.CharacterDirectoryTest ? "character_directory_failed" : "account_storage_failed", Type = error.GetType().Name,
+                Console.Error.WriteLine(JsonSerializer.Serialize(new { State = command.Kind switch { ServerCommandKind.CharacterDirectoryTest => "character_directory_failed", ServerCommandKind.CharacterProgressTest => "character_progress_failed", _ => "account_storage_failed" }, Type = error.GetType().Name,
                     Assertion = error is InvalidOperationException ? error.Message : null,
                     ProviderCode = error is Microsoft.Data.Sqlite.SqliteException sqlite ? (int?)sqlite.SqliteExtendedErrorCode :
                         error is MySqlConnector.MySqlException maria ? maria.Number : null,

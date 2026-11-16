@@ -32,4 +32,8 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 
 `import-character-directory`从同一冻结数据包迁入新的`r95_directory_<run id>`。仅接受v214已知角色DDL、42个源列与三组源身份唯一键，保留全部源值/rowid、JSON文本、可空返回位置、名称NOCASE和account BINARY语义。目标`character_directory_only`另带物理revision、来源、映射、phase及原sequence；数据回读、触发器和下一ID核对后才写`directory_verified`及receipt。DDL与数据不是整批事务；中途失败保留隔离目标，不覆盖旧schema或自动续写。目录本身没有子表，完整角色创建/进度、资产外键和原库存版本触发器尚未在此范围实现。
 
+`import-character-progress`提供独立`r95_progress_<run id>`六表候选，范围为账号、角色头、角色/账号已完成任务、技能及活动主线任务。按原依赖迁入，外键始终开启；真实复合FK保护角色/账号归属。全部列及源rowid逐值回读一致后恢复角色高水位、安装ID检查，最后才写physical revision 2、character_progress_only与progress_verified。四张子表的源隐式rowid使用独立AUTO_INCREMENT行键保全，不改变原业务主键。
+
+账号键为完整VARBINARY(192)，依据现有64个UTF-16单元合法接口。导入前逐值检查，超限源拒绝且不丢弃/截断；扩大接口或迁入超限存量需另定profile。活动接取ID的源部分索引映射为生成的完整二进制键，全零GUID豁免；NULL、NUL后缀、原始文本与整数边界分别保留。legacy account_only与character_directory_only候选不被原地升级或覆盖。完整仓储、其它物理schema与GM仍未兼容，不能用此候选启动全游戏。
+
 源码及发布程序遵循仓库[第三方声明](../../THIRD-PARTY-NOTICES.md)。Linux发布在本机执行，目标只运行已构建产物。后续最终schema、存储适配与切换边界见[迁移设计](../../Docs/开发/MariaDB迁移设计.md)。
