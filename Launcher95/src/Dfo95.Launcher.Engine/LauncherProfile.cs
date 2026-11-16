@@ -14,7 +14,19 @@ public sealed record LauncherProfile(string ClientDirectory, string GameHost, in
         return NativePort is < 1 or > 65535 || WebPort is < 1 or > 65535 ? "Native或网页端口无效。" : PluginSelection95.Validate(EnabledPlugins);
     }
 }
-public sealed record WorkspacePolicy(string ClientRoot, string WorkspaceId, Dictionary<string,string> BinarySha256, string[] DisplayNpks);
+public sealed record WorkspacePolicy(string ClientRoot, string WorkspaceId, Dictionary<string,string> BinarySha256, string[] DisplayNpks,
+    bool ColocatedClient = false)
+{
+    // 仅显式整合包模式在Host边界展开“.”；不放宽下层的绝对路径与目录身份校验。
+    public WorkspacePolicy ResolveForHost(string policyPath, string hostDirectory)
+    {
+        if (!ColocatedClient) return this;
+        string root = Path95.Canonical(hostDirectory);
+        if (ClientRoot != "." || !Path95.Same(Path.GetDirectoryName(Path.GetFullPath(policyPath))!, root))
+            throw new LauncherFailure("workspace_required", "请将登录器、策略与客户端放在同一目录。");
+        return this with { ClientRoot = root };
+    }
+}
 public sealed record PreparationReport(bool Ready, string Message, string? ProfileIdentity = null);
 public sealed record RegistrationReport(bool Created, string Code, string Message);
 public sealed record PasswordChangeReport(bool Changed, string Message);

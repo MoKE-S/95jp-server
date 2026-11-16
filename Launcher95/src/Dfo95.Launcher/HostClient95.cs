@@ -12,12 +12,13 @@ public sealed class HostClient95
     private int _id;
     public bool IsRunning => _process is { HasExited: false };
     internal readonly JsonSerializerOptions Json = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-    public void Start(string policy)
+    public void Start(string policy, string? clientRoot = null)
     {
         var exe = Path.Combine(AppContext.BaseDirectory, "Dfo95.Launcher.Host.exe");
         var info = new ProcessStartInfo(exe) { WorkingDirectory = AppContext.BaseDirectory, UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
             RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false), StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8 };
         info.ArgumentList.Add("--policy"); info.ArgumentList.Add(policy);
+        if (clientRoot is not null) { info.ArgumentList.Add("--client-root"); info.ArgumentList.Add(clientRoot); }
         _process = Process.Start(info) ?? throw new IOException("后台未启动。");
         _ = DrainDiagnostics(_process);
     }

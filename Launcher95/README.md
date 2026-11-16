@@ -51,15 +51,21 @@ dotnet run --project tests/LoginFlow -c Release -- ./out/login-fixture
 
 ## 单EXE发行与缓存
 
-维护者准备实际工作区部署配置后，运行：
+生成玩家分发用单EXE：
 
 ```powershell
-./Build-Single.ps1 -DeploymentDirectory C:/Private/Launcher95 -OutputDirectory ./out/single
+./Build-Single.ps1 -OutputDirectory ./out/single
 ```
 
 分发 `魔界大战95登录器.exe` 一个文件即可，包含Windows x64登录器/私有Host/.NET运行时。游戏客户端另行提供。外壳使用Windows自带.NET Framework；不要求另装.NET 10。
 
+分发包不内嵌开发机的客户端绝对路径或固定旧指纹。启动优先找单EXE所在的完整客户端；其次找相对的“魔界大战95客户端/client/客户端”子目录或兄弟目录，再读玩家保存的选择。找不到时可点“更改”选择完整客户端。只检查这些有限位置，不全盘扫描。
+
+选定后读取客户端自己的launcher-settings.json、workspace-policy.json及.95-rebuild-workspace.json。支持L95-09的显式colocatedClient/schema2可移动合同；缓存里的Host通过所选客户端根绑定“.”，不把它解释成缓存目录。原绝对目标、workspaceId、alias、文件指纹/Read租约和owner检查保留，不现场生成一套策略来信任未知DLL。玩家更改选择前先等当前操作完成，原Host确认空闲退出后才换目标。选择按相对位置保存到个人user目录，游戏文件和策略不改写。
+
 程序包首次使用展开到 `%LOCALAPPDATA%/MoJie95/Launcher/cache/<包身份>`；同一程序包反复打开或移动EXE都复用该目录，不再展开。正常只保留当前及最近一个旧版本，使用中的版本由租约及实际进程身份保护，退出后下次清理。未完成的本程序解包目录可回收；不清理其它程序目录。
+
+客户端定位定点用例为 `tests/ClientBinding/Run.ps1`；可选参数ReadOnlyClientDirectory只读核八插件，不prepare/launch/stop真实游戏。原schema1/schema2身份合同用例为 `dotnet run --project tests/Colocated -c Release`。
 
 账号偏好和公告保存在独立的 `%LOCALAPPDATA%/MoJie95/Launcher/user`，不随版本缓存清理。记住账号仅保存账号，不保存密码；公告 `launcher-news.json` 提供综合/更新/指南和可选date，正文为纯文本，修改后可在公告中心重新读取。所有个人文件/实际部署文件禁止提交。
 
