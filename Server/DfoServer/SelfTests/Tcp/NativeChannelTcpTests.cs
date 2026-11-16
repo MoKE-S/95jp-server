@@ -12,6 +12,7 @@ internal static class NativeChannelTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        await NativeFrameTests.RunAsync();
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "native-channel"), resources: resources);
         await fixture.StartAsync(packetCapture: true);
         using var main = Open(fixture, "nativea");

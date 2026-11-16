@@ -14,6 +14,8 @@ internal static class RaidCreateTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        // 本次改动请求归属：复用原聚合/跨频道/旧owner/期限规则，避免为非零字段放宽身份。
+        RaidMemberTests.RunCore();
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "raid-create"), resources: resources);
         await fixture.StartAsync();
         var endpoints = ChannelTcpTests.Endpoints(fixture);
@@ -80,6 +82,20 @@ internal static class RaidCreateTcpTests
                     "普雷原生菜单查询准确返回对方当前团或未入团，保持真实服频道身份");
             }
             CheckPeer(peer, guest, 0, 0, 0);
+            // 普雷现场CMD10的连接数据63，原生接受CMD11为0；该字段不是请求ID回显。
+            peer.Send(10, Build(w => { w.Write(guest.Id); w.Write((byte)10); w.Write(63u);
+                w.Write((ushort)4584); w.Write(0u); }));
+            Bytes(AntonRaidTcpTests.Until(peer, 1, 10).Body, [1], "现场非零数据的普雷邀请已登记");
+            That(U32(AntonRaidTcpTests.Until(guest, 0, 7).Body, 3) == 63, "邀请通知保留发起方数据63");
+            guest.Send(11, Build(w => { w.Write(peer.Id); w.Write((byte)10); w.Write(0u); }));
+            Bytes(AntonRaidTcpTests.Until(guest, 1, 11).Body,
+                Build(w => { w.Write((byte)1); w.Write(peer.Id); w.Write((byte)10); }),
+                "普雷接受连接数据0可匹配原63邀请，不误报对方退出游戏");
+            That(U32(AntonRaidTcpTests.Until(peer, 0, 8).Body, 3) == 0, "接受通知携带回应方数据0");
+            CheckPeer(peer, guest, key, id, 2);
+            guest.Send(665, Build(w => w.Write(guest.Id)));
+            Bytes(AntonRaidTcpTests.Until(guest, 1, 665).Body, [1, 0], "现场向量后正常退出原攻坚队");
+            AntonRaidTcpTests.Drain(peer); AntonRaidTcpTests.Drain(guest);
             CheckPeer(guest, peer, key, id, 1);
             peer.Send(891, [server, (byte)guest.Id, (byte)(guest.Id >> 8), 42]);
             That(AntonRaidTcpTests.Until(peer, 1, 891).Body is [0, ..], "倒置的服频道不能被宽松兼容成合法目标");
@@ -171,7 +187,13 @@ internal static class RaidCreateTcpTests
             captain.Send(891, [server, (byte)recruit.Id, (byte)(recruit.Id >> 8), channel]);
             That(AntonRaidTcpTests.Until(captain, 1, 891).Body is [0, ..], "四团倒置的服频道均拒绝：" + raidType);
             Check(captain, recruit, 0, 0, 0);
-            captain.Send(10, Build(w => { w.Write(recruit.Id); w.Write((byte)10); w.Write(0u); w.Write((ushort)0); w.Write(0u); }));
+            captain.Send(10, Build(w => { w.Write(recruit.Id); w.Write((byte)10); w.Write(63u); w.Write((ushort)4584); w.Write(0u); }));
+            Bytes(AntonRaidTcpTests.Until(captain, 1, 10).Body, [1], "四团非零邀请先走普通拒绝：" + raidType);
+            That(U32(AntonRaidTcpTests.Until(recruit, 0, 7).Body, 3) == 63, "四团邀请保留发起方非零数据：" + raidType);
+            recruit.Send(11, Build(w => { w.Write(captain.Id); w.Write((byte)10); w.Write(0u); w.Write((ushort)0x85); }));
+            Bytes(AntonRaidTcpTests.Until(captain, 1, 11).Body, [0, 133, 0, 10], "四团自然拒绝可处理非零邀请：" + raidType);
+            Check(captain, recruit, 0, 0, 0);
+            captain.Send(10, Build(w => { w.Write(recruit.Id); w.Write((byte)10); w.Write(63u); w.Write((ushort)4584); w.Write(0u); }));
             Bytes(AntonRaidTcpTests.Until(captain, 1, 10).Body, [1], "四团查询后仍通过原10邀请：" + raidType);
             That(AntonRaidTcpTests.Until(recruit, 0, 7).Body is [_, _, 10, ..], "四团收到真实mode10邀请：" + raidType);
             recruit.Send(11, Build(w => { w.Write(captain.Id); w.Write((byte)10); w.Write(0u); }));
@@ -179,6 +201,18 @@ internal static class RaidCreateTcpTests
             That(AntonRaidTcpTests.Until(captain, 0, 8).Body is [_, _, 10, ..], "四团团长收到接受通知：" + raidType);
             Check(captain, recruit, key, captain.Id, 2);
             Check(recruit, captain, key, captain.Id, 2);
+            recruit.Send(665, Build(w => w.Write(recruit.Id)));
+            Bytes(AntonRaidTcpTests.Until(recruit, 1, 665).Body, [1, 0], "四团正常离团后允许反向申请：" + raidType);
+            AntonRaidTcpTests.Drain(captain); AntonRaidTcpTests.Drain(recruit);
+            recruit.Send(10, Build(w => { w.Write(captain.Id); w.Write((byte)10); w.Write(17u); w.Write((ushort)0); w.Write(0u); }));
+            Bytes(AntonRaidTcpTests.Until(recruit, 1, 10).Body, [1], "四团散人非零数据向团长申请：" + raidType);
+            That(U32(AntonRaidTcpTests.Until(captain, 0, 7).Body, 3) == 17, "申请通知保留申请者数据：" + raidType);
+            captain.Send(11, Build(w => { w.Write(recruit.Id); w.Write((byte)10); w.Write(9u); }));
+            Bytes(AntonRaidTcpTests.Until(captain, 1, 11).Body,
+                Build(w => { w.Write((byte)1); w.Write(recruit.Id); w.Write((byte)10); }),
+                "四团不同回应数据仍只接受原申请者：" + raidType);
+            That(U32(AntonRaidTcpTests.Until(recruit, 0, 8).Body, 3) == 9, "接受申请通知保留回应方数据：" + raidType);
+            Check(captain, recruit, key, captain.Id, 2);
             That(fixture.Snapshot() == saved, "四团查询、错误定位恢复及招募不写玩家资产：" + raidType);
         }
     }

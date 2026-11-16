@@ -8,6 +8,7 @@ internal static class NativePeerConnectionTests
 {
     public static void RunCore()
     {
+        NativeFragmentTests.RunCore();
         int before = Count;
         // 匹配客户端产生的双向UDP0记录；无关联token、地址或玩家凭据。
         byte[] first = Convert.FromHexString("02c20000000c000000000000c9c74b84cdad8d4dcd");

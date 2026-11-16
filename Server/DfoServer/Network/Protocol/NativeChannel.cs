@@ -91,14 +91,21 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
         log.Write("native_associated", new { Connection = connection.Id, GameConnection = lease.Context.Id,
             lease.Context.Owner.Generation });
         bool unimplementedLogged = false;
+        bool fragmentRecoveryLogged = false;
         while (!lifetime.IsCancellationRequested)
         {
             if (packet.Association != lease.Entry.Token)
                 throw new InvalidDataException("Native association changed");
             connection.CaptureNative(packet.WireLength, packet.Body.Length);
+            if (packet.CachedFragmentRecovered && !fragmentRecoveryLogged)
+            {
+                log.Write("native_cached_fragment_recovered", new { Connection = connection.Id,
+                    GameConnection = lease.Context.Id, Length = packet.Body.Length });
+                fragmentRecoveryLogged = true;
+            }
             if (await RelayAsync(packet, lease))
             {
-                packet = await NativeFrame.ReadAsync(connection.Stream, lifetime.Token);
+                packet = await NativeFrame.ReadAsync(connection.Stream, lifetime.Token, lease.Entry.Token);
                 continue;
             }
             await lease.Context.CommandGate.WaitAsync(lifetime.Token);
@@ -119,7 +126,7 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
                 }
             }
             finally { lease.Context.CommandGate.Release(); }
-            packet = await NativeFrame.ReadAsync(connection.Stream, lifetime.Token);
+            packet = await NativeFrame.ReadAsync(connection.Stream, lifetime.Token, lease.Entry.Token);
         }
     }
 

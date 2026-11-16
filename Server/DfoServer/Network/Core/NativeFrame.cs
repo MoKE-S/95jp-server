@@ -7,6 +7,7 @@ namespace DfoServer.Network;
 internal sealed record NativePacket(uint Association, uint Route, byte[] Body, int WireLength)
 {
     public ushort Kind { get; init; } = 1;
+    public bool CachedFragmentRecovered { get; init; }
 }
 
 internal static class NativeFrame
@@ -14,11 +15,20 @@ internal static class NativeFrame
     const int HeaderLength = 13;
     const int MaximumBodyLength = ushort.MaxValue;
 
-    public static NativePacket Parse(ReadOnlySpan<byte> frame)
+    public static NativePacket Parse(ReadOnlySpan<byte> frame, uint? establishedSource = null)
     {
         if (frame.Length < HeaderLength || frame.Length > ushort.MaxValue ||
             BinaryPrimitives.ReadUInt16LittleEndian(frame) > 1 ||
-            BinaryPrimitives.ReadUInt16LittleEndian(frame[2..]) != frame.Length || frame[12] > 1)
+            BinaryPrimitives.ReadUInt16LittleEndian(frame[2..]) != frame.Length)
+            throw new InvalidDataException("Invalid native frame bounds");
+        if (establishedSource is { } source &&
+            (BinaryPrimitives.ReadUInt32LittleEndian(frame[4..]) != source || frame[12] > 1))
+        {
+            if (RecoverCachedFragment(frame, source) is { } recovered)
+                return recovered;
+            throw new InvalidDataException("Native association changed or invalid cached fragment");
+        }
+        if (frame[12] > 1)
             throw new InvalidDataException("Invalid native frame bounds");
         byte[] body;
         if (frame[12] == 0)
@@ -46,8 +56,81 @@ internal static class NativeFrame
             if ((b << 16 | a) != BinaryPrimitives.ReadUInt32BigEndian(compressed[^4..]))
                 throw new InvalidDataException("Invalid native zlib checksum");
         }
-        return new(BinaryPrimitives.ReadUInt32LittleEndian(frame[4..]),
-            BinaryPrimitives.ReadUInt32LittleEndian(frame[8..]), body, frame.Length) { Kind = BinaryPrimitives.ReadUInt16LittleEndian(frame) };
+        uint association = BinaryPrimitives.ReadUInt32LittleEndian(frame[4..]);
+        uint route = BinaryPrimitives.ReadUInt32LittleEndian(frame[8..]);
+        byte[]? appended = establishedSource == association ? RecoverAppendedFragment(body, association, route) : null;
+        return new(association, route, appended ?? body, frame.Length)
+        {
+            Kind = BinaryPrimitives.ReadUInt16LittleEndian(frame),
+            CachedFragmentRecovered = appended is not null
+        };
+    }
+
+    static byte[]? RecoverAppendedFragment(byte[] body, uint source, uint route)
+    {
+        // 03DA0F60的缓存追加分支保留了旧13B头。只在已确认的记录边界核对同一source/route，
+        // 且余下恰好一条完整分片时移除冗余头；不扫描正文、不删任何可靠记录或序列。
+        int at = 0, records = 0;
+        while (at < body.Length && records++ < 256)
+        {
+            var tail = body.AsSpan(at);
+            if (tail.Length >= HeaderLength + 15 && BinaryPrimitives.ReadUInt16LittleEndian(tail) <= 1 &&
+                BinaryPrimitives.ReadUInt32LittleEndian(tail[4..]) == source &&
+                BinaryPrimitives.ReadUInt32LittleEndian(tail[8..]) == route && tail[12] == 0)
+            {
+                try
+                {
+                    int length = Parsers.NativeGameplayRecords.FragmentLength(tail[HeaderLength..]);
+                    if (HeaderLength + length == tail.Length)
+                    {
+                        byte[] normalized = new byte[at + length];
+                        body.AsSpan(0, at).CopyTo(normalized);
+                        tail[HeaderLength..].CopyTo(normalized.AsSpan(at));
+                        return normalized;
+                    }
+                }
+                catch (InvalidDataException) { }
+            }
+            int next;
+            if (tail.Length >= 8 && tail[0] == 0 && tail[1] <= 7)
+                next = 8 + (tail[6] >> 3);
+            else if (tail.Length >= 9 && tail[0] is 1 or 2 && tail[7] <= 7)
+                next = 9 + BinaryPrimitives.ReadUInt16LittleEndian(tail[5..]);
+            else if (tail.Length >= 15 && tail[0] == 8)
+            {
+                try { next = Parsers.NativeGameplayRecords.FragmentLength(tail); }
+                catch (InvalidDataException) { return null; }
+            }
+            else return null;
+            if (next > tail.Length) return null;
+            at += next;
+        }
+        return null;
+    }
+
+    static NativePacket? RecoverCachedFragment(ReadOnlySpan<byte> frame, uint source)
+    {
+        // 03DA0B20先写确认位图再复制缓存整帧，03DA4630只重写外层0/2/8，造成原头移位。
+        // 仅已绑定租约可恢复这一种kind8形状；不扫描猜边界，不借不完整确认前缀伪造ACK。
+        if (source == 0 || frame.Length > Parsers.NativeGameplayRecords.MaximumLength + HeaderLength ||
+            BinaryPrimitives.ReadUInt16LittleEndian(frame) != 1 || frame[6] > 245)
+            return null;
+        int prefix = 8 + (frame[6] >> 3);
+        int bodyOffset = prefix + HeaderLength;
+        uint route = BinaryPrimitives.ReadUInt32LittleEndian(frame[8..]);
+        if (route == 0 || bodyOffset >= frame.Length ||
+            BinaryPrimitives.ReadUInt32LittleEndian(frame[(prefix + 4)..]) != source ||
+            BinaryPrimitives.ReadUInt32LittleEndian(frame[(prefix + 8)..]) != route || frame[prefix + 12] != 0)
+            return null;
+        var body = frame[bodyOffset..];
+        try
+        {
+            if (Parsers.NativeGameplayRecords.FragmentLength(body) != body.Length)
+                return null;
+        }
+        catch (InvalidDataException) { return null; }
+        // 缓存头前四字节在原发送函数中尚未完整赋值，不把栈残值解释成kind/长度。
+        return new(source, route, body.ToArray(), frame.Length) { CachedFragmentRecovered = true };
     }
 
     public static byte[] Build(uint source, uint destination, ReadOnlySpan<byte> body)
@@ -63,18 +146,18 @@ internal static class NativeFrame
         return frame;
     }
 
-    public static async Task<NativePacket> ReadAsync(Stream stream, CancellationToken stop)
+    public static async Task<NativePacket> ReadAsync(Stream stream, CancellationToken stop, uint? establishedSource = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop);
         timeout.CancelAfter(TimeSpan.FromSeconds(90));
         byte[] head = new byte[HeaderLength];
         await stream.ReadExactlyAsync(head, timeout.Token);
         int length = BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(2));
-        if (length < HeaderLength || BinaryPrimitives.ReadUInt16LittleEndian(head) > 1 || head[12] > 1)
+        if (length < HeaderLength || BinaryPrimitives.ReadUInt16LittleEndian(head) > 1 || establishedSource is null && head[12] > 1)
             throw new InvalidDataException("Invalid native frame bounds");
         byte[] frame = new byte[length];
         head.CopyTo(frame, 0);
         await stream.ReadExactlyAsync(frame.AsMemory(HeaderLength), timeout.Token);
-        return Parse(frame);
+        return Parse(frame, establishedSource);
     }
 }
