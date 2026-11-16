@@ -1,0 +1,1 @@
+<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><TargetFramework>net10.0-windows</TargetFramework></PropertyGroup><ItemGroup><ProjectReference Include="../Dfo95.Runtime.Core/Dfo95.Runtime.Core.csproj" /></ItemGroup></Project>

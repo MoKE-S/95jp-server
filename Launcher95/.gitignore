@@ -1,0 +1,7 @@
+**/bin/
+**/obj/
+out/
+launcher-user.json
+launcher-settings.json
+workspace-policy.json
+*.pdb

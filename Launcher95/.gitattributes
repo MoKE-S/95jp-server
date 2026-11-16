@@ -1,0 +1,4 @@
+# 保留重建输入的源码和嵌入式 INI 字节，避免检出时改变资源内容。
+src/** -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+Directory.Build.props -text
+LICENSE -text

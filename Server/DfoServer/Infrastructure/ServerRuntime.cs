@@ -1177,7 +1177,9 @@ internal static class ServerRuntime
                 registrationFailure: errorType => log.Write("account_registration_failed", new { ErrorType = errorType }),
                 updateAccount: (account, revision, digest, disabled) => accounts.UpdateNativeAccount(owners, account, revision, digest, disabled),
                 verifyAccount: accounts.VerifyNativeCredentials,
-                verificationFailure: errorType => log.Write("account_verification_failed", new { ErrorType = errorType }));
+                verificationFailure: errorType => log.Write("account_verification_failed", new { ErrorType = errorType }),
+                changePassword: (account, currentDigest, newDigest) => accounts.ChangeNativePassword(owners, account, currentDigest, newDigest),
+                passwordChangeFailure: errorType => log.Write("account_password_change_failed", new { ErrorType = errorType }));
         // 两个管理入口任一退出或失败都取消整个实例，与其他监听一致。
         // 决斗维护也使用此生命周期；关闭两个GM入口时仍须配对及回收预约。
         Func<PacketCapture?, CancellationToken, Task> management = RunManagement;

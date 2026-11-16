@@ -1,0 +1,30 @@
+{
+  "clientRoot": "C:/Games/MoJie95",
+  "workspaceId": "REPLACE_WITH_OWN_WORKSPACE_ID",
+  "binarySha256": {
+    "ARAD.exe": "REPLACE_WITH_VERIFIED_SHA256",
+    "ARADbase.dll": "REPLACE_WITH_VERIFIED_SHA256",
+    "95JP.dll": "REPLACE_WITH_VERIFIED_SHA256",
+    "DisplayCompat.dll": "REPLACE_WITH_VERIFIED_SHA256",
+    "GameNative.dll": "REPLACE_WITH_VERIFIED_SHA256",
+    "MultiInstance.dll": "REPLACE_WITH_VERIFIED_SHA256",
+    "AutoFire.dll": "REPLACE_WITH_VERIFIED_SHA256",
+    "ARAD.exe.manifest": "REPLACE_WITH_VERIFIED_SHA256",
+    "SupportCompanion.dll": "REPLACE_WITH_VERIFIED_SHA256",
+    "CharacterScore.dll": "REPLACE_WITH_VERIFIED_SHA256",
+    "95Helper.dll": "REPLACE_WITH_VERIFIED_SHA256",
+    "DpsMeter.dll": "REPLACE_WITH_VERIFIED_SHA256"
+  },
+  "displayNpks": [
+    "displaycompat-swordman-original-avatar.npk",
+    "displaycompat-swordman-original-equipment.npk",
+    "displaycompat-swordman-modern-avatar.npk",
+    "displaycompat-swordman-modern-equipment.npk",
+    "displaycompat-fighter-original-avatar.npk",
+    "displaycompat-fighter-original-equipment.npk",
+    "displaycompat-fighter-modern-avatar.npk",
+    "displaycompat-fighter-modern-equipment.npk",
+    "displaycompat-map-native.npk",
+    "displaycompat-map-wide.npk"
+  ]
+}

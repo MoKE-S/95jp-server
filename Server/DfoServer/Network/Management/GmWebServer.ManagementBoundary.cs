@@ -74,7 +74,7 @@ internal static partial class GmWebServer
                 string? origin = context.Request.Headers.Origin;
                 bool geometryQuery = clientPages && HttpMethods.IsPost(context.Request.Method) && context.Request.Path == GeometryBatchRoute;
                 bool registration = clientPages && HttpMethods.IsPost(context.Request.Method) &&
-                    (context.Request.Path == AccountRegistrationRoute || context.Request.Path == AccountVerificationRoute);
+                    (context.Request.Path == AccountRegistrationRoute || context.Request.Path == AccountVerificationRoute || context.Request.Path == PlayerPasswordRoute);
                 if ((!geometryQuery && context.Request.Headers[registration ? "X-95-Account-Request" : "X-GM-Request"] != "1") ||
                     origin is not null && origin != "http://" + context.Request.Host.Value)
                 {
