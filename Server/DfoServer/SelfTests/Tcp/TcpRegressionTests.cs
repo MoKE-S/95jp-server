@@ -7,6 +7,14 @@ internal static class TcpRegressionTests
 {
     static readonly (string Name, Func<ServerOptions, string, TcpTestResources, Task> Run)[] Groups =
     [
+        ("support-companions", async (_, _, resources) =>
+        {
+            ServerDefaultsUpgradeTests.RunCore();
+            SupportCompanionTests.Run(resources.Archive);
+            DungeonMonsterPlanTests.Run(resources.Archive);
+            SinglePlayerDungeonRunTests.Run(resources.Archive);
+            await GmWebServerTests.RunAsync();
+        }),
         ("auction-buy-mail", (_, _, _) =>
         {
             AuctionReplyTests.Run();
@@ -41,6 +49,7 @@ internal static class TcpRegressionTests
         ("fiendwar-facility-rules", (_, _, resources) => FiendwarBattlefieldTests.RunFacilitiesAsync(resources.Archive)),
         ("fiendwar-neutral-rules", (_, _, resources) =>
         {
+            FiendwarResourceTests.RunCore();
             FiendwarBattlefieldTests.RunNeutralRules(resources.Archive);
             return Task.CompletedTask;
         }),
@@ -685,6 +694,7 @@ internal static class TcpRegressionTests
             DungeonSettlementTests.RunGuildDungeonStorage(resources.Archive);
             return Task.CompletedTask;
         }),
+        ("strongway2019-event", (_, _, resources) => { Strongway2019RewardTests.EventClaims(); Strongway2019RewardTests.EventResources(resources.Archive, resources.ItemResources); return Task.CompletedTask; }),
         ("database-schema", (_, _, _) => { DatabaseSchemaTests.Run(); return Task.CompletedTask; }),
         ("notice-storage", (_, _, _) => { ClientSettingsStoreTests.SeenNoticeStorage(); return Task.CompletedTask; }),
         ("notice", SeenNoticeTcpTests.RunAsync),
@@ -847,6 +857,7 @@ internal static class TcpRegressionTests
     // 自测已有的定向入口和全量普查按需运行，完整 TCP 只执行网络集成。
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
+        "support-companions",
         "pumpkinball-amplifier",
         "party-peer-connection",
         "auction-buy-mail",

@@ -108,6 +108,12 @@ public sealed partial class AuthenticationService : ILoginAuthenticator
     static byte[] Hash(string password, ReadOnlySpan<byte> salt, int iterations) =>
         Rfc2898DeriveBytes.Pbkdf2(password, salt, iterations, HashAlgorithmName.SHA256, HashSize);
 
+    internal PasswordCredential CreateCredential(string password)
+    {
+        ValidatePassword(password);
+        return Derive(password);
+    }
+
     static string Normalize(string account)
     {
         if (string.IsNullOrWhiteSpace(account) || account.Length > 64)
