@@ -80,7 +80,7 @@ internal static partial class AntonRaidTcpTests
                         if (ReferenceEquals(peer, entrant) && packet.Opcode == 591 && U32(packet.Body, 4) == 3)
                             complete |= ReadMembers(packet.Body, 8).Length == index + 1;
                         if (ReferenceEquals(peer, observer) && packet.Opcode == 593)
-                            removed |= packet.Body.Length == 3 && packet.Body[0] == 1 && U16(packet.Body, 1) == entrant.Id;
+                            removed |= RaidPanelTests.ReadWaitingChange(packet.Body) == (false, entrant.Id, (byte?)null, 0);
                     });
                 That(complete && removed, "新成员收到完整成员表，候战订阅者收到移除");
                 if (index == 8)
@@ -379,7 +379,7 @@ internal static partial class AntonRaidTcpTests
             $"只允许已知旁路通知，实际{packet.Kind}/{packet.Opcode}");
         if (packet.Opcode == 591 && U32(packet.Body, 4) == 3) ReadMembers(packet.Body, 8);
         if (packet.Opcode == 592) That(packet.Body.Length == 2 + 3 * U16(packet.Body), "候战列表完整u16数量及条目");
-        if (packet.Opcode == 593) That(packet.Body.Length == (packet.Body[0] == 0 ? 4 : 3), "候战增删字段完整");
+        if (packet.Opcode == 593) RaidPanelTests.ReadWaitingChange(packet.Body);
         if (packet.Opcode == 598) That(packet.Body.Length == 4 + 5 * U32(packet.Body), "598完整费用状态快照读宽");
     }
     internal static (ushort Leader, (ushort Character, byte Squad)[] Members) Information(TcpPeer peer, uint key, byte mode)
