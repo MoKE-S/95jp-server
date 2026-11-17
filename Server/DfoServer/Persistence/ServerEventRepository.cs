@@ -4,9 +4,9 @@ using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
 
-internal sealed class ServerEventRepository(string path) : IServerEventStore
+internal sealed class ServerEventRepository(AccountDatabase database) : IServerEventStore
 {
-    readonly SqliteGameDatabase database = new(path);
+    public ServerEventRepository(string path) : this(new SqliteAccountDatabase(path)) { }
 
     public ServerEventSchedule Read(ushort eventId)
     {
@@ -20,7 +20,7 @@ internal sealed class ServerEventRepository(string path) : IServerEventStore
         if (eventIds.Distinct().Count() != eventIds.Count || eventIds.Any(id => !ServerEventService.IsRegistered(id)))
             throw new InvalidDataException("默认活动必须来自真实业务白名单");
         using var db = database.Open();
-        using var write = db.BeginWrite("ServerEventRepository.ResetDefaults");
+        using var write = database.BeginWrite(db, "ServerEventRepository.ResetDefaults");
         using var tx = write.Transaction;
         foreach (ushort id in eventIds)
         {
@@ -29,12 +29,12 @@ internal sealed class ServerEventRepository(string path) : IServerEventStore
             if (before is { StartsAt: null, EndsAt: null, OverrideActive: true }) continue;
             using var command = db.CreateCommand();
             command.Transaction = tx;
-            command.CommandText = """
-                INSERT INTO server_events(event_id,revision,starts_at,ends_at,override_active) VALUES($id,$next,NULL,NULL,1)
-                ON CONFLICT(event_id) DO UPDATE SET revision=$next,starts_at=NULL,ends_at=NULL,override_active=1
-                """;
-            command.Parameters.AddWithValue("$id", id);
-            command.Parameters.AddWithValue("$next", checked(before.Revision + 1));
+            command.CommandText = (db is SqliteConnection ? """
+                INSERT INTO server_events(event_id,revision,starts_at,ends_at,override_active) VALUES(@id,@next,NULL,NULL,1)
+                ON CONFLICT(event_id) DO UPDATE SET revision=@next,starts_at=NULL,ends_at=NULL,override_active=1
+                """ : "UPDATE server_events SET revision=@next,starts_at=NULL,ends_at=NULL,override_active=1 WHERE event_id=@id; INSERT INTO server_events(event_id,revision,starts_at,ends_at,override_active) SELECT @id,@next,NULL,NULL,1 WHERE NOT EXISTS(SELECT 1 FROM server_events WHERE event_id=@id)");
+            AccountDatabase.Bind(command, "@id", id);
+            AccountDatabase.Bind(command, "@next", checked(before.Revision + 1));
             command.ExecuteNonQuery();
         }
         tx.Commit();
@@ -53,19 +53,19 @@ internal sealed class ServerEventRepository(string path) : IServerEventStore
             return expected;
         if (expected.Revision == long.MaxValue)
             throw new InvalidDataException("活动配置版本已耗尽");
-        using var write = db.BeginWrite("ServerEventRepository.Save", deferred: true);
+        using var write = database.BeginWrite(db, "ServerEventRepository.Save", deferred: true);
         using var tx = write.Transaction;
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.EventId);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
-        command.Parameters.AddWithValue("$next", checked(expected.Revision + 1));
-        command.Parameters.AddWithValue("$start", (object?)desired.StartsAt ?? DBNull.Value);
-        command.Parameters.AddWithValue("$end", (object?)desired.EndsAt ?? DBNull.Value);
-        command.Parameters.AddWithValue("$override", desired.OverrideActive is { } active ? active ? 1 : 0 : DBNull.Value);
+        AccountDatabase.Bind(command, "@id", expected.EventId);
+        AccountDatabase.Bind(command, "@revision", expected.Revision);
+        AccountDatabase.Bind(command, "@next", checked(expected.Revision + 1));
+        AccountDatabase.Bind(command, "@start", (object?)desired.StartsAt ?? DBNull.Value);
+        AccountDatabase.Bind(command, "@end", (object?)desired.EndsAt ?? DBNull.Value);
+        AccountDatabase.Bind(command, "@override", desired.OverrideActive is { } active ? active ? 1 : 0 : DBNull.Value);
         command.CommandText = expected.Revision == 0
-            ? "INSERT INTO server_events(event_id,revision,starts_at,ends_at,override_active) VALUES($id,$next,$start,$end,$override) ON CONFLICT DO NOTHING"
-            : "UPDATE server_events SET revision=$next,starts_at=$start,ends_at=$end,override_active=$override WHERE event_id=$id AND revision=$revision";
+            ? (db is SqliteConnection ? "INSERT INTO server_events(event_id,revision,starts_at,ends_at,override_active) VALUES(@id,@next,@start,@end,@override) ON CONFLICT DO NOTHING" : "INSERT INTO server_events(event_id,revision,starts_at,ends_at,override_active) SELECT @id,@next,@start,@end,@override WHERE NOT EXISTS(SELECT 1 FROM server_events WHERE event_id=@id)")
+            : "UPDATE server_events SET revision=@next,starts_at=@start,ends_at=@end,override_active=@override WHERE event_id=@id AND revision=@revision";
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("活动配置已改变，请重新读取");
         var committed = Read(db, tx, expected.EventId);

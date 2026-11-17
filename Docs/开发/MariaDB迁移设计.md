@@ -232,6 +232,14 @@ GM以r11源码、实际桥DLL、固定证书和配置为输入。先比较两个
 
 ## 验收分层
 
+### 客户端设置、活动配置与冒险团
+
+`ClientSettingsRepository`与`ServerEventRepository`可显式接收`AccountDatabase`；原路径构造继续使用SQLite。Maria使用完整账号二进制键及原BLOB，不另开SQLite。设置保留查询/零变化不取writer、角色归属、整批宏容量与晚失败回滚；活动保留默认值、旧版本拒绝和同事务CAS。
+
+冒险团读取、登录初始化、周配置、名称、代表、商店、胶囊和远征提供同连接ADO事务参与者，提交由调用方依`out bool commit`决定。Maria改名沿完整ASCII NOCASE键查重，并仅在实际名称变化时锁定已验证schema的元数据身份行，保持原SQLite单writer对跨账号名称占用的串行保证；其它冒险团更新不取该锁。名称冲突只拒绝本次操作，事务结束释放锁，账号可重新命名。
+
+`OpenAdventureLedger`启动全账号处理和`SetAdventure`管理入口仍依赖SQLite；完整Runtime/provider接线与GM不能由上述参与者推断完成。`--selftest-peripheral-storage [私有MariaDB测试JSON]`覆盖显式外围后端、二进制设置、CAS、归属、冒险团原子回滚和Maria跨账号同名竞争；无配置另跑既有SQLite定向规则测试，不启动游戏监听。
+
 ### 角色管理与复制
 
 改名、更名卡资格及曾用名、删角和复制使用调用方传入的ADO事务，保留原owner、角色/账号/槽位/revision和资产前置条件。Maria名称查询复用完整ASCII NOCASE键，拍卖冗余名与历史仍同笔更新；重名/资格不足不消耗待改名资格。

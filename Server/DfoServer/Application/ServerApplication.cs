@@ -60,12 +60,13 @@ public static class ServerApplication
                 return 1;
             }
         }
-        if (command.Kind is ServerCommandKind.AccountStorageTest or ServerCommandKind.CharacterDirectoryTest or ServerCommandKind.CharacterProgressTest or ServerCommandKind.CharacterReadTest or ServerCommandKind.CharacterWriteTest or ServerCommandKind.CharacterGrowthTest or ServerCommandKind.CharacterTransferTest or ServerCommandKind.GuildStorageTest or ServerCommandKind.SpecialStorageTest or ServerCommandKind.CharacterManagementTest)
+        if (command.Kind is ServerCommandKind.AccountStorageTest or ServerCommandKind.CharacterDirectoryTest or ServerCommandKind.CharacterProgressTest or ServerCommandKind.CharacterReadTest or ServerCommandKind.CharacterWriteTest or ServerCommandKind.CharacterGrowthTest or ServerCommandKind.CharacterTransferTest or ServerCommandKind.GuildStorageTest or ServerCommandKind.SpecialStorageTest or ServerCommandKind.CharacterManagementTest or ServerCommandKind.PeripheralStorageTest)
         {
             try
             {
                 string? config = command.Arguments.Length == 0 ? null : command.Arguments[0];
-                if (command.Kind == ServerCommandKind.CharacterManagementTest) await CharacterManagementStorageTests.RunAsync(config);
+                if (command.Kind == ServerCommandKind.PeripheralStorageTest) await PeripheralStorageTests.RunAsync(config);
+                else if (command.Kind == ServerCommandKind.CharacterManagementTest) await CharacterManagementStorageTests.RunAsync(config);
                 else if (command.Kind == ServerCommandKind.SpecialStorageTest) await SpecialStorageTests.RunAsync(config);
                 else if (command.Kind == ServerCommandKind.GuildStorageTest) await GuildStorageTests.RunAsync(config);
                 else if (command.Kind == ServerCommandKind.CharacterTransferTest) await CharacterTransferStorageTests.RunAsync(config);
@@ -80,11 +81,11 @@ public static class ServerApplication
             catch (Exception error) when (error is not OutOfMemoryException)
             {
                 // 驱动异常可能含配置或SQL参数；此诊断入口只输出分类和合成断言信息。
-                Console.Error.WriteLine(JsonSerializer.Serialize(new { State = command.Kind switch { ServerCommandKind.CharacterManagementTest => "character_management_failed", ServerCommandKind.SpecialStorageTest => "special_storage_failed", ServerCommandKind.GuildStorageTest => "guild_storage_failed", ServerCommandKind.CharacterTransferTest => "character_transfer_failed", ServerCommandKind.CharacterGrowthTest => "character_growth_failed", ServerCommandKind.CharacterWriteTest => "character_write_failed", ServerCommandKind.CharacterReadTest => "character_read_failed", ServerCommandKind.CharacterDirectoryTest => "character_directory_failed", ServerCommandKind.CharacterProgressTest => "character_progress_failed", _ => "account_storage_failed" }, Type = error.GetType().Name,
+                Console.Error.WriteLine(JsonSerializer.Serialize(new { State = command.Kind switch { ServerCommandKind.PeripheralStorageTest => "peripheral_storage_failed", ServerCommandKind.CharacterManagementTest => "character_management_failed", ServerCommandKind.SpecialStorageTest => "special_storage_failed", ServerCommandKind.GuildStorageTest => "guild_storage_failed", ServerCommandKind.CharacterTransferTest => "character_transfer_failed", ServerCommandKind.CharacterGrowthTest => "character_growth_failed", ServerCommandKind.CharacterWriteTest => "character_write_failed", ServerCommandKind.CharacterReadTest => "character_read_failed", ServerCommandKind.CharacterDirectoryTest => "character_directory_failed", ServerCommandKind.CharacterProgressTest => "character_progress_failed", _ => "account_storage_failed" }, Type = error.GetType().Name,
                     Assertion = error is InvalidOperationException ? error.Message : null,
                     ProviderCode = error is Microsoft.Data.Sqlite.SqliteException sqlite ? (int?)sqlite.SqliteExtendedErrorCode :
                         error is MySqlConnector.MySqlException maria ? maria.Number : null,
-                    Frames = error is System.Data.Common.DbException || command.Kind is ServerCommandKind.CharacterReadTest or ServerCommandKind.CharacterWriteTest or ServerCommandKind.CharacterGrowthTest or ServerCommandKind.CharacterTransferTest or ServerCommandKind.GuildStorageTest or ServerCommandKind.SpecialStorageTest or ServerCommandKind.CharacterManagementTest ? new StackTrace(error, false).ToString() : null }));
+                    Frames = error is System.Data.Common.DbException || command.Kind is ServerCommandKind.CharacterReadTest or ServerCommandKind.CharacterWriteTest or ServerCommandKind.CharacterGrowthTest or ServerCommandKind.CharacterTransferTest or ServerCommandKind.GuildStorageTest or ServerCommandKind.SpecialStorageTest or ServerCommandKind.CharacterManagementTest or ServerCommandKind.PeripheralStorageTest ? new StackTrace(error, false).ToString() : null }));
                 return 1;
             }
         }

@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+using System.Data.Common;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
@@ -24,6 +26,26 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("胶囊计划的账号扣除或角色成长越界");
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitAdventureCapsule", deferred: true);
         using var tx = write.Transaction;
+
+        var result = CommitAdventureCapsuleInTransaction(db, tx, out bool commit, owner, plan, catalog, now);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal AdventureCapsuleCommit CommitAdventureCapsuleInTransaction(DbConnection db, DbTransaction tx, out bool commit, AccountOwners.Lease owner, AdventureCapsulePlan plan, AdventureCatalog catalog, DateTimeOffset now)
+    {
+        commit = false;
+        var expected = plan.Expected; var growth = plan.Growth;
+        plan.After.Validate(catalog);
+        var allowed = plan.Before.State with { CapsuleExperience = plan.After.CapsuleExperience };
+        if (JsonSerializer.Serialize(allowed) != JsonSerializer.Serialize(plan.After) || expected.DungeonState is null ||
+            expected.Level < catalog.Capsule.MinimumLevel || expected.Level > catalog.Capsule.MaximumLevel ||
+            growth.CharacterId != expected.Id || growth.Revision != expected.Revision || !SameLearning(growth.Before, expected.Learning) ||
+            growth.Learning.Experience - growth.Before.Experience != catalog.Capsule.GrantedExperience ||
+            plan.Before.State.CapsuleExperience < catalog.Capsule.GaugeExperience ||
+            plan.After.CapsuleExperience != plan.Before.State.CapsuleExperience - catalog.Capsule.GaugeExperience)
+            throw new InvalidDataException("胶囊计划的账号扣除或角色成长越界");
         var current = ReadAdventure(db, tx, owner.Account, catalog, now);
         if (!current.Members.SequenceEqual(plan.Before.Members) || JsonSerializer.Serialize(current.State) != JsonSerializer.Serialize(plan.Before.State))
             throw new InvalidOperationException("胶囊规划后账号或角色名册已变化");
@@ -32,9 +54,9 @@ internal sealed partial class CharacterRepository
             character.GrowType != expected.GrowType || character.DungeonState is null || !SameLearning(character.Learning, expected.Learning))
             throw new InvalidOperationException("胶囊角色快照已变化");
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "UPDATE characters SET level=$level,experience=$experience,revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
-        command.Parameters.AddWithValue("$level", growth.TargetLevel); command.Parameters.AddWithValue("$experience", checked((long)growth.Learning.Experience));
-        command.Parameters.AddWithValue("$id", expected.Id); command.Parameters.AddWithValue("$account", owner.Account); command.Parameters.AddWithValue("$revision", expected.Revision);
+        command.CommandText = "UPDATE characters SET level=@level,experience=@experience,revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
+        GuildBind(command, "@level", growth.TargetLevel); GuildBind(command, "@experience", checked((long)growth.Learning.Experience));
+        GuildBind(command, "@id", expected.Id); GuildBind(command, "@account", owner.Account); GuildBind(command, "@revision", expected.Revision);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("胶囊角色revision失配");
         WriteLearning(db, tx, expected.Id, growth.Learning); WriteCanonicalSkills(db, tx, expected.Id, growth.Learning);
         // 成长胶囊给的角色经验同样累积熟练度。
@@ -54,14 +76,14 @@ internal sealed partial class CharacterRepository
             afterState = afterState with { ExcludedExperience = credit.After.ExcludedExperience };
         WriteAdventureBalances(db, tx, owner.Account, current.State, afterState, catalog);
         command.Parameters.Clear();
-        command.CommandText = "INSERT INTO account_adventure_receipts VALUES($account,$event,$character,'capsule_claim',0,$before,$revision)";
-        command.Parameters.AddWithValue("$account", owner.Account); command.Parameters.AddWithValue("$event", Guid.NewGuid().ToString("N"));
-        command.Parameters.AddWithValue("$character", expected.Id); command.Parameters.AddWithValue("$before", current.State.Revision);
-        command.Parameters.AddWithValue("$revision", current.State.Revision + 1); command.ExecuteNonQuery();
+        command.CommandText = (db is SqliteConnection ? "INSERT INTO account_adventure_receipts VALUES(@account,@event,@character,'capsule_claim',0,@before,@revision)" : "INSERT INTO account_adventure_receipts(account,event_id,character_id,action,amount,before_revision,revision) VALUES(@account,@event,@character,'capsule_claim',0,@before,@revision)");
+        GuildBind(command, "@account", owner.Account); GuildBind(command, "@event", Guid.NewGuid().ToString("N"));
+        GuildBind(command, "@character", expected.Id); GuildBind(command, "@before", current.State.Revision);
+        GuildBind(command, "@revision", current.State.Revision + 1); command.ExecuteNonQuery();
         ApplyBattlePassExperienceGain(db, tx, owner.Account, "adventure_capsule",
             FormattableString.Invariant($"{expected.Id}:{current.State.Revision}:{expected.Revision}"), growth.GainedExperience, now);
         var committed = ReadAdventure(db, tx, owner.Account, catalog, now);
         character = Require(db, tx, owner.Account, expected.Name);
-        tx.Commit(); return new AdventureCapsuleCommit(committed, character);
-    });
+        commit = true; return new AdventureCapsuleCommit(committed, character);
+    }
 }

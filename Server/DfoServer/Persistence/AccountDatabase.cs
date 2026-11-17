@@ -12,6 +12,17 @@ internal abstract class AccountDatabase
 {
     internal abstract DbConnection Open();
     internal abstract AccountWriteLease BeginWrite(DbConnection connection, string action);
+    internal AccountWriteLease BeginWrite(DbConnection connection, string action, bool deferred)
+    {
+        if (connection is SqliteConnection sqlite)
+        {
+            var write = sqlite.BeginWrite(action, deferred: deferred);
+            return new(write.Transaction, write);
+        }
+        return BeginWrite(connection, action);
+    }
+    internal static DbTransaction ReadSnapshot(DbConnection connection) => connection is SqliteConnection sqlite
+        ? sqlite.BeginRead() : ((MySqlConnection)connection).BeginTransaction(IsolationLevel.RepeatableRead, isReadOnly: true);
     internal abstract object AccountValue(string account);
     internal virtual bool UsesUpdateReturning => true;
     internal virtual bool IsAccountCreateConflict(DbException error) => false;

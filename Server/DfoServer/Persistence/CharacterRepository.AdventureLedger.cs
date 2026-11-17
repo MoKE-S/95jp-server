@@ -144,7 +144,7 @@ internal sealed partial class CharacterRepository
     }
 
     // 升级券、状态表、跳跃表与GM等级/经验改写：直接按改后有效位置改写里程，账号总量保持不变。
-    void CreditExcludedState(SqliteConnection db, SqliteTransaction tx, string account, Character character,
+    void CreditExcludedState(DbConnection db, DbTransaction tx, string account, Character character,
         int levelAfter, ulong position)
     {
         if (adventureCatalog is not { } catalog) return;

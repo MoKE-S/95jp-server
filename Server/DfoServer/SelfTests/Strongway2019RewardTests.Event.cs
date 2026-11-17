@@ -37,7 +37,7 @@ internal static partial class Strongway2019RewardTests
         int before = Count;
         using var f = new Fixture();
         var at = DateTimeOffset.Parse("2026-11-04T08:00:00+08:00");
-        var events = new ServerEventService(new ServerEventRepository(new(f.Path)));
+        var events = new ServerEventService(new ServerEventRepository(f.Path));
         events.Override(312, true);
         var empty = f.Repository.ReadStrongway2019Event(f.Owner, at);
         That(empty.Rows.Length == 5 && empty.Rows.All(row => row.Progress == 0 && !row.Claimed), "新账号五档活动状态为空");
