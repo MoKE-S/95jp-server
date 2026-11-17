@@ -98,6 +98,30 @@ internal static partial class PartyDungeonTcpTests
         await ForwardBody(renewed, replacement, 0, 1, Reliable(0, peers[0].Id));
         peers[0].Barrier(); peers[1].Barrier(); peers[2].Barrier();
 
+        // 实机选图期间仍发送可靠149/150和SELECT_DUNGEON；必须在CMD16之前交付，不能靠进图重传补齐。
+        group.Open();
+        string selecting = fixture.Snapshot();
+        await ForwardBody(renewed, replacement, 0, 1,
+            NativePeerConnectionTests.TownControlRecord(0, 14, (149, 1), (3, 10)));
+        await ForwardBody(replacement, renewed, 1, 0,
+            NativePeerConnectionTests.TownControlRecord(1, 15, (150, 2), (1, 0)));
+        await ForwardBody(renewed, replacement, 0, 1, Convert.FromHexString("00000F0000000080"));
+        await ForwardBody(replacement, renewed, 1, 0, Convert.FromHexString("00010E0000000080"));
+        foreach (byte[] body in new[] { wrongSlot, wrongActor, badCrc, mixed,
+            NativePeerConnectionTests.TownControlRecord(0, 16, (149, 1), (19, 4)) })
+            await renewed.GetStream().WriteAsync(Outer(tokens[0], tokens[1], body));
+        await ForwardBody(renewed, replacement, 0, 1,
+            NativePeerConnectionTests.TownControlRecord(0, 17, (149, 1)));
+        That(fixture.Snapshot() == selecting, "选图控制、确认及坏批次拒绝恢复不更改角色资产");
+        peers[0].Send(132);
+        That(group.All().All(rows => rows.Any(p => p is { Kind: 1, Opcode: 132, Body: [1] })),
+            "选图同步后仍可正常取消，全员返回城镇");
+        await Forward(renewed, replacement, 0, 1, 18);
+        group.Open();
+        await ForwardBody(replacement, renewed, 1, 0,
+            NativePeerConnectionTests.TownControlRecord(1, 19, (150, 2)));
+        peers[0].Send(132); group.All();
+
         group.Enter(3, 0); group.Load();
         string entered = fixture.Snapshot();
         // 同一真实实例/房间：大消息先正常分片，再按客户端缓存构包重发；每个原Native流均应持续可用。
