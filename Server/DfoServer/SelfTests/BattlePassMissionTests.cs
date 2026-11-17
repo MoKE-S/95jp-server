@@ -70,7 +70,8 @@ internal static partial class BattlePassMissionTests
             "本服高级日第4槽用资源3倍经验，真实远征日周定义在指定有界组激活");
     }
 
-    internal static BattlePassCatalog Catalog(int weeklyGroups = 15, bool dailyLogin = false, bool completion = false, bool shopVisit = false, bool disjoint = false, bool repair = false)
+    internal static BattlePassCatalog Catalog(int weeklyGroups = 15, bool dailyLogin = false, bool completion = false, bool shopVisit = false, bool disjoint = false, bool repair = false,
+        bool progressionStorage = false)
     {
         var source = new List<object> { "[ui path]", "UI/MissionCoreFixture.xui" };
         for (int id = 1; id <= 70; id++)
@@ -87,13 +88,13 @@ internal static partial class BattlePassMissionTests
                     17, "装备分解夹具", -1, "[/mission]" });
                 continue;
             }
-            int target = complete ? id == 54 ? 150 : 30 : dailyLogin && id == 43 ? 3 : dailyLogin && id == 56 ? 50 : id == 38 ? 3 : id == 51 ? 2_000_000_000 : 1;
-            int experience = complete ? 1600 : dailyLogin && id == 43 ? 1000 : dailyLogin && id == 56 ? 1600 : id == 38 ? 1000 : 100;
-            source.AddRange(new object[] { "[mission]", id, target, experience, shopVisit && id == 11 ? 11 : complete ? 36 : dailyLogin && id is (43 or 56) ? 30 : id is 12 or 38 ? 12 : 777,
+            int target = progressionStorage && id == 39 ? 20 : complete ? id == 54 ? 150 : 30 : dailyLogin && id == 43 ? 3 : dailyLogin && id == 56 ? 50 : id == 38 ? 3 : id == 51 ? 2_000_000_000 : 1;
+            int experience = progressionStorage && id == 39 ? 1000 : complete ? 1600 : dailyLogin && id == 43 ? 1000 : dailyLogin && id == 56 ? 1600 : id == 38 ? 1000 : 100;
+            source.AddRange(new object[] { "[mission]", id, target, experience, progressionStorage && id == 39 ? 29 : shopVisit && id == 11 ? 11 : complete ? 36 : dailyLogin && id is (43 or 56) ? 30 : id is 12 or 38 ? 12 : 777,
                 complete ? "累积完成日周任务" : dailyLogin && id is (43 or 56) ? "每日登录游戏" : id is 12 or 38 ? "派遣冒险团远征队" : "合成任务夹具", complete ? id - 54 : -1, "[/mission]" });
         }
         source.Add("[daily mission]");
-        for (int day = 0; day < 100; day++) source.AddRange(day switch
+        for (int day = 0; day < 100; day++) source.AddRange(progressionStorage ? new object[] { 11, 12, 3, 4 } : day switch
         {
             14 => new object[] { 1, 2, 3, 12 },
             58 => shopVisit ? new object[] { 1, 11, 3, 4 } : new object[] { 1, 12, 3, 4 },
@@ -102,7 +103,7 @@ internal static partial class BattlePassMissionTests
             _ => repair ? new object[] { 19, 2, 3, 4 } : disjoint ? new object[] { 1, 18, 3, 4 } : new object[] { 1, 2, 3, 4 }
         });
         source.AddRange(new object[] { "[/daily mission]", "[weekly mission]" });
-        for (int week = 0; week < weeklyGroups; week++) source.AddRange(repair ? new object[] { 25, 26, 47, 28 } : dailyLogin ? new object[] { 25, 26, 43, 28 } : week == 8 ?
+        for (int week = 0; week < weeklyGroups; week++) source.AddRange(progressionStorage ? new object[] { 38, 43, 39, 28 } : repair ? new object[] { 25, 26, 47, 28 } : dailyLogin ? new object[] { 25, 26, 43, 28 } : week == 8 ?
             new object[] { 25, 26, 38, 28 } : disjoint ? new object[] { 25, 26, 42, 28 } : new object[] { 25, 26, 27, 28 });
         source.AddRange(new object[] { "[/weekly mission]", "[season mission]" });
         source.AddRange(Enumerable.Range(51, 18).Cast<object>());

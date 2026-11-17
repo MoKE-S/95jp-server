@@ -27,6 +27,7 @@ internal enum ServerCommandKind
     SpecialStorageTest,
     CharacterManagementTest,
     PeripheralStorageTest,
+    AccountProgressionTest,
     StorageSourceCopy,
     TcpTest,
     TcpTestList,
@@ -91,6 +92,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --selftest-special-storage [私有JSON] 特殊玩法/卷轴/退票/配额事务，无游戏监听
           --selftest-character-management [私有JSON] 角色复制/改名/删角事务，无游戏监听
           --selftest-peripheral-storage [私有JSON] 设置/活动/冒险团事务，无游戏监听
+          --selftest-account-progression <私有JSON> 战令/冒险团开启/商店/胶囊事务，无游戏监听
           --selftest-character-directory [私有MariaDB测试JSON]  定向角色目录存储回归，无PVF/游戏监听
           --selftest-account-storage [私有MariaDB测试JSON]  定向账号存储回归，无PVF/游戏监听
           --selftest-map-geometry-golden <world> <PVF> <向量文件> 离线导出完整副本几何闭包，不访问数据库或监听
@@ -114,6 +116,11 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
         {
             if (args.Length != 2 || string.IsNullOrWhiteSpace(args[1])) throw new InvalidDataException("用法：DfoServer --storage-source-copy <私有JSON>");
             return new(ServerCommandKind.StorageSourceCopy, args[1..]);
+        }
+        if (args.Length != 0 && args[0] == "--selftest-account-progression")
+        {
+            if (args.Length != 2 || string.IsNullOrWhiteSpace(args[1])) throw new InvalidDataException("用法：DfoServer --selftest-account-progression <私有JSON>");
+            return new(ServerCommandKind.AccountProgressionTest, args[1..]);
         }
         if (args.Length != 0 && args[0] == "--selftest-peripheral-storage")
         {

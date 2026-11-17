@@ -56,7 +56,7 @@ internal sealed partial class CharacterRepository
     }
 
     // 只读账号进度行本身；不装载名册、购买与远征。周期边界（胶囊周重置、商店月重置）照常投影。
-    static AdventureState? ReadAdventureState(DbConnection db, DbTransaction tx, string account,
+    internal static AdventureState? ReadAdventureState(DbConnection db, DbTransaction tx, string account,
         AdventureCatalog catalog, DateTimeOffset now)
     {
         using var query = db.CreateCommand(); query.Transaction = tx; DirectoryBind(query, "@account", DirectoryText(db, account));
@@ -187,21 +187,31 @@ internal sealed partial class CharacterRepository
     static AdventureOpeningCommit OpenAdventureLedger(SqliteGameDatabase database, AdventureCatalog catalog,
         CharacterGrowthCatalog growth, DateTimeOffset now)
     {
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.OpenAdventureLedger", deferred: true);
+        using var tx = write.Transaction;
+        var result = OpenAdventureLedgerInTransaction(db, tx, out bool commit, catalog, growth, now);
+        if (commit) tx.Commit();
+        return result;
+    }
+
+    // 启动接受连接前执行；所有账号开启值和唯一标记共用调用方事务。
+    internal static AdventureOpeningCommit OpenAdventureLedgerInTransaction(DbConnection db, DbTransaction tx,
+        out bool commit, AdventureCatalog catalog, CharacterGrowthCatalog growth, DateTimeOffset now)
+    {
+        commit = false;
         ulong cap = growth.GetLevelStartExperience(CharacterGrowthCatalog.MaximumSupportedLevel);
         decimal rate = catalog.ExperienceRate;
         // 熟练度累计：第 N 行是 N-1 升 N 所需经验，289 级没有下一行。
         var prefix = new ulong[ProficiencyCatalog.MaximumLevel + 1];
         for (int level = 0; level < ProficiencyCatalog.MaximumLevel; level++)
             prefix[level + 1] = checked(prefix[level] + growth.Proficiency.Requirement((uint)level));
-        using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.OpenAdventureLedger", deferred: true);
-        using var tx = write.Transaction;
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "SELECT value FROM adventure_ledger_meta WHERE key='opening'";
-        if (command.ExecuteScalar() is not null) { tx.Rollback(); return new(false, 0, 0, 0, 0, 0); }
+        command.CommandText = (db is SqliteConnection ? "SELECT value FROM adventure_ledger_meta WHERE key='opening'" : "SELECT value FROM adventure_ledger_meta WHERE `key`='opening'");
+        if (command.ExecuteScalar() is not null) { return new(false, 0, 0, 0, 0, 0); }
         command.CommandText = "SELECT account FROM characters UNION SELECT account FROM account_adventures ORDER BY account";
         var accounts = new List<string>();
-        using (var reader = command.ExecuteReader()) while (reader.Read()) accounts.Add(reader.GetString(0));
+        using (var reader = command.ExecuteReader()) while (reader.Read()) accounts.Add(DirectoryName(reader, 0));
         int characters = 0;
         decimal openingTotal = 0, honorTotal = 0, rosterTotal = 0;
         foreach (string account in accounts)
@@ -209,18 +219,18 @@ internal sealed partial class CharacterRepository
             var existing = ReadAdventureState(db, tx, account, catalog, now);
             decimal oldExact = existing is null ? 0 : AdventureCredit.ExactTotal(existing, catalog);
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$account", account);
-            command.Parameters.AddWithValue("$cap", checked((long)cap));
+            GuildBind(command, "@account", account);
+            GuildBind(command, "@cap", checked((long)cap));
             // 官方规则：只有40级以上的角色提供冒险团经验。
-            command.CommandText = "SELECT coalesce(sum(min(experience,$cap)),0) FROM characters c WHERE account=$account AND level>=$level AND NOT EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id)";
-            command.Parameters.AddWithValue("$level", AdventureCredit.CountingLevel);
+            command.CommandText = (db is SqliteConnection ? "SELECT coalesce(sum(min(experience,@cap)),0) FROM characters c WHERE account=@account AND level>=@level AND NOT EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id)" : "SELECT coalesce(sum(LEAST(experience,@cap)),0) FROM characters c WHERE account=@account AND level>=@level AND NOT EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id)");
+            GuildBind(command, "@level", AdventureCredit.CountingLevel);
             decimal roster = Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$account", account);
+            GuildBind(command, "@account", account);
             command.CommandText = """
                 SELECT c.id,c.level,c.experience,coalesce(d.proficiency_level,0),coalesce(d.proficiency_experience,0)
                 FROM characters c LEFT JOIN character_dungeon_state d ON d.character_id=c.id AND d.account=c.account
-                WHERE c.account=$account AND NOT EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id) ORDER BY c.id
+                WHERE c.account=@account AND NOT EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id) ORDER BY c.id
                 """;
             var rows = new List<(uint Id, int Level, ulong Experience, uint ProficiencyLevel, ulong ProficiencyExperience)>();
             using (var reader = command.ExecuteReader()) while (reader.Read())
@@ -245,23 +255,23 @@ internal sealed partial class CharacterRepository
                   INSERT INTO account_adventures(account,revision,name,created_date,level,experience,remainder,
                     capsule_experience,brave_experience,points,month,name_initialized,capsule_week,login_streak_days,last_login_day,
                     opening_experience,excluded_experience)
-                  VALUES($account,0,$name,$date,$level,$experience,$remainder,0,0,$points,$month,0,0,0,0,$opening,'0')
+                  VALUES(@account,0,@name,@date,@level,@experience,@remainder,0,0,@points,@month,0,0,0,0,@opening,'0')
                   """
                 : """
-                  UPDATE account_adventures SET revision=revision+1,level=$level,experience=$experience,remainder=$remainder,
-                    opening_experience=$opening,excluded_experience='0' WHERE account=$account
+                  UPDATE account_adventures SET revision=revision+1,level=@level,experience=@experience,remainder=@remainder,
+                    opening_experience=@opening,excluded_experience='0' WHERE account=@account
                   """;
             if (existing is null)
             {
-                command.Parameters.AddWithValue("$name", state.Name);
-                command.Parameters.AddWithValue("$date", state.CreatedDate);
-                command.Parameters.AddWithValue("$points", Points(state));
-                command.Parameters.AddWithValue("$month", state.Month);
+                GuildBind(command, "@name", state.Name);
+                GuildBind(command, "@date", state.CreatedDate);
+                GuildBind(command, "@points", Points(state));
+                GuildBind(command, "@month", state.Month);
             }
-            command.Parameters.AddWithValue("$level", state.Level);
-            command.Parameters.AddWithValue("$experience", checked((long)state.Experience));
-            command.Parameters.AddWithValue("$remainder", state.Remainder.ToString(CultureInfo.InvariantCulture));
-            command.Parameters.AddWithValue("$opening", opening.ToString(CultureInfo.InvariantCulture));
+            GuildBind(command, "@level", state.Level);
+            GuildBind(command, "@experience", checked((long)state.Experience));
+            GuildBind(command, "@remainder", state.Remainder.ToString(CultureInfo.InvariantCulture));
+            GuildBind(command, "@opening", opening.ToString(CultureInfo.InvariantCulture));
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("冒险团开启账号行缺失");
             openingTotal += opening;
             honorTotal += honor;
@@ -269,28 +279,28 @@ internal sealed partial class CharacterRepository
             foreach (var row in rows)
             {
                 command.Parameters.Clear();
-                command.Parameters.AddWithValue("$id", row.Id);
-                command.Parameters.AddWithValue("$account", account);
+                GuildBind(command, "@id", row.Id);
+                GuildBind(command, "@account", account);
                 ulong entry = row.Level > 0
                     ? growth.GetLevelStartExperience(Math.Min(row.Level, CharacterGrowthCatalog.MaximumSupportedLevel))
                     : 0;
-                command.Parameters.AddWithValue("$position", checked((long)Math.Max(row.Experience, entry)));
+                GuildBind(command, "@position", checked((long)Math.Max(row.Experience, entry)));
                 // 40级以下的历史经验在开启时不计入，按自然经验待追溯：基准0、里程取当前值。
-                command.Parameters.AddWithValue("$baseline", row.Level < AdventureCredit.CountingLevel
+                GuildBind(command, "@baseline", row.Level < AdventureCredit.CountingLevel
                     ? 0L : checked((long)Math.Max(row.Experience, entry)));
-                command.CommandText = """
+                command.CommandText = (db is SqliteConnection ? """
                     INSERT INTO character_adventure_credits(character_id,account,baseline_experience,position_experience)
-                    VALUES($id,$account,$baseline,$position) ON CONFLICT(character_id) DO NOTHING
-                    """;
+                    VALUES(@id,@account,@baseline,@position) ON CONFLICT(character_id) DO NOTHING
+                    """ : "INSERT INTO character_adventure_credits(character_id,account,baseline_experience,position_experience) SELECT @id,@account,@baseline,@position WHERE NOT EXISTS(SELECT 1 FROM character_adventure_credits WHERE character_id=@id)");
                 command.ExecuteNonQuery();
             }
             characters += rows.Count;
         }
         command.Parameters.Clear();
-        command.Parameters.AddWithValue("$value", SqliteMigrations.CurrentVersion.ToString(CultureInfo.InvariantCulture));
-        command.CommandText = "INSERT INTO adventure_ledger_meta(key,value) VALUES('opening',$value)";
+        GuildBind(command, "@value", SqliteMigrations.CurrentVersion.ToString(CultureInfo.InvariantCulture));
+        command.CommandText = (db is SqliteConnection ? "INSERT INTO adventure_ledger_meta(key,value) VALUES('opening',@value)" : "INSERT INTO adventure_ledger_meta(`key`,value) VALUES('opening',@value)");
         command.ExecuteNonQuery();
-        tx.Commit();
+        commit = true;
         return new(true, accounts.Count, characters, openingTotal, honorTotal, rosterTotal);
     }
 

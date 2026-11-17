@@ -39,19 +39,47 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.ConfigureBattlePassMissions");
         using var tx = write.Transaction;
-        using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "INSERT INTO battle_pass_season_rules VALUES($season,$start,$end,$rules) ON CONFLICT(season_key) DO NOTHING";
-        command.Parameters.AddWithValue("$season", policy.SeasonKey);
-        command.Parameters.AddWithValue("$start", policy.Start.ToUnixTimeSeconds());
-        command.Parameters.AddWithValue("$end", policy.End.ToUnixTimeSeconds());
-        command.Parameters.AddWithValue("$rules", policy.RulesJson);
-        command.ExecuteNonQuery();
-        command.CommandText = "SELECT rules_json FROM battle_pass_season_rules WHERE season_key=$season AND start_utc=$start AND end_utc=$end";
-        if (command.ExecuteScalar() is not string actual || actual != policy.RulesJson)
-            throw new InvalidDataException("已冻结的战令赛季规则与当前配置不同");
+        FreezeBattlePassRulesInTransaction(db, tx, policy);
         tx.Commit();
+        UseCommittedBattlePassMissions(policy, clock);
+    }
+
+    internal void FreezeBattlePassRulesInTransaction(DbConnection db, DbTransaction tx,
+        BattlePassMissionPolicy policy)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = (db is SqliteConnection ? "INSERT INTO battle_pass_season_rules VALUES(@season,@start,@end,@rules) ON CONFLICT(season_key) DO NOTHING" : "INSERT INTO battle_pass_season_rules(season_key,start_utc,end_utc,rules_json) SELECT @season,@start,@end,@rules WHERE NOT EXISTS(SELECT 1 FROM battle_pass_season_rules WHERE season_key=@season)");
+        GuildBind(command, "@season", policy.SeasonKey);
+        GuildBind(command, "@start", policy.Start.ToUnixTimeSeconds());
+        GuildBind(command, "@end", policy.End.ToUnixTimeSeconds());
+        GuildBind(command, "@rules", policy.RulesJson);
+        command.ExecuteNonQuery();
+        command.CommandText = "SELECT rules_json FROM battle_pass_season_rules WHERE season_key=@season AND start_utc=@start AND end_utc=@end";
+        if (DirectoryScalarText(command.ExecuteScalar()) is not string actual || actual != policy.RulesJson)
+            throw new InvalidDataException("已冻结的战令赛季规则与当前配置不同");
+    }
+
+    // 仅在冻结规则的事务已确认提交后装配；不能把未提交的规则发布给业务请求。
+    internal void UseCommittedBattlePassMissions(BattlePassMissionPolicy policy, TimeProvider? clock = null)
+    {
+        ArgumentNullException.ThrowIfNull(policy);
+        if (battlePassMissionPolicy is { } previous &&
+            (previous.SeasonKey != policy.SeasonKey || previous.RulesJson != policy.RulesJson))
+            throw new InvalidOperationException("运行中的战令任务不能更换赛季规则");
         battlePassClock = clock ?? TimeProvider.System;
         battlePassMissionPolicy = policy;
+    }
+
+    internal BattlePassMissionState? ReadBattlePassMissionsInTransaction(DbConnection db, DbTransaction tx,
+        AccountOwners.Lease owner, DateTimeOffset now)
+    {
+        if (battlePassMissionPolicy is not { } policy) return null;
+        using var exists = db.CreateCommand(); exists.Transaction = tx;
+        exists.CommandText = "SELECT 1 FROM account_battle_pass_seasons WHERE account=@account AND season_key=@season";
+        GuildBind(exists, "@account", owner.Account);
+        GuildBind(exists, "@season", policy.SeasonKey);
+        return exists.ExecuteScalar() is null ? null : ReadBattlePassMissionState(db, tx, owner.Account, policy, now);
     }
 
     public BattlePassMissionState? ReadBattlePassMissions(AccountOwners.Lease owner, DateTimeOffset now) => owner.Execute(() =>
@@ -70,13 +98,7 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
         // 仅缺失账号季才幂等初始化；已有季的一次只读快照同时提供season与missions。
         using var write = db.BeginWrite("CharacterRepository.ReadBattlePassMissions"); using var tx = write.Transaction;
         if (ActiveBattlePassMissions(db, tx, policy, now).IsEmpty) return null;
-        using (var create = db.CreateCommand())
-        {
-            create.Transaction = tx;
-            create.CommandText = "INSERT INTO account_battle_pass_seasons(account,season_key) VALUES($account,$season) ON CONFLICT(account,season_key) DO NOTHING";
-            create.Parameters.AddWithValue("$account", owner.Account); create.Parameters.AddWithValue("$season", policy.SeasonKey);
-            create.ExecuteNonQuery();
-        }
+        EnsureBattlePassSeasonInTransaction(db, tx, owner, policy.SeasonKey);
         var initialized = ReadBattlePassMissionState(db, tx, owner.Account, policy, now);
         tx.Commit();
         return initialized;
@@ -93,6 +115,22 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
         _ = viewRow;
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitBattlePassMission");
         using var tx = write.Transaction;
+
+        var result = CommitBattlePassMissionInTransaction(db, tx, out bool commit, owner, expected, seasonRevision, sampledAt, action, key, category, viewRow, clock);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal BattlePassMissionCommit CommitBattlePassMissionInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, long seasonRevision, DateTimeOffset sampledAt, byte action, ushort key, uint category, uint viewRow, TimeProvider clock)
+    {
+        commit = false;
+        if (action == 0)
+            return CommitNativeShopVisitInTransaction(db, tx, out commit, owner, expected, seasonRevision, sampledAt, key, category, viewRow, clock);
+        if (battlePassMissionPolicy is not { } policy || action != 1 || category > 2 || key == 0)
+            return BattlePassMissionCommit.Reject();
+        // RowIndex仅是客户端显示行提示，不能选择权威18槽或参与唯一claim键。
+        _ = viewRow;
         // 请求采样只确定原任务期段；等待writer后统一重采，旧期段不能挪到新日/周领取。
         var now = clock.GetUtcNow();
         if (now < sampledAt) return BattlePassMissionCommit.Reject();
@@ -113,27 +151,27 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
         }
         catch (OverflowException) { return BattlePassMissionCommit.Reject(17); }
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "UPDATE account_battle_pass_seasons SET total_experience=$xp,revision=$next WHERE account=$account AND season_key=$season AND revision=$previous";
-        command.Parameters.AddWithValue("$account", owner.Account); command.Parameters.AddWithValue("$season", policy.SeasonKey);
-        command.Parameters.AddWithValue("$xp", experience); command.Parameters.AddWithValue("$next", revision);
-        command.Parameters.AddWithValue("$previous", current.Season.Revision);
+        command.CommandText = "UPDATE account_battle_pass_seasons SET total_experience=@xp,revision=@next WHERE account=@account AND season_key=@season AND revision=@previous";
+        GuildBind(command, "@account", owner.Account); GuildBind(command, "@season", policy.SeasonKey);
+        GuildBind(command, "@xp", experience); GuildBind(command, "@next", revision);
+        GuildBind(command, "@previous", current.Season.Revision);
         if (command.ExecuteNonQuery() != 1) return BattlePassMissionCommit.Reject();
         command.CommandText = """
             INSERT INTO account_battle_pass_mission_claims
               (account,season_key,category,period_key,mission_id,experience,claimed_at,resulting_season_revision)
-            VALUES($account,$season,$category,$period,$mission,$earned,$at,$next)
+            VALUES(@account,@season,@category,@period,@mission,@earned,@at,@next)
             """;
-        command.Parameters.AddWithValue("$category", slot.Instance.Key.Category);
-        command.Parameters.AddWithValue("$period", slot.Instance.Key.Period);
-        command.Parameters.AddWithValue("$mission", slot.Instance.Key.Id);
-        command.Parameters.AddWithValue("$earned", slot.Instance.Experience);
-        command.Parameters.AddWithValue("$at", now.ToUnixTimeSeconds());
+        GuildBind(command, "@category", slot.Instance.Key.Category);
+        GuildBind(command, "@period", slot.Instance.Key.Period);
+        GuildBind(command, "@mission", slot.Instance.Key.Id);
+        GuildBind(command, "@earned", slot.Instance.Experience);
+        GuildBind(command, "@at", now.ToUnixTimeSeconds());
         command.ExecuteNonQuery();
         ApplyBattlePassMissionCompletion(db, tx, owner.Account, current, slot.Instance.Key.Category);
         var committed = ReadBattlePassMissionState(db, tx, owner.Account, policy, now);
-        tx.Commit();
+        commit = true;
         return new BattlePassMissionCommit(true, 0, committed);
-    });
+    }
 
     BattlePassMissionState ReadBattlePassMissionState(DbConnection db, DbTransaction tx, string account,
         BattlePassMissionPolicy policy, DateTimeOffset now)

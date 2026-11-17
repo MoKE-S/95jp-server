@@ -24,21 +24,29 @@ internal sealed partial class CharacterRepository
         }
         using var write = db.BeginWrite("CharacterRepository.ReadBattlePass");
         using var tx = write.Transaction;
-        using (var create = db.CreateCommand())
-        {
-            create.Transaction = tx;
-            create.CommandText = """
-                INSERT INTO account_battle_pass_seasons(account,season_key) VALUES($account,$season)
-                ON CONFLICT(account,season_key) DO NOTHING
-                """;
-            create.Parameters.AddWithValue("$account", owner.Account);
-            create.Parameters.AddWithValue("$season", seasonKey);
-            create.ExecuteNonQuery();
-        }
+        EnsureBattlePassSeasonInTransaction(db, tx, owner, seasonKey);
         var state = ReadBattlePassState(db, tx, owner.Account, seasonKey);
         tx.Commit();
         return state;
     });
+
+    internal BattlePassSeasonState ReadBattlePassInTransaction(DbConnection db, DbTransaction tx,
+        AccountOwners.Lease owner, string seasonKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(seasonKey);
+        return ReadBattlePassState(db, tx, owner.Account, seasonKey);
+    }
+
+    internal void EnsureBattlePassSeasonInTransaction(DbConnection db, DbTransaction tx,
+        AccountOwners.Lease owner, string seasonKey)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(seasonKey);
+        using var create = db.CreateCommand(); create.Transaction = tx;
+        create.CommandText = (db is SqliteConnection ? "INSERT INTO account_battle_pass_seasons(account,season_key) VALUES(@account,@season) ON CONFLICT(account,season_key) DO NOTHING" : "INSERT INTO account_battle_pass_seasons(account,season_key) SELECT @account,@season WHERE NOT EXISTS(SELECT 1 FROM account_battle_pass_seasons WHERE account=@account AND season_key=@season)");
+        GuildBind(create, "@account", owner.Account);
+        GuildBind(create, "@season", seasonKey);
+        create.ExecuteNonQuery();
+    }
 
     public BattlePassRewardCommit CommitBattlePassReward(AccountOwners.Lease owner, Character expected, BattlePassRewardPlan plan) =>
         owner.Execute(() =>
@@ -56,6 +64,26 @@ internal sealed partial class CharacterRepository
             using var db = database.Open();
             using var write = db.BeginWrite("CharacterRepository.CommitBattlePassReward");
             using var tx = write.Transaction;
+
+        var result = CommitBattlePassRewardInTransaction(db, tx, out bool commit, owner, expected, plan);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal BattlePassRewardCommit CommitBattlePassRewardInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, BattlePassRewardPlan plan)
+    {
+        commit = false;
+            plan.Before.Validate();
+            plan.After.Validate();
+            if (plan.Before.SeasonKey != plan.After.SeasonKey ||
+                plan.Before.TotalExperience != plan.After.TotalExperience || plan.Before.PassType != plan.After.PassType ||
+                plan.Before.Revision != plan.After.Revision || plan.Rewards.IsDefaultOrEmpty ||
+                plan.Rewards.Length > 160 || plan.Reward != plan.Rewards[0] ||
+                plan.Rewards.Distinct().Count() != plan.Rewards.Length || plan.Before.Claims.Overlaps(plan.Rewards) ||
+                !plan.After.Claims.SetEquals(plan.Before.Claims.Union(plan.Rewards)) ||
+                plan.Inventory.Reason != "battle_pass_reward" || plan.Inventory.CharacterPrecondition is null)
+                throw new InvalidOperationException("Invalid battle-pass reward plan.");
             if (battlePassAvailable is not null && (!IsBattlePassAvailable() ||
                 !DfoServer.Game.Events.ServerEventService.BattlePassScheduleActive(
                     ServerEventRepository.Read(db, tx, DfoServer.Game.Events.ServerEventService.BattlePassId),
@@ -73,13 +101,13 @@ internal sealed partial class CharacterRepository
             {
                 update.Transaction = tx;
                 update.CommandText = """
-                    UPDATE account_battle_pass_seasons SET revision=$next
-                    WHERE account=$account AND season_key=$season AND revision=$previous
+                    UPDATE account_battle_pass_seasons SET revision=@next
+                    WHERE account=@account AND season_key=@season AND revision=@previous
                     """;
-                update.Parameters.AddWithValue("$account", owner.Account);
-                update.Parameters.AddWithValue("$season", current.SeasonKey);
-                update.Parameters.AddWithValue("$next", revision);
-                update.Parameters.AddWithValue("$previous", current.Revision);
+                GuildBind(update, "@account", owner.Account);
+                GuildBind(update, "@season", current.SeasonKey);
+                GuildBind(update, "@next", revision);
+                GuildBind(update, "@previous", current.Revision);
                 if (update.ExecuteNonQuery() != 1) throw new BattlePassRewardChangedException();
             }
             using (var insert = db.CreateCommand())
@@ -87,13 +115,13 @@ internal sealed partial class CharacterRepository
                 insert.Transaction = tx;
                 insert.CommandText = """
                     INSERT INTO account_battle_pass_claims(account,season_key,level,track,recipient_character_id)
-                    VALUES($account,$season,$level,$track,$character)
+                    VALUES(@account,@season,@level,@track,@character)
                     """;
-                insert.Parameters.AddWithValue("$account", owner.Account);
-                insert.Parameters.AddWithValue("$season", current.SeasonKey);
-                var levelParameter = insert.Parameters.Add("$level", SqliteType.Integer);
-                var trackParameter = insert.Parameters.Add("$track", SqliteType.Integer);
-                insert.Parameters.AddWithValue("$character", character.Id);
+                GuildBind(insert, "@account", owner.Account);
+                GuildBind(insert, "@season", current.SeasonKey);
+                var levelParameter = IntegerParameter(insert, "@level");
+                var trackParameter = IntegerParameter(insert, "@track");
+                GuildBind(insert, "@character", character.Id);
                 foreach (var reward in plan.Rewards)
                 {
                     levelParameter.Value = reward.Level;
@@ -102,9 +130,9 @@ internal sealed partial class CharacterRepository
                 }
             }
             var state = ReadBattlePassState(db, tx, owner.Account, current.SeasonKey);
-            tx.Commit();
+            commit = true;
             return new BattlePassRewardCommit(character, state);
-        });
+    }
 
     static BattlePassSeasonState ReadBattlePassState(DbConnection db, DbTransaction tx, string account, string season)
     {

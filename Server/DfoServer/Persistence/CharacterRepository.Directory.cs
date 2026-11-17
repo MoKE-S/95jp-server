@@ -69,6 +69,8 @@ internal sealed partial class CharacterRepository
     }
 
     static object DirectoryText(DbConnection db, string text) => db is SqliteConnection ? text : new UTF8Encoding(false, true).GetBytes(text);
+    static string? DirectoryScalarText(object? value) => value is byte[] bytes
+        ? new UTF8Encoding(false, true).GetString(bytes) : value as string;
     static string DirectoryName(DbDataReader reader, int ordinal) => reader.GetValue(ordinal) is byte[] bytes
         ? new UTF8Encoding(false, true).GetString(bytes) : reader.GetString(ordinal);
     static void DirectoryBind(DbCommand command, string name, object? value) => AccountDatabase.Bind(command, name, value ?? DBNull.Value);
