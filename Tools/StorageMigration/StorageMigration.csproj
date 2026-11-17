@@ -16,6 +16,7 @@
     <Compile Include="../../Server/DfoServer/Persistence/CharacterReadSchema.cs" Link="CharacterReadSchema.cs" />
     <Compile Include="../../Server/DfoServer/Persistence/CharacterWriteSchema.cs" Link="CharacterWriteSchema.cs" />
     <Compile Include="../../Server/DfoServer/Persistence/CharacterGrowthSchema.cs" Link="CharacterGrowthSchema.cs" />
+    <Compile Include="../../Server/DfoServer/Persistence/RemainingGameSchema.cs" Link="RemainingGameSchema.cs" />
     <Compile Include="../../Server/DfoServer/Persistence/GuildStorageSchema.cs" Link="GuildStorageSchema.cs" />
     <Compile Include="../../Server/DfoServer/Persistence/CharacterTransferSchema.cs" Link="CharacterTransferSchema.cs" />
     <Compile Include="../../Server/DfoServer/Persistence/Strongway2019EventSchema.cs" Link="Strongway2019EventSchema.cs" />

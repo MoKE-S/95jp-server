@@ -13,6 +13,7 @@ internal static class Program
         import-character-read --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-character-write --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-character-growth --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
+        import-game-schema --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-guild --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-character-transfer --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         import-character-learning --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
@@ -41,6 +42,12 @@ internal static class Program
             string Get(string key) => options.TryGetValue(key, out var value) ? value : throw new ArgumentException("Required option missing");
             switch (args[0])
             {
+                case "import-game-schema":
+                {
+                    string directory = Get("--package");
+                    CharacterProgressMigration.Import(directory, PackageFiles.Load(directory), Get("--connection-file"), Get("--receipt"), includeAll: true);
+                    break;
+                }
                 case "import-guild":
                 {
                     string directory = Get("--package");

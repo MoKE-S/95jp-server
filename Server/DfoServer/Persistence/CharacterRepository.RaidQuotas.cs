@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using Microsoft.Data.Sqlite;
 using DfoServer.Game.Raids;
@@ -11,29 +12,29 @@ internal sealed partial class CharacterRepository
     internal readonly record struct RaidQuotaAdvance(RaidKind Type, RaidQuotaEpochs Before,
         RaidQuotaEpochs After, int ArchivedRuns, int ArchivedRewardReceipts, int ArchivedGuideBindings);
 
-    internal static RaidQuotaEpochs ReadRaidQuotaEpochs(SqliteConnection db, SqliteTransaction? tx, string account, RaidKind type)
+    internal static RaidQuotaEpochs ReadRaidQuotaEpochs(DbConnection db, DbTransaction? tx, string account, RaidKind type)
     {
         if (!Enum.IsDefined(type)) throw new InvalidDataException("未知团本额度类型");
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "SELECT entry_epoch,reward_epoch FROM account_raid_quota_epochs WHERE account=$account AND raid_type=$type";
-        query.Parameters.AddWithValue("$account", account); query.Parameters.AddWithValue("$type", (byte)type);
+        query.CommandText = "SELECT entry_epoch,reward_epoch FROM account_raid_quota_epochs WHERE account=@account AND raid_type=@type";
+        GuildBind(query, "@account", account); GuildBind(query, "@type", (byte)type);
         using var reader = query.ExecuteReader();
         return reader.Read() ? new(reader.GetInt64(0), reader.GetInt64(1)) : default;
     }
 
-    internal static RaidQuotaEpochs? ReadRaidRunQuotaEpochs(SqliteConnection db, SqliteTransaction tx,
+    internal static RaidQuotaEpochs? ReadRaidRunQuotaEpochs(DbConnection db, DbTransaction tx,
         string account, ushort character, Guid instance, RaidKind type)
     {
         if (!Enum.IsDefined(type)) throw new InvalidDataException("未知团本额度类型");
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "SELECT entry_epoch,reward_epoch FROM character_raid_runs WHERE account=$account AND character_id=$id AND instance_id=$instance AND raid_type=$type";
-        query.Parameters.AddWithValue("$account", account); query.Parameters.AddWithValue("$id", character);
-        query.Parameters.AddWithValue("$instance", instance.ToString("N")); query.Parameters.AddWithValue("$type", (byte)type);
+        query.CommandText = "SELECT entry_epoch,reward_epoch FROM character_raid_runs WHERE account=@account AND character_id=@id AND instance_id=@instance AND raid_type=@type";
+        GuildBind(query, "@account", account); GuildBind(query, "@id", character);
+        GuildBind(query, "@instance", instance.ToString("N")); GuildBind(query, "@type", (byte)type);
         using var reader = query.ExecuteReader();
         return reader.Read() ? new RaidQuotaEpochs(reader.GetInt64(0), reader.GetInt64(1)) : null;
     }
 
-    internal static ImmutableArray<RaidQuotaAdvance> AdvanceRaidQuotaEpochs(SqliteConnection db, SqliteTransaction tx,
+    internal static ImmutableArray<RaidQuotaAdvance> AdvanceRaidQuotaEpochs(DbConnection db, DbTransaction tx,
         string account, RaidQuotaAxis axis, int fiendwarWeek)
     {
         var result = ImmutableArray.CreateBuilder<RaidQuotaAdvance>(4);
@@ -47,17 +48,17 @@ internal sealed partial class CharacterRepository
             if (runs == 0 && receipts == 0 && guides == 0) continue;
             using (var insert = db.CreateCommand())
             {
-                insert.Transaction = tx; insert.CommandText = "INSERT OR IGNORE INTO account_raid_quota_epochs(account,raid_type) VALUES($account,$type)";
-                insert.Parameters.AddWithValue("$account", account); insert.Parameters.AddWithValue("$type", (byte)type); insert.ExecuteNonQuery();
+                insert.Transaction = tx; insert.CommandText = (db is SqliteConnection ? "INSERT OR IGNORE INTO account_raid_quota_epochs(account,raid_type) VALUES(@account,@type)" : "INSERT INTO account_raid_quota_epochs(account,raid_type) SELECT @account,@type WHERE NOT EXISTS(SELECT 1 FROM account_raid_quota_epochs WHERE account=@account AND raid_type=@type)");
+                GuildBind(insert, "@account", account); GuildBind(insert, "@type", (byte)type); insert.ExecuteNonQuery();
             }
             long next = checked(epoch + 1);
             using var update = db.CreateCommand(); update.Transaction = tx;
             update.CommandText = axis == RaidQuotaAxis.Entry
-                ? "UPDATE account_raid_quota_epochs SET entry_epoch=$next WHERE account=$account AND raid_type=$type AND entry_epoch=$old AND reward_epoch=$reward"
-                : "UPDATE account_raid_quota_epochs SET reward_epoch=$next WHERE account=$account AND raid_type=$type AND entry_epoch=$entry AND reward_epoch=$old";
-            update.Parameters.AddWithValue("$next", next); update.Parameters.AddWithValue("$account", account);
-            update.Parameters.AddWithValue("$type", (byte)type); update.Parameters.AddWithValue("$old", epoch);
-            update.Parameters.AddWithValue(axis == RaidQuotaAxis.Entry ? "$reward" : "$entry", axis == RaidQuotaAxis.Entry ? before.Reward : before.Entry);
+                ? "UPDATE account_raid_quota_epochs SET entry_epoch=@next WHERE account=@account AND raid_type=@type AND entry_epoch=@old AND reward_epoch=@reward"
+                : "UPDATE account_raid_quota_epochs SET reward_epoch=@next WHERE account=@account AND raid_type=@type AND entry_epoch=@entry AND reward_epoch=@old";
+            GuildBind(update, "@next", next); GuildBind(update, "@account", account);
+            GuildBind(update, "@type", (byte)type); GuildBind(update, "@old", epoch);
+            GuildBind(update, axis == RaidQuotaAxis.Entry ? "@reward" : "@entry", axis == RaidQuotaAxis.Entry ? before.Reward : before.Entry);
             if (update.ExecuteNonQuery() != 1) throw new InvalidDataException("团本额度世代并发推进失败");
             var after = axis == RaidQuotaAxis.Entry ? before with { Entry = next } : before with { Reward = next };
             result.Add(new(type, before, after, runs, receipts, guides));
@@ -65,26 +66,26 @@ internal sealed partial class CharacterRepository
         return result.ToImmutable();
     }
 
-    static int Count(SqliteConnection db, SqliteTransaction tx, string table, string account, RaidKind type, string epochColumn, long epoch)
+    static int Count(DbConnection db, DbTransaction tx, string table, string account, RaidKind type, string epochColumn, long epoch)
     {
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = $"SELECT count(*) FROM {table} WHERE account=$account AND raid_type=$type AND {epochColumn}=$epoch";
-        query.Parameters.AddWithValue("$account", account); query.Parameters.AddWithValue("$type", (byte)type); query.Parameters.AddWithValue("$epoch", epoch);
+        query.CommandText = $"SELECT count(*) FROM {table} WHERE account=@account AND raid_type=@type AND {epochColumn}=@epoch";
+        GuildBind(query, "@account", account); GuildBind(query, "@type", (byte)type); GuildBind(query, "@epoch", epoch);
         return Convert.ToInt32(query.ExecuteScalar());
     }
-    static int CountReceipts(SqliteConnection db, SqliteTransaction tx, string account, RaidKind type, long epoch)
+    static int CountReceipts(DbConnection db, DbTransaction tx, string account, RaidKind type, long epoch)
     {
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "SELECT count(*) FROM character_raid_reward_receipts WHERE account=$account AND raid_type=$type AND reward_epoch=$epoch";
-        query.Parameters.AddWithValue("$account", account); query.Parameters.AddWithValue("$type", (byte)type); query.Parameters.AddWithValue("$epoch", epoch);
+        query.CommandText = "SELECT count(*) FROM character_raid_reward_receipts WHERE account=@account AND raid_type=@type AND reward_epoch=@epoch";
+        GuildBind(query, "@account", account); GuildBind(query, "@type", (byte)type); GuildBind(query, "@epoch", epoch);
         return Convert.ToInt32(query.ExecuteScalar());
     }
-    static int CountGuides(SqliteConnection db, SqliteTransaction tx, string account, long epoch, int week)
+    static int CountGuides(DbConnection db, DbTransaction tx, string account, long epoch, int week)
     {
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "SELECT count(*) FROM account_fiendwar_guides WHERE account=$account AND week=$week AND entry_epoch=$epoch";
-        query.Parameters.AddWithValue("$account", account); query.Parameters.AddWithValue("$epoch", epoch);
-        query.Parameters.AddWithValue("$week", week);
+        query.CommandText = "SELECT count(*) FROM account_fiendwar_guides WHERE account=@account AND week=@week AND entry_epoch=@epoch";
+        GuildBind(query, "@account", account); GuildBind(query, "@epoch", epoch);
+        GuildBind(query, "@week", week);
         return Convert.ToInt32(query.ExecuteScalar());
     }
 }

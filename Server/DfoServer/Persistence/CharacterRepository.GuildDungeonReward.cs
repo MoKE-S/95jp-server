@@ -33,7 +33,7 @@ internal sealed partial class CharacterRepository
         return checked((uint)row.GetInt64(4));
     }
 
-    (uint? Mail, int Contribution, ClearRewardDelivery? Delivery) CommitGuildDungeonReward(DbConnection db, DbTransaction tx,
+    internal (uint? Mail, int Contribution, ClearRewardDelivery? Delivery) CommitGuildDungeonReward(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, Character expected, PreparedDungeonSettlement prepared, long now)
     {
         if (prepared.GuildDungeonCatalog?.Find(prepared.Fact.DungeonId) is not { } definition) return (null, 0, null);
@@ -48,10 +48,11 @@ internal sealed partial class CharacterRepository
                 row.Core.Count != row.Definition.Amount || row.Core.IsExpired(reward.Created)))
             throw new InvalidDataException("公会副本奖励缺少匹配资源的冻结完整物品核心");
         string instance = prepared.Fact.Identity.InstanceId.ToString("N");
-        using var command = ManagementCommand(db, tx, """
+        using var command = ManagementCommand(db, tx, db is SqliteConnection ? """
             SELECT json_extract(reward_json,'$.Ratio') FROM guild_dungeon_reward_receipts
             WHERE guild_id=@guild AND instance_id=@instance AND dungeon_id=@dungeon ORDER BY character_id LIMIT 1
-            """, ("@guild", frozen.GuildId), ("@instance", instance), ("@dungeon", prepared.Fact.DungeonId));
+            """ : "SELECT CASE WHEN JSON_TYPE(JSON_EXTRACT(reward_json,'$.Ratio'))='INTEGER' THEN CAST(JSON_UNQUOTE(JSON_EXTRACT(reward_json,'$.Ratio')) AS SIGNED) ELSE NULL END FROM guild_dungeon_reward_receipts WHERE guild_id=@guild AND instance_id=@instance AND dungeon_id=@dungeon ORDER BY character_id LIMIT 1",
+            ("@guild", frozen.GuildId), ("@instance", instance), ("@dungeon", prepared.Fact.DungeonId));
         // 同会同实例的成员共享首次结算前比例；第二人不能使用首人已经增加的净化值。
         int ratio = command.ExecuteScalar() is long first ? checked((int)first) : definition.Purification(
             ReadGuildDungeonProgress(db, tx, frozen.GuildId).Counts.FirstOrDefault(row => row.DungeonId == definition.Id)?

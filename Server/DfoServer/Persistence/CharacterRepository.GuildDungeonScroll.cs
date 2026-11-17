@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Guild;
 using DfoServer.GameWorld.Guilds;
 using Microsoft.Data.Sqlite;
@@ -32,19 +33,28 @@ internal sealed partial class CharacterRepository : IGuildDungeonScrollStore
     {
         if (!actor.IsCurrent()) return null;
         using var db = database.Open(); using var tx = db.BeginRead();
-        return ReadDungeonGuildMembership(db, tx, actor.CharacterId) is { GuildId: > 0 } membership ? membership : null;
+
+        var result = ReadGuildDungeonScrollMembershipInTransaction(db, tx, actor);
+        return result;
     });
 
-    static bool ScrollReceipt(SqliteConnection db, SqliteTransaction tx, GuildManagementIdentity actor, string key,
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildDungeonMembership? ReadGuildDungeonScrollMembershipInTransaction(DbConnection db, DbTransaction tx, GuildManagementIdentity actor)
+    {
+        if (!actor.IsCurrent()) return null;
+        return ReadDungeonGuildMembership(db, tx, actor.CharacterId) is { GuildId: > 0 } membership ? membership : null;
+    }
+
+    static bool ScrollReceipt(DbConnection db, DbTransaction tx, GuildManagementIdentity actor, string key,
         GuildDungeonMembership membership, short slot, GuildDungeonScrollPlan? plan, out bool matches)
     {
         using var command = ManagementCommand(db, tx, """
             SELECT account,character_id,guild_id,joined_at_unix,source_uid,source_slot,item_id,dungeon_id,increment
-            FROM guild_dungeon_scroll_receipts WHERE request_id=$key
-            """, ("$key", key));
+            FROM guild_dungeon_scroll_receipts WHERE request_id=@key
+            """, ("@key", key));
         using var reader = command.ExecuteReader(); matches = false;
         if (!reader.Read()) return false;
-        matches = reader.GetString(0) == actor.Owner.Account && reader.GetInt32(1) == actor.CharacterId &&
+        matches = DirectoryName(reader, 0) == actor.Owner.Account && reader.GetInt32(1) == actor.CharacterId &&
             reader.GetInt64(2) == membership.GuildId && reader.GetInt64(3) == membership.JoinedAtUnix && reader.GetInt32(5) == slot &&
             (plan is null || reader.GetInt64(4) == plan.Source.Uid && reader.GetInt32(6) == plan.Definition.Item.Id &&
                 reader.GetInt64(7) == plan.Definition.DungeonId && reader.GetInt32(8) == plan.Definition.Increment);
@@ -56,12 +66,21 @@ internal sealed partial class CharacterRepository : IGuildDungeonScrollStore
         {
             if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue) return new(19);
             using var db = database.Open(); using var tx = db.BeginRead();
+
+        var result = ReplayGuildDungeonScrollInTransaction(db, tx, actor, requestId, slot, now);
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildDungeonScrollCommit? ReplayGuildDungeonScrollInTransaction(DbConnection db, DbTransaction tx, GuildManagementIdentity actor, string requestId, short slot, long now)
+    {
+            if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue) return new(19);
             if (!GuildRequestAvailable(db, tx, requestId, 7, actor.Owner.Account, actor.CharacterId)) return new(14);
             if (ReadDungeonGuildMembership(db, tx, actor.CharacterId) is not { GuildId: > 0 } membership) return new(34);
             if (!ScrollReceipt(db, tx, actor, requestId, membership, slot, null, out bool matches)) return null;
             return matches ? new(0, ReadManagement(db, tx, actor.Owner.Account, actor.CharacterId),
                 ReadGuildDungeonProgress(db, tx, membership.GuildId), true) : new(14);
-        });
+    }
 
     public GuildDungeonScrollCommit CommitGuildDungeonScroll(GuildManagementIdentity actor, GuildDungeonScrollPlan plan,
         GuildDungeonCatalog catalog, string requestId, long now) => actor.Owner.Execute<GuildDungeonScrollCommit>(() =>
@@ -75,6 +94,23 @@ internal sealed partial class CharacterRepository : IGuildDungeonScrollStore
             return new(19);
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitGuildDungeonScroll");
         using var tx = write.Transaction;
+
+        var result = CommitGuildDungeonScrollInTransaction(db, tx, out bool commit, actor, plan, catalog, requestId, now);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildDungeonScrollCommit CommitGuildDungeonScrollInTransaction(DbConnection db, DbTransaction tx, out bool commit, GuildManagementIdentity actor, GuildDungeonScrollPlan plan, GuildDungeonCatalog catalog, string requestId, long now)
+    {
+        commit = false;
+        if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue ||
+            plan.Expected.Id != actor.CharacterId || plan.Source.Uid <= 0 || plan.Source.IsExpired(now) ||
+            plan.Expected.Inventory.Find(plan.Source.Position) != plan.Source || plan.Source.Core.ItemId != plan.Definition.Item.Id ||
+            plan.Definition.Increment <= 0 || plan.Definition.DungeonId == 0 ||
+            !ReferenceEquals(plan.Expected.Inventory, plan.Inventory.Before) ||
+            plan.Inventory.Reason != "guild_dungeon_scroll" || catalog.Find(plan.Definition.DungeonId) is not { } dungeon)
+            return new(19);
         if (!GuildRequestAvailable(db, tx, requestId, 7, actor.Owner.Account, actor.CharacterId)) return new(14);
         var state = ReadManagement(db, tx, actor.Owner.Account, actor.CharacterId);
         var membership = ReadDungeonGuildMembership(db, tx, actor.CharacterId);
@@ -93,29 +129,29 @@ internal sealed partial class CharacterRepository : IGuildDungeonScrollStore
         var current = Require(db, tx, actor.Owner.Account, actor.Name);
         if (current.Position != plan.Expected.Position || !plan.Definition.Item.AllowsUse(current.Level, current.Job)) return new(19);
         var committed = CommitInventoryInTransaction(db, tx, actor.Owner, plan.Expected, plan.Inventory);
-        using var command = ManagementCommand(db, tx, """
+        using var command = ManagementCommand(db, tx, (db is SqliteConnection ? """
             INSERT INTO guild_dungeon_progress(guild_id,dungeon_id,clear_count,last_clear_unix)
-            VALUES($guild,$dungeon,$afterClears,$now)
-            ON CONFLICT(guild_id,dungeon_id) DO UPDATE SET clear_count=$afterClears,last_clear_unix=$now
-            """, ("$guild", membership.GuildId), ("$dungeon", dungeon.Id), ("$afterClears", afterClears), ("$now", now));
+            VALUES(@guild,@dungeon,@afterClears,@now)
+            ON CONFLICT(guild_id,dungeon_id) DO UPDATE SET clear_count=@afterClears,last_clear_unix=@now
+            """ : "UPDATE guild_dungeon_progress SET clear_count=@afterClears,last_clear_unix=@now WHERE guild_id=@guild AND dungeon_id=@dungeon; INSERT INTO guild_dungeon_progress(guild_id,dungeon_id,clear_count,last_clear_unix) SELECT @guild,@dungeon,@afterClears,@now WHERE NOT EXISTS(SELECT 1 FROM guild_dungeon_progress WHERE guild_id=@guild AND dungeon_id=@dungeon)"), ("@guild", membership.GuildId), ("@dungeon", dungeon.Id), ("@afterClears", afterClears), ("@now", now));
         command.ExecuteNonQuery();
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO guild_dungeon_effective_progress(guild_id,dungeon_id,effective_clear_units,decay_anchor_unix)
-            VALUES($guild,$dungeon,$units,$now)
-            ON CONFLICT(guild_id,dungeon_id) DO UPDATE SET effective_clear_units=$units,decay_anchor_unix=MAX(decay_anchor_unix,$now)
-            """;
-        command.Parameters.AddWithValue("$units", afterUnits);
+            VALUES(@guild,@dungeon,@units,@now)
+            ON CONFLICT(guild_id,dungeon_id) DO UPDATE SET effective_clear_units=@units,decay_anchor_unix=MAX(decay_anchor_unix,@now)
+            """ : "UPDATE guild_dungeon_effective_progress SET effective_clear_units=@units,decay_anchor_unix=GREATEST(decay_anchor_unix,@now) WHERE guild_id=@guild AND dungeon_id=@dungeon; INSERT INTO guild_dungeon_effective_progress(guild_id,dungeon_id,effective_clear_units,decay_anchor_unix) SELECT @guild,@dungeon,@units,@now WHERE NOT EXISTS(SELECT 1 FROM guild_dungeon_effective_progress WHERE guild_id=@guild AND dungeon_id=@dungeon)");
+        GuildBind(command, "@units", afterUnits);
         command.ExecuteNonQuery();
         command.CommandText = """
             INSERT INTO guild_dungeon_scroll_receipts(request_id,account,character_id,guild_id,joined_at_unix,
                 source_uid,source_slot,item_id,dungeon_id,increment,before_clears,after_clears,before_units,after_units,created_at_unix)
-            VALUES($key,$account,$id,$guild,$joined,$uid,$slot,$item,$dungeon,$increment,$beforeClears,$afterClears,$beforeUnits,$units,$now)
+            VALUES(@key,@account,@id,@guild,@joined,@uid,@slot,@item,@dungeon,@increment,@beforeClears,@afterClears,@beforeUnits,@units,@now)
             """;
-        command.Parameters.AddWithValue("$key", requestId); command.Parameters.AddWithValue("$account", actor.Owner.Account);
-        command.Parameters.AddWithValue("$id", actor.CharacterId); command.Parameters.AddWithValue("$joined", membership.JoinedAtUnix);
-        command.Parameters.AddWithValue("$uid", plan.Source.Uid); command.Parameters.AddWithValue("$slot", plan.Source.Position.Index);
-        command.Parameters.AddWithValue("$item", plan.Definition.Item.Id); command.Parameters.AddWithValue("$increment", plan.Definition.Increment);
-        command.Parameters.AddWithValue("$beforeClears", previous.Clears); command.Parameters.AddWithValue("$beforeUnits", units);
+        GuildBind(command, "@key", requestId); GuildBind(command, "@account", actor.Owner.Account);
+        GuildBind(command, "@id", actor.CharacterId); GuildBind(command, "@joined", membership.JoinedAtUnix);
+        GuildBind(command, "@uid", plan.Source.Uid); GuildBind(command, "@slot", plan.Source.Position.Index);
+        GuildBind(command, "@item", plan.Definition.Item.Id); GuildBind(command, "@increment", plan.Definition.Increment);
+        GuildBind(command, "@beforeClears", previous.Clears); GuildBind(command, "@beforeUnits", units);
         command.ExecuteNonQuery();
         ClaimGuildRequest(db, tx, requestId, 7, actor.Owner.Account, actor.CharacterId);
         TouchManagement(db, tx, membership.GuildId);
@@ -123,6 +159,6 @@ internal sealed partial class CharacterRepository : IGuildDungeonScrollStore
             ?? throw new InvalidDataException("公会净化卷轴提交后会籍消失");
         var progress = ReadGuildDungeonProgress(db, tx, membership.GuildId);
         if (!actor.IsCurrent()) return new(3);
-        tx.Commit(); return new(0, result, progress, Character: committed with { Guild = result.Guild }, Inventory: plan.Inventory);
-    });
+        commit = true; return new(0, result, progress, Character: committed with { Guild = result.Guild }, Inventory: plan.Inventory);
+    }
 }

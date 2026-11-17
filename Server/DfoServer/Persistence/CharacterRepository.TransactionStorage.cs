@@ -10,6 +10,15 @@ internal sealed partial class CharacterRepository
 {
     const string PortablePromotionScopeFilter = "campaign=@campaign AND period=@period AND realm=@realm AND promotion_group=@group";
 
+    static SqliteCommand WarCommand(SqliteConnection db, SqliteTransaction? tx, string account, ushort character, Guid battle)
+    {
+        var command = db.CreateCommand(); command.Transaction = tx;
+        command.Parameters.AddWithValue("$account", account);
+        command.Parameters.AddWithValue("$id", character);
+        command.Parameters.AddWithValue("$battle", battle.ToString("N"));
+        return command;
+    }
+
     static SqliteCommand ManagementCommand(SqliteConnection db, SqliteTransaction? transaction, string sql,
         params (string Name, object Value)[] values)
     {

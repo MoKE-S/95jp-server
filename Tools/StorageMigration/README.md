@@ -71,3 +71,7 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 `import-guild`提供215/physical11/guild_shared_transactions的171表候选，在原profile上追加25张公会申请、出勤、仓库历史/回执、贡献结算、NPC与红包/传送回执依赖表。公会NPC个人制作的活跃唯一索引用生成判别列保持；到期非唯一索引保留对应筛选前缀。来源DDL/对象指纹、全部源值、rowid和历史序列仍须逐项核对。回执/制作ID当前预算64码点，超限源保留并拒绝，不截断或跳行；旧profile不改号。
 
 `DfoServer --selftest-guild-storage [私有JSON]`使用真实事务参与者验证公会共享状态，无配置跑SQLite及既有公会定向回归；Maria配置Purpose为`isolated-r95-guild-storage-tests`，只接受自有r95_progress_隔离库。参与者显式返回原提交判据，拒绝可能回滚部分写入，调用方不得因正常返回就无条件提交。该入口不监听游戏，不能用来装配完整Maria运行实例。
+
+`import-game-schema`提供215/physical12/game_schema_snapshot的完整264张业务表静态候选；源sqlite_sequence按各表历史高水位保全，不造同名空表。全部源列及rowid逐值核对，保留NULL文本主键的原唯一语义（以独立物理rowid和可空UNIQUE表达），以及野兽/团队在途记录的部分唯一约束。非唯一部分索引映为相同键的完整索引，查询条件保留，尚未作生产负载优化。新增跨表引用的回执、订单、队伍/比赛等文本键预算64码点；其它已有profile预算继续适用，严格SQL模式拒绝超长值，保留源而不截断。
+
+完整静态候选只证明结构和数据搬迁，不能直接作为完整Maria游戏实例启动。`DfoServer --selftest-special-storage [私有JSON]`用于特殊公会副本、卷轴、退票及配额参与者，配置Purpose为`isolated-r95-special-storage-tests`，限定自有r95_progress_隔离库；不监听游戏，不写玩家源。
