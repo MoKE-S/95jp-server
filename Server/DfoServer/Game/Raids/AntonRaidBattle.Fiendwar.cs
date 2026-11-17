@@ -606,7 +606,8 @@ internal sealed partial class AntonRaidBattle
     TimeSpan? FiendwarClockRemainingLocked()
     {
         if (current.Fiendwar is not { Failed: false, Cleared: false } field) return null;
-        var end = field.Timers.Values.Select(row => row.End).Append(field.Deadline)
+        // 暂停计时的原End不参与唤醒，否则越过原截止后剩余被夹成0并空转。
+        var end = field.Timers.Values.Where(row => row.FrozenRemaining is null).Select(row => row.End).Append(field.Deadline)
             .Concat(field.PendingMoves.Values.Select(row => row.Due))
             .Concat(field.PendingProduction.Values.Select(row => row.Due))
             .Concat(field.Merchant is { } merchant ? [merchant.End] : [])

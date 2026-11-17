@@ -1630,18 +1630,34 @@ internal static partial class FiendwarRaidTcpTests
                     var actor = session.ReadLukeDisconnectActorHint();
                     var battle = actor is null ? null : session.CurrentRaidBattle(actor);
                     var receipt = session.RaidDungeonResultFocus();
-                    That(originalRuns[index] is { } original && ReferenceEquals(session.PartyDungeon, original) &&
-                        session.Phase == SessionPhase.Settlement && receipt is not null &&
-                        receipt.Snapshot.Identity.InstanceId == original.Id && receipt.Entry.DungeonId == dungeon &&
-                        actor is not null && battle is not null && battle.HasDungeonContribution(actor, original.Id) &&
-                        !battle.View.FiendwarExpiredRuns.Contains(original.Id),
-                        "普通目标真实Clear后原Run、ClearFact与贡献保留结算场景，不被自身成功候选标为Expired" +
-                        $" area={area} phase={session.Phase} sameRun={ReferenceEquals(session.PartyDungeon, originalRuns[index])}" +
-                        $" receipt={receipt?.Snapshot.Identity.InstanceId} expected={originalRuns[index]?.Id}" +
+                    var original = originalRuns[index];
+                    var phase = session.Phase;
+                    // 诊断只附既有条件的当前状态。具体失败条件尚未证明，不放宽原断言。
+                    static string Flag(bool value) => value ? "true" : "false";
+                    bool sameRun = original is { } keptRun && ReferenceEquals(session.PartyDungeon, keptRun);
+                    bool receiptEmpty = receipt is null;
+                    bool receiptInstance = receipt is { } instanceReceipt && original is { } instanceRun &&
+                        instanceReceipt.Snapshot.Identity.InstanceId == instanceRun.Id;
+                    bool receiptDungeon = receipt is { } dungeonReceipt && dungeonReceipt.Entry.DungeonId == dungeon;
+                    bool hasActor = actor is not null;
+                    bool hasBattle = battle is not null;
+                    bool contributed = actor is { } contributionActor && battle is { } contributionBattle &&
+                        original is { } contributionRun &&
+                        contributionBattle.HasDungeonContribution(contributionActor, contributionRun.Id);
+                    bool expired = battle is { } expiredBattle && original is { } expiredRun &&
+                        expiredBattle.View.FiendwarExpiredRuns.Contains(expiredRun.Id);
+                    That(sameRun && phase == SessionPhase.Settlement && !receiptEmpty && receiptInstance &&
+                        receiptDungeon && hasActor && hasBattle && contributed && !expired,
+                        "普通目标真实Clear后原Run、ClearFact与贡献保留结算场景，不被自身成功候选标为Expired；" +
+                        $" area={area} 原Run引用相等={Flag(sameRun)} Phase={phase} receipt空={Flag(receiptEmpty)}" +
+                        $" instance匹配={(receiptEmpty || original is null ? "未判定" : Flag(receiptInstance))}" +
+                        $" dungeon匹配={(receiptEmpty ? "未判定" : Flag(receiptDungeon))}" +
+                        $" actor有={Flag(hasActor)} battle有={Flag(hasBattle)}" +
+                        $" HasDungeonContribution={(hasActor && hasBattle && original is not null ? Flag(contributed) : "未判定")}" +
+                        $" Expired={(hasBattle && original is not null ? Flag(expired) : "未判定")}" +
+                        $" receipt={receipt?.Snapshot.Identity.InstanceId} expected={original?.Id}" +
                         $" receiptDungeon={receipt?.Entry.DungeonId} expectedDungeon={dungeon}" +
-                        $" contribution={(actor is not null && originalRuns[index] is { } prior ? battle?.HasDungeonContribution(actor, prior.Id) : null)}" +
-                        $" expired={(originalRuns[index] is { } priorRun ? battle?.View.FiendwarExpiredRuns.Contains(priorRun.Id) : null)}" +
-                        $" sourceTarget={sourcePending?.Target.Side} sourceEnemy={sourcePending?.Target.EnemySerial}");
+                        $" sourceTarget={sourcePending?.Target.Side} sourceEnemy={sourcePending?.Target.EnemySerial}；具体失败条件尚未证明");
                     var seen = clearFrames.GetValueOrDefault(team[index].Id);
                     That(seen.Clear == beforeClearFrames[index].Clear + 1 && seen.Town == beforeClearFrames[index].Town,
                         "普通目标成功只发一次31，原生报告及合法退出之前不自动发送24回城");
