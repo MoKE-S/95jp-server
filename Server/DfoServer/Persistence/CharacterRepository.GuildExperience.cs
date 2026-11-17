@@ -24,11 +24,19 @@ internal sealed partial class CharacterRepository
     public GuildExperienceEntitlement? ReadGuildKillEntitlement(ushort characterId, long now)
     {
         using var db = database.Open();
-        using var command = ManagementCommand(db, null, """
+
+        var result = ReadGuildKillEntitlementInTransaction(db, null, characterId, now);
+        return result;
+    }
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildExperienceEntitlement? ReadGuildKillEntitlementInTransaction(DbConnection db, DbTransaction? tx, ushort characterId, long now)
+    {
+        using var command = GuildCommand(db, tx, """
             SELECT m.guild_id,m.joined_at_unix,b.value,b.expires_unix FROM guild_members m
             JOIN guild_benefits b ON b.guild_id=m.guild_id AND b.type=1
-            WHERE m.character_id=$id AND b.value>0 AND b.expires_unix>$now
-            """, ("$id", characterId), ("$now", now));
+            WHERE m.character_id=@id AND b.value>0 AND b.expires_unix>@now
+            """, ("@id", characterId), ("@now", now));
         using var reader = command.ExecuteReader();
         return reader.Read() ? new(checked((uint)reader.GetInt64(0)), reader.GetInt64(1), reader.GetInt32(2), reader.GetInt64(3)) : null;
     }
@@ -37,7 +45,7 @@ internal sealed partial class CharacterRepository
         ushort characterId, ExperienceBonuses? bonuses, long now)
     {
         if (bonuses?.GuildEntitlement is not { } entitlement) return bonuses;
-        using var command = ManagementCommand(db, tx, """
+        using var command = GuildCommand(db, tx, """
             SELECT 1 FROM guild_members m JOIN characters c ON c.id=m.character_id
             JOIN guild_benefits b ON b.guild_id=m.guild_id AND b.type=1
             WHERE m.character_id=@id AND c.account=@account AND m.guild_id=@guild AND m.joined_at_unix=@joined
@@ -51,7 +59,7 @@ internal sealed partial class CharacterRepository
     static ExperienceBonuses? ReadCommittedGuildExperience(DbConnection db, DbTransaction tx,
         ushort characterId, Guid eventId, ExperienceBonuses? fallback)
     {
-        using var command = ManagementCommand(db, tx,
+        using var command = GuildCommand(db, tx,
             "SELECT bonuses FROM guild_experience_receipts WHERE character_id=@id AND event_id=@event",
             ("@id", characterId), ("@event", eventId.ToString("N")));
         return command.ExecuteScalar() is string json ? JsonSerializer.Deserialize<ExperienceBonuses>(json)
@@ -62,7 +70,7 @@ internal sealed partial class CharacterRepository
         ushort characterId, Guid eventId, ExperienceBonuses? bonuses)
     {
         if (bonuses?.GuildEntitlement is null) return;
-        using var command = ManagementCommand(db, tx, """
+        using var command = GuildCommand(db, tx, """
             INSERT INTO guild_experience_receipts(character_id,event_id,bonuses) VALUES(@id,@event,@bonuses)
             """, ("@id", characterId), ("@event", eventId.ToString("N")), ("@bonuses", JsonSerializer.Serialize(bonuses)));
         command.ExecuteNonQuery();

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Guild;
 using DfoServer.GameWorld.Guilds;
 using Microsoft.Data.Sqlite;
@@ -25,31 +26,40 @@ internal static class GuildGrowthItemSchema
 
 internal sealed partial class CharacterRepository : IGuildExperienceStore
 {
-    static GuildExperienceMembership? ReadGrowthMembership(SqliteConnection db, SqliteTransaction? tx,
+    static GuildExperienceMembership? ReadGrowthMembership(DbConnection db, DbTransaction? tx,
         GuildManagementIdentity actor)
     {
-        using var command = ManagementCommand(db, tx, """
+        using var command = GuildCommand(db, tx, """
             SELECT m.guild_id,m.joined_at_unix FROM guild_members m JOIN characters c ON c.id=m.character_id
-            WHERE c.id=$id AND c.account=$account
-            """, ("$id", actor.CharacterId), ("$account", actor.Owner.Account));
+            WHERE c.id=@id AND c.account=@account
+            """, ("@id", actor.CharacterId), ("@account", actor.Owner.Account));
         using var reader = command.ExecuteReader();
         return reader.Read() ? new(checked((uint)reader.GetInt64(0)), reader.GetInt64(1)) : null;
     }
     public GuildExperienceMembership? ReadGuildExperienceMembership(GuildManagementIdentity actor) => actor.Owner.Execute(() =>
     {
         if (!actor.IsCurrent()) return null;
-        using var db = database.Open(); return ReadGrowthMembership(db, null, actor);
+        using var db = database.Open();
+        var result = ReadGuildExperienceMembershipInTransaction(db, null, actor);
+        return result;
     });
-    static bool GrowthReceipt(SqliteConnection db, SqliteTransaction tx, GuildManagementIdentity actor, string key,
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildExperienceMembership? ReadGuildExperienceMembershipInTransaction(DbConnection db, DbTransaction? tx, GuildManagementIdentity actor)
+    {
+        if (!actor.IsCurrent()) return null;
+        return ReadGrowthMembership(db, tx, actor);
+    }
+    static bool GrowthReceipt(DbConnection db, DbTransaction tx, GuildManagementIdentity actor, string key,
         GuildExperienceMembership membership, short slot, GuildExperienceGiftPlan? plan, out bool matches)
     {
-        using var command = ManagementCommand(db, tx, """
+        using var command = GuildCommand(db, tx, """
             SELECT account,character_id,guild_id,joined_at_unix,source_uid,source_slot,item_id,amount
-            FROM guild_growth_item_receipts WHERE request_id=$key
-            """, ("$key", key));
+            FROM guild_growth_item_receipts WHERE request_id=@key
+            """, ("@key", key));
         using var reader = command.ExecuteReader(); matches = false;
         if (!reader.Read()) return false;
-        matches = reader.GetString(0) == actor.Owner.Account && reader.GetInt32(1) == actor.CharacterId &&
+        matches = DirectoryName(reader, 0) == actor.Owner.Account && reader.GetInt32(1) == actor.CharacterId &&
             reader.GetInt64(2) == membership.GuildId && reader.GetInt64(3) == membership.JoinedAtUnix && reader.GetInt32(5) == slot &&
             (plan is null || reader.GetInt64(4) == plan.Source.Uid && reader.GetInt32(6) == plan.Definition.Item.Id &&
                 reader.GetInt32(7) == plan.Definition.Amount);
@@ -60,11 +70,20 @@ internal sealed partial class CharacterRepository : IGuildExperienceStore
         {
             if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue) return new(19);
             using var db = database.Open(); using var tx = db.BeginRead();
+
+        var result = ReplayGuildExperienceGiftInTransaction(db, tx, actor, requestId, slot, now);
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildExperienceCommit? ReplayGuildExperienceGiftInTransaction(DbConnection db, DbTransaction tx, GuildManagementIdentity actor, string requestId, short slot, long now)
+    {
+            if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue) return new(19);
             if (!GuildRequestAvailable(db, tx, requestId, 5, actor.Owner.Account, actor.CharacterId)) return new(14);
             if (ReadGrowthMembership(db, tx, actor) is not { } membership) return new(34);
             if (!GrowthReceipt(db, tx, actor, requestId, membership, slot, null, out bool matches)) return null;
             return matches ? new(0, ReadManagement(db, tx, actor.Owner.Account, actor.CharacterId), true) : new(14);
-        });
+    }
     public GuildExperienceCommit CommitGuildExperienceGift(GuildManagementIdentity actor, GuildExperienceGiftPlan plan,
         GuildParameterCatalog parameters, string requestId, long now) => actor.Owner.Execute<GuildExperienceCommit>(() =>
     {
@@ -75,6 +94,21 @@ internal sealed partial class CharacterRepository : IGuildExperienceStore
             plan.Inventory.Reason != "guild_experience_gift") return new(19);
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitGuildExperienceGift");
         using var tx = write.Transaction;
+
+        var result = CommitGuildExperienceGiftInTransaction(db, tx, out bool commit, actor, plan, parameters, requestId, now);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildExperienceCommit CommitGuildExperienceGiftInTransaction(DbConnection db, DbTransaction tx, out bool commit, GuildManagementIdentity actor, GuildExperienceGiftPlan plan, GuildParameterCatalog parameters, string requestId, long now)
+    {
+        commit = false;
+        if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue ||
+            plan.Expected.Id != actor.CharacterId || plan.Source.Uid <= 0 || plan.Source.IsExpired(now) ||
+            plan.Expected.Inventory.Find(plan.Source.Position) != plan.Source || plan.Source.Core.ItemId != plan.Definition.Item.Id ||
+            plan.Definition.Amount <= 0 || !ReferenceEquals(plan.Expected.Inventory, plan.Inventory.Before) ||
+            plan.Inventory.Reason != "guild_experience_gift") return new(19);
         if (!GuildRequestAvailable(db, tx, requestId, 5, actor.Owner.Account, actor.CharacterId)) return new(14);
         var state = ReadManagement(db, tx, actor.Owner.Account, actor.CharacterId);
         var membership = ReadGrowthMembership(db, tx, actor);
@@ -88,27 +122,27 @@ internal sealed partial class CharacterRepository : IGuildExperienceStore
         var current = Require(db, tx, actor.Owner.Account, actor.Name);
         if (current.Position != plan.Expected.Position || !plan.Definition.Item.AllowsUse(current.Level, current.Job)) return new(19);
         var committed = CommitInventoryInTransaction(db, tx, actor.Owner, plan.Expected, plan.Inventory);
-        using var command = ManagementCommand(db, tx, """
-            UPDATE guilds SET experience=$after,level=$level
-            WHERE guild_id=$guild AND experience=$before AND tier=$tier AND level=$oldLevel
-            """, ("$after", after), ("$level", level), ("$guild", state.Guild.Id), ("$before", experience),
-            ("$tier", state.Guild.Tier), ("$oldLevel", state.Guild.Level));
+        using var command = GuildCommand(db, tx, """
+            UPDATE guilds SET experience=@after,level=@level
+            WHERE guild_id=@guild AND experience=@before AND tier=@tier AND level=@oldLevel
+            """, ("@after", after), ("@level", level), ("@guild", state.Guild.Id), ("@before", experience),
+            ("@tier", state.Guild.Tier), ("@oldLevel", state.Guild.Level));
         if (command.ExecuteNonQuery() != 1) return new(14);
         command.CommandText = """
             INSERT INTO guild_growth_item_receipts(request_id,account,character_id,guild_id,joined_at_unix,
                 source_uid,source_slot,item_id,amount,before_experience,after_experience,before_level,after_level,created_at_unix)
-            VALUES($key,$account,$id,$guild,$joined,$uid,$slot,$item,$amount,$before,$after,$oldLevel,$level,$now)
+            VALUES(@key,@account,@id,@guild,@joined,@uid,@slot,@item,@amount,@before,@after,@oldLevel,@level,@now)
             """;
-        command.Parameters.AddWithValue("$key", requestId); command.Parameters.AddWithValue("$account", actor.Owner.Account);
-        command.Parameters.AddWithValue("$id", actor.CharacterId); command.Parameters.AddWithValue("$joined", membership.JoinedAtUnix);
-        command.Parameters.AddWithValue("$uid", plan.Source.Uid); command.Parameters.AddWithValue("$slot", plan.Source.Position.Index);
-        command.Parameters.AddWithValue("$item", plan.Definition.Item.Id); command.Parameters.AddWithValue("$amount", plan.Definition.Amount);
-        command.Parameters.AddWithValue("$now", now); command.ExecuteNonQuery();
+        GuildBind(command, "@key", requestId); GuildBind(command, "@account", actor.Owner.Account);
+        GuildBind(command, "@id", actor.CharacterId); GuildBind(command, "@joined", membership.JoinedAtUnix);
+        GuildBind(command, "@uid", plan.Source.Uid); GuildBind(command, "@slot", plan.Source.Position.Index);
+        GuildBind(command, "@item", plan.Definition.Item.Id); GuildBind(command, "@amount", plan.Definition.Amount);
+        GuildBind(command, "@now", now); command.ExecuteNonQuery();
         ClaimGuildRequest(db, tx, requestId, 5, actor.Owner.Account, actor.CharacterId);
         TouchManagement(db, tx, state.Guild.Id);
         var result = ReadManagement(db, tx, actor.Owner.Account, actor.CharacterId)
             ?? throw new InvalidDataException("公会经验书提交后会籍消失");
         if (!actor.IsCurrent()) return new(3);
-        tx.Commit(); return new(0, result, Character: committed with { Guild = result.Guild }, Inventory: plan.Inventory);
-    });
+        commit = true; return new(0, result, Character: committed with { Guild = result.Guild }, Inventory: plan.Inventory);
+    }
 }

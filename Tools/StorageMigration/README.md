@@ -67,3 +67,7 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 `import-character-transfer`提供215/physical10/character_transfer_assets的146表候选，加入拍卖挂牌/寄金币额度/本金续封来源账本。来源长键保留完整唯一性与独立rowid，挂牌历史高水位和ID范围保持。本金的即时FK依赖已验证的先建邮件/再引用及先清来源/再删邮件顺序，不能当作任意deferred事务的通用映射。
 
 `DfoServer --selftest-character-transfer [私有JSON]`无配置验证SQLite，有配置时Purpose须为`isolated-r95-character-transfer-tests`且ConnectionString仅指自有r95_progress_隔离库。真实参与者使用外层事务，不监听游戏、不访问玩家源；全游戏运行仍不能从此profile启动。
+
+`import-guild`提供215/physical11/guild_shared_transactions的171表候选，在原profile上追加25张公会申请、出勤、仓库历史/回执、贡献结算、NPC与红包/传送回执依赖表。公会NPC个人制作的活跃唯一索引用生成判别列保持；到期非唯一索引保留对应筛选前缀。来源DDL/对象指纹、全部源值、rowid和历史序列仍须逐项核对。回执/制作ID当前预算64码点，超限源保留并拒绝，不截断或跳行；旧profile不改号。
+
+`DfoServer --selftest-guild-storage [私有JSON]`使用真实事务参与者验证公会共享状态，无配置跑SQLite及既有公会定向回归；Maria配置Purpose为`isolated-r95-guild-storage-tests`，只接受自有r95_progress_隔离库。参与者显式返回原提交判据，拒绝可能回滚部分写入，调用方不得因正常返回就无条件提交。该入口不监听游戏，不能用来装配完整Maria运行实例。

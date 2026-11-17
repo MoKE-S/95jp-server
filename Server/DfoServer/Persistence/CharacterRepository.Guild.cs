@@ -10,23 +10,39 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
 {
     // 公会名/地址查重只读 `guilds` 的唯一索引，不加载公会行本身：
     // 创建窗口的两次查重是高频低价值请求，不为此打开写事务或读整张表。
-    public bool NameTaken(string name) => GuildTextTaken("SELECT 1 FROM guilds WHERE name=$text LIMIT 1", name);
+    public bool NameTaken(string name) => GuildTextTaken("SELECT 1 FROM guilds WHERE name=@text LIMIT 1", name);
 
-    public bool AddressTaken(string address) => GuildTextTaken("SELECT 1 FROM guilds WHERE address=$text LIMIT 1", address);
+    public bool AddressTaken(string address) => GuildTextTaken("SELECT 1 FROM guilds WHERE address=@text LIMIT 1", address);
 
     public long? GuildOf(ushort characterId)
     {
         using var db = database.Open();
-        using var command = db.CreateCommand();
-        command.CommandText = "SELECT guild_id FROM guild_members WHERE character_id=$id";
-        command.Parameters.AddWithValue("$id", characterId);
+
+        var result = GuildOfInTransaction(db, null, characterId);
+        return result;
+    }
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal long? GuildOfInTransaction(DbConnection db, DbTransaction? tx, ushort characterId)
+    {
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = "SELECT guild_id FROM guild_members WHERE character_id=@id";
+        GuildBind(command, "@id", characterId);
         return command.ExecuteScalar() is long guild && guild != 0 ? guild : null;
     }
 
     public GuildMembership? GuildMembershipOf(ushort characterId)
     {
         using var db = database.Open();
-        return ReadGuildMembership(db, characterId, null);
+
+        var result = GuildMembershipOfInTransaction(db, null, characterId);
+        return result;
+    }
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildMembership? GuildMembershipOfInTransaction(DbConnection db, DbTransaction? tx, ushort characterId)
+    {
+        return ReadGuildMembership(db, characterId, tx);
     }
 
     static GuildMembership? ReadGuildMembership(DbConnection db, ushort characterId, DbTransaction? transaction)
@@ -40,11 +56,11 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
             FROM guild_members m JOIN guilds g ON g.guild_id=m.guild_id
             JOIN characters c ON c.id=g.master_character_id WHERE m.character_id=@id
             """;
-        DirectoryBind(command, "@id", characterId);
+        GuildBind(command, "@id", characterId);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
         var guild = new GuildMembership(checked((uint)reader.GetInt64(0)), DirectoryName(reader, 1), checked((byte)reader.GetInt32(2)),
-            checked((ushort)reader.GetInt32(3)), DirectoryName(reader, 4), reader.GetString(5),
+            checked((ushort)reader.GetInt32(3)), DirectoryName(reader, 4), DirectoryName(reader, 5),
             checked((uint)reader.GetInt64(6)), checked((uint)reader.GetInt64(7)))
             {
                 Tier = checked((byte)reader.GetInt32(8)), Crystals = checked((uint)reader.GetInt64(9)),
@@ -63,15 +79,23 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
     public GuildPermitTarget? FindPermitTarget(string name)
     {
         using var db = database.Open();
-        using var command = db.CreateCommand();
-        command.CommandText = """
+
+        var result = FindPermitTargetInTransaction(db, null, name);
+        return result;
+    }
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildPermitTarget? FindPermitTargetInTransaction(DbConnection db, DbTransaction? tx, string name)
+    {
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        command.CommandText = db is SqliteConnection ? """
             SELECT c.id, c.account, EXISTS(SELECT 1 FROM guild_members m WHERE m.character_id=c.id)
-            FROM characters c WHERE c.name=$name LIMIT 1
-            """;
-        command.Parameters.AddWithValue("$name", name);
+            FROM characters c WHERE c.name=@name LIMIT 1
+            """ : "SELECT c.id,c.account,EXISTS(SELECT 1 FROM guild_members m WHERE m.character_id=c.id) FROM characters c WHERE c.__r95_name_key=" + CharacterDirectorySchema.NameKey("@name") + " LIMIT 1";
+        GuildBind(command, "@name", name);
         using var reader = command.ExecuteReader();
         return reader.Read()
-            ? new GuildPermitTarget(checked((ushort)reader.GetInt32(0)), reader.GetString(1), reader.GetInt32(2) != 0)
+            ? new GuildPermitTarget(checked((ushort)reader.GetInt32(0)), DirectoryName(reader, 1), reader.GetInt32(2) != 0)
             : null;
     }
 
@@ -83,11 +107,19 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
     {
         using var db = database.Open();
         using var transaction = db.BeginRead();
+
+        var result = LoadCharacterByIdInTransaction(db, transaction, owner, characterId);
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal Character? LoadCharacterByIdInTransaction(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner, ushort characterId)
+    {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT * FROM characters WHERE account=$account AND id=$id";
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$id", characterId);
+        command.CommandText = "SELECT * FROM characters WHERE account=@account AND id=@id";
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@id", characterId);
         Character character;
         using (var reader = command.ExecuteReader())
         {
@@ -96,7 +128,7 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
             character = Read(reader);
         }
         return ReadProgress(db, character, transaction);
-    });
+    }
 
     /// <summary>
     /// 创建公会提交：**扣建会花费 + 写公会行 + 写成员行（会长与被邀请角色）在同一个外层事务里**，
@@ -115,9 +147,19 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
             using var db = database.Open();
             using var write = db.BeginWrite("CharacterRepository.CreateGuild");
             using var transaction = write.Transaction;
-            if (GuildTextTaken(db, transaction, "SELECT 1 FROM guilds WHERE name=$text LIMIT 1", plan.Name))
+
+        var result = CreateGuildInTransaction(db, transaction, out bool commit, owner, expected, plan);
+        if (commit) transaction.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildCreateResult CreateGuildInTransaction(DbConnection db, DbTransaction transaction, out bool commit, AccountOwners.Lease owner, Character expected, GuildCreatePlan plan)
+    {
+        commit = false;
+            if (GuildTextTaken(db, transaction, "SELECT 1 FROM guilds WHERE name=@text LIMIT 1", plan.Name))
                 return new GuildCreateResult(GuildCreateError.NameTaken, null, 0);
-            if (GuildTextTaken(db, transaction, "SELECT 1 FROM guilds WHERE address=$text LIMIT 1", plan.Address))
+            if (GuildTextTaken(db, transaction, "SELECT 1 FROM guilds WHERE address=@text LIMIT 1", plan.Address))
                 return new GuildCreateResult(GuildCreateError.AddressTaken, null, 0);
             if (GuildMembershipExists(db, transaction, expected.Id))
                 return new GuildCreateResult(GuildCreateError.AlreadyInGuild, null, 0);
@@ -136,9 +178,9 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
             if (plan.InviteeCharacterId != 0)
                 RemoveAllGuildApplications(db, transaction, plan.InviteeCharacterId, checked((uint)guildId));
             character = character with { Guild = ReadGuildMembership(db, character.Id, transaction) };
-            transaction.Commit();
+            commit = true;
             return new GuildCreateResult(GuildCreateError.None, character, guildId);
-        });
+    }
 
     bool GuildTextTaken(string sql, string text)
     {
@@ -146,22 +188,22 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
         return GuildTextTaken(db, null, sql, text);
     }
 
-    static bool GuildTextTaken(SqliteConnection db, SqliteTransaction? transaction, string sql, string text)
+    static bool GuildTextTaken(DbConnection db, DbTransaction? transaction, string sql, string text)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = sql;
-        command.Parameters.AddWithValue("$text", text);
+        GuildBind(command, "@text", text);
         using var reader = command.ExecuteReader();
         return reader.Read();
     }
 
-    static bool GuildMembershipExists(SqliteConnection db, SqliteTransaction transaction, ushort characterId)
+    static bool GuildMembershipExists(DbConnection db, DbTransaction transaction, ushort characterId)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT 1 FROM guild_members WHERE character_id=$id LIMIT 1";
-        command.Parameters.AddWithValue("$id", characterId);
+        command.CommandText = "SELECT 1 FROM guild_members WHERE character_id=@id LIMIT 1";
+        GuildBind(command, "@id", characterId);
         using var reader = command.ExecuteReader();
         return reader.Read();
     }
@@ -171,36 +213,36 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
     /// （职位同样先固定 0——客户端职位编号与「会长」的对应关系尚未取证，成员玩法接入后按实际职位表校正）。
     /// 公会等级/经验/基金/结晶一律从 0 起，不预置成长值。
     /// </summary>
-    static long InsertGuild(SqliteConnection db, SqliteTransaction transaction, GuildCreatePlan plan, ushort masterId)
+    static long InsertGuild(DbConnection db, DbTransaction transaction, GuildCreatePlan plan, ushort masterId)
     {
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO guilds(name,address,master_character_id,tier,level,experience,public_funds,guild_crystal,notice,memo,created_at_unix)
-            VALUES($name,$address,$master,0,1,0,0,0,'','',$created);
+            VALUES(@name,@address,@master,0,1,0,0,0,'','',@created);
             SELECT last_insert_rowid();
-            """;
-        command.Parameters.AddWithValue("$name", plan.Name);
-        command.Parameters.AddWithValue("$address", plan.Address);
-        command.Parameters.AddWithValue("$master", masterId);
-        command.Parameters.AddWithValue("$created", plan.CreatedAtUnix);
+            """ : "INSERT INTO guilds(name,address,master_character_id,tier,level,experience,public_funds,guild_crystal,notice,memo,created_at_unix) VALUES(@name,@address,@master,0,1,0,0,0,'','',@created); SELECT LAST_INSERT_ID()");
+        GuildBind(command, "@name", plan.Name);
+        GuildBind(command, "@address", plan.Address);
+        GuildBind(command, "@master", masterId);
+        GuildBind(command, "@created", plan.CreatedAtUnix);
         long guildId = Convert.ToInt64(command.ExecuteScalar());
 
         command.CommandText = """
             INSERT INTO guild_members(guild_id,character_id,grade,contribution,member_memo,joined_at_unix,last_login_unix)
-            VALUES($guild,$id,0,0,'',$created,0)
+            VALUES(@guild,@id,0,0,'',@created,0)
             """;
         command.Parameters.Clear();
-        command.Parameters.AddWithValue("$guild", guildId);
-        command.Parameters.AddWithValue("$id", masterId);
-        command.Parameters.AddWithValue("$created", plan.CreatedAtUnix);
+        GuildBind(command, "@guild", guildId);
+        GuildBind(command, "@id", masterId);
+        GuildBind(command, "@created", plan.CreatedAtUnix);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("创建公会的会长成员行写入失败");
         if (plan.InviteeCharacterId == 0 || plan.InviteeCharacterId == masterId)
             return guildId;
         command.Parameters.Clear();
-        command.Parameters.AddWithValue("$guild", guildId);
-        command.Parameters.AddWithValue("$id", plan.InviteeCharacterId);
-        command.Parameters.AddWithValue("$created", plan.CreatedAtUnix);
+        GuildBind(command, "@guild", guildId);
+        GuildBind(command, "@id", plan.InviteeCharacterId);
+        GuildBind(command, "@created", plan.CreatedAtUnix);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("创建公会的被邀请成员行写入失败");
         return guildId;
     }

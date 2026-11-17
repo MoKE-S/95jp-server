@@ -16,11 +16,23 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
             if (source is not (GuildContributionSource.Login or GuildContributionSource.Chat)) return new(23);
             using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.ObserveGuildContribution");
             using var tx = write.Transaction;
+
+        var result = ObserveGuildContributionInTransaction(db, tx, out bool commit, actor, source, now);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildContributionCommit ObserveGuildContributionInTransaction(DbConnection db, DbTransaction tx, out bool commit, GuildManagementIdentity actor, GuildContributionSource source, long now)
+    {
+        commit = false;
+            if (!actor.IsCurrent() || now is <= 0 or > int.MaxValue) return new GuildContributionCommit(3);
+            if (source is not (GuildContributionSource.Login or GuildContributionSource.Chat)) return new(23);
             string eventId = $"daily:{actor.CharacterId}:{GuildAttendanceDay.Start(now)}:{(byte)source}";
             var result = CreditGuildContributionInTransaction(db, tx, actor.Owner, actor.CharacterId, source, eventId, now);
             if (!actor.IsCurrent()) return new(3);
-            tx.Commit(); return result;
-        });
+            commit = true; return result;
+    }
 
     // 结算调用方与资产共用一个事务；回执先记录零归属，防止事后入会重放旧事件。
     internal GuildContributionCommit CreditGuildContributionInTransaction(DbConnection db, DbTransaction tx,
@@ -35,14 +47,14 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
     {
         if (eventId.Length is < 1 or > 256 || now is <= 0 or > int.MaxValue)
             throw new InvalidDataException("公会贡献事件无效");
-        using (var ownership = ManagementCommand(db, tx, "SELECT 1 FROM characters WHERE id=@id AND account=@account",
+        using (var ownership = GuildCommand(db, tx, "SELECT 1 FROM characters WHERE id=@id AND account=@account",
             ("@id", id), ("@account", account)))
             if (ownership.ExecuteScalar() is null) return new(3);
         int amount = awardedPoints ?? GuildContributionRules.Points(source);
         if (amount <= 0 || expectedMembership is { } expected && expected.CharacterId != id)
             throw new InvalidDataException("公会贡献冻结归属或分值无效");
         long day = GuildAttendanceDay.Start(now), week = GuildContributionRules.WeekStart(now);
-        using var command = ManagementCommand(db, tx, """
+        using var command = GuildCommand(db, tx, """
             SELECT character_id,source FROM guild_contribution_events
             WHERE event_id=@event OR (character_id=@id AND business_day_unix=@day AND source=@source AND source IN (1,2))
             """, ("@event", eventId), ("@id", id), ("@day", day), ("@source", (byte)source));
@@ -61,7 +73,7 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         if (state is not null)
         {
             command.CommandText = "SELECT joined_at_unix FROM guild_members WHERE character_id=@id AND guild_id=@guild";
-            DirectoryBind(command, "@guild", state.Guild.Id);
+            GuildBind(command, "@guild", state.Guild.Id);
             joined = Convert.ToInt64(command.ExecuteScalar());
             if (joined > now) return new(3);
             if (expectedMembership is { } frozen && (frozen.GuildId != state.Guild.Id || frozen.JoinedAtUnix != joined))
@@ -70,12 +82,12 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         if (state is not null)
         {
             // 累计展示值按存储上限封顶，真实事件分值继续用于周结算及任务推进。
-            command.CommandText = """
+            command.CommandText = db is SqliteConnection ? """
                 UPDATE guild_members SET contribution=MIN(contribution+@amount,@maximum)
                 WHERE character_id=@id AND guild_id=@guild AND joined_at_unix=@joined AND contribution BETWEEN 0 AND @maximum
-                """;
-            DirectoryBind(command, "@amount", amount); DirectoryBind(command, "@joined", joined);
-            DirectoryBind(command, "@maximum", int.MaxValue);
+                """ : "UPDATE guild_members SET contribution=LEAST(contribution+@amount,@maximum) WHERE character_id=@id AND guild_id=@guild AND joined_at_unix=@joined AND contribution BETWEEN 0 AND @maximum";
+            GuildBind(command, "@amount", amount); GuildBind(command, "@joined", joined);
+            GuildBind(command, "@maximum", int.MaxValue);
             if (command.ExecuteNonQuery() != 1) return new(22);
         }
         command.CommandText = """
@@ -84,10 +96,10 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
             SELECT @event,@id,@guildId,@joinedAt,@source,@day,@week,@points,@now
             WHERE EXISTS(SELECT 1 FROM characters WHERE id=@id AND account=@account)
             """;
-        DirectoryBind(command, "@guildId", state is null ? DBNull.Value : state.Guild.Id);
-        DirectoryBind(command, "@joinedAt", joined); DirectoryBind(command, "@week", week);
-        DirectoryBind(command, "@points", state is null ? 0 : amount); DirectoryBind(command, "@now", now);
-        DirectoryBind(command, "@account", DirectoryText(db, account));
+        GuildBind(command, "@guildId", state is null ? DBNull.Value : state.Guild.Id);
+        GuildBind(command, "@joinedAt", joined); GuildBind(command, "@week", week);
+        GuildBind(command, "@points", state is null ? 0 : amount); GuildBind(command, "@now", now);
+        GuildBind(command, "@account", DirectoryText(db, account));
         if (command.ExecuteNonQuery() != 1) return new(3);
         if (state is null) return new(0);
         long revision = TouchManagement(db, tx, state.Guild.Id);
@@ -102,11 +114,22 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         if (!actor.IsCurrent() || now is <= 0 or > int.MaxValue) return new GuildContributionCommit(3);
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.SettleGuildContribution");
         using var tx = write.Transaction;
+
+        var result = SettleGuildContributionInTransaction(db, tx, out bool commit, actor, expected, now, prepare);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildContributionCommit SettleGuildContributionInTransaction(DbConnection db, DbTransaction tx, out bool commit, GuildManagementIdentity actor, Character expected, long now, Func<Character, int, InventoryPlan?> prepare)
+    {
+        commit = false;
+        if (!actor.IsCurrent() || now is <= 0 or > int.MaxValue) return new GuildContributionCommit(3);
         var state = ReadManagement(db, tx, actor.Owner.Account, actor.CharacterId);
         if (state is null) return new(34);
-        using var command = ManagementCommand(db, tx,
-            "SELECT joined_at_unix FROM guild_members WHERE character_id=$id AND guild_id=$guild",
-            ("$id", actor.CharacterId), ("$guild", state.Guild.Id));
+        using var command = GuildCommand(db, tx,
+            "SELECT joined_at_unix FROM guild_members WHERE character_id=@id AND guild_id=@guild",
+            ("@id", actor.CharacterId), ("@guild", state.Guild.Id));
         long joined = Convert.ToInt64(command.ExecuteScalar());
         var weeks = ReadPendingContributionWeeks(db, tx, state.Guild.Id, actor.CharacterId, joined, now);
         if (weeks.Length == 0) return new(0);
@@ -125,31 +148,31 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         var committed = CommitInventoryInTransaction(db, tx, actor.Owner, expected, plan);
         command.CommandText = """
             INSERT INTO guild_contribution_settlements(guild_id,character_id,joined_at_unix,week_start_unix,points,coins,settled_at_unix)
-            VALUES($guild,$id,$joined,$week,$points,$coins,$now)
+            VALUES(@guild,@id,@joined,@week,@points,@coins,@now)
             """;
-        command.Parameters.AddWithValue("$joined", joined); command.Parameters.AddWithValue("$week", 0L);
-        command.Parameters.AddWithValue("$points", 0); command.Parameters.AddWithValue("$coins", 0);
-        command.Parameters.AddWithValue("$now", now);
+        GuildBind(command, "@joined", joined); GuildBind(command, "@week", 0L);
+        GuildBind(command, "@points", 0); GuildBind(command, "@coins", 0);
+        GuildBind(command, "@now", now);
         foreach (var week in weeks)
         {
-            command.Parameters["$week"].Value = week.StartUnix; command.Parameters["$points"].Value = week.Points;
-            command.Parameters["$coins"].Value = GuildContributionRules.Coins(week.Points); command.ExecuteNonQuery();
+            command.Parameters["@week"].Value = week.StartUnix; command.Parameters["@points"].Value = week.Points;
+            command.Parameters["@coins"].Value = GuildContributionRules.Coins(week.Points); command.ExecuteNonQuery();
         }
         if (!actor.IsCurrent()) return new(3);
-        tx.Commit();
+        commit = true;
         return new(0, state.Guild.Id, state.Revision, Coins: amount, Character: committed, Inventory: plan, Members: state.Members);
-    });
+    }
 
-    static GuildContributionWeek[] ReadPendingContributionWeeks(SqliteConnection db, SqliteTransaction tx,
+    static GuildContributionWeek[] ReadPendingContributionWeeks(DbConnection db, DbTransaction tx,
         uint guildId, ushort id, long joined, long now)
     {
-        using var command = ManagementCommand(db, tx, """
+        using var command = GuildCommand(db, tx, """
             SELECT e.week_start_unix,SUM(e.points) FROM guild_contribution_events e
-            WHERE e.guild_id=$guild AND e.character_id=$id AND e.joined_at_unix=$joined AND e.week_start_unix<$week
+            WHERE e.guild_id=@guild AND e.character_id=@id AND e.joined_at_unix=@joined AND e.week_start_unix<@week
               AND NOT EXISTS(SELECT 1 FROM guild_contribution_settlements s WHERE s.guild_id=e.guild_id
                 AND s.character_id=e.character_id AND s.joined_at_unix=e.joined_at_unix AND s.week_start_unix=e.week_start_unix)
             GROUP BY e.week_start_unix HAVING SUM(e.points)>0 ORDER BY e.week_start_unix
-            """, ("$guild", guildId), ("$id", id), ("$joined", joined), ("$week", GuildContributionRules.WeekStart(now)));
+            """, ("@guild", guildId), ("@id", id), ("@joined", joined), ("@week", GuildContributionRules.WeekStart(now)));
         var weeks = new List<GuildContributionWeek>();
         using var row = command.ExecuteReader();
         while (row.Read()) weeks.Add(new(row.GetInt64(0), checked((int)row.GetInt64(1))));

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.GameWorld.Guilds;
 
 namespace DfoServer.Persistence;
@@ -28,17 +29,47 @@ internal sealed partial class CharacterRepository
         if (pending.Count == 0) return [];
         using var write = db.BeginWrite("CharacterRepository.RepairGuildLevels");
         using var tx = write.Transaction;
+
+
+        var result = RepairGuildLevelsInTransaction(db, tx, out bool commit, parameters);
+        if (commit) tx.Commit();
+        return result;
+    }
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildLevelRepair[] RepairGuildLevelsInTransaction(DbConnection db, DbTransaction tx, out bool commit, GuildParameterCatalog parameters)
+    {
+        commit = false;
+
+        var pending = new List<GuildLevelRepair>();
+        using (var query = db.CreateCommand())
+        {
+            query.Transaction = tx;
+            query.CommandText = "SELECT guild_id,tier,level,experience FROM guilds WHERE level NOT BETWEEN 1 AND 10 ORDER BY guild_id";
+            using var reader = query.ExecuteReader();
+            while (reader.Read())
+            {
+                byte tier = checked((byte)reader.GetInt32(1));
+                long experience = reader.GetInt64(3);
+                pending.Add(new(checked((uint)reader.GetInt64(0)), tier, reader.GetInt32(2),
+                    parameters.LevelAtExperience(tier, experience), experience));
+            }
+        }
+        // 正常启动只有只读检查，不申请无用的 SQLite writer。
+        if (pending.Count == 0) return [];
+
+
         var repaired = new List<GuildLevelRepair>();
         foreach (var row in pending)
         {
-            using var update = ManagementCommand(db, tx, """
-                UPDATE guilds SET level=$level
-                WHERE guild_id=$guild AND tier=$tier AND level=$previous AND experience=$experience
-                """, ("$level", row.Level), ("$guild", row.GuildId), ("$tier", row.Tier),
-                ("$previous", row.PreviousLevel), ("$experience", row.Experience));
+            using var update = GuildCommand(db, tx, """
+                UPDATE guilds SET level=@level
+                WHERE guild_id=@guild AND tier=@tier AND level=@previous AND experience=@experience
+                """, ("@level", row.Level), ("@guild", row.GuildId), ("@tier", row.Tier),
+                ("@previous", row.PreviousLevel), ("@experience", row.Experience));
             if (update.ExecuteNonQuery() == 1) repaired.Add(row);
         }
-        tx.Commit();
+        commit = true;
         return repaired.ToArray();
     }
 }

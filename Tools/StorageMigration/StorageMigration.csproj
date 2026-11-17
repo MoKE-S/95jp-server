@@ -16,10 +16,11 @@
     <Compile Include="../../Server/DfoServer/Persistence/CharacterReadSchema.cs" Link="CharacterReadSchema.cs" />
     <Compile Include="../../Server/DfoServer/Persistence/CharacterWriteSchema.cs" Link="CharacterWriteSchema.cs" />
     <Compile Include="../../Server/DfoServer/Persistence/CharacterGrowthSchema.cs" Link="CharacterGrowthSchema.cs" />
+    <Compile Include="../../Server/DfoServer/Persistence/GuildStorageSchema.cs" Link="GuildStorageSchema.cs" />
     <Compile Include="../../Server/DfoServer/Persistence/CharacterTransferSchema.cs" Link="CharacterTransferSchema.cs" />
     <Compile Include="../../Server/DfoServer/Persistence/Strongway2019EventSchema.cs" Link="Strongway2019EventSchema.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.9" />
     <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="3.0.3" />
-    <PackageReference Include="MySqlConnector" Version="2.4.0" />
+    <PackageReference Include="MySqlConnector" Version="2.6.2" />
   </ItemGroup>
 </Project>

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Guild;
 using DfoServer.Game.Accounts;
 using DfoServer.GameWorld.Guilds;
@@ -35,15 +36,15 @@ internal static class GuildNpcSchema
 
 internal sealed partial class CharacterRepository : IGuildNpcStore
 {
-    static GuildNpcState? ReadNpcs(SqliteConnection db, SqliteTransaction? tx, string account, ushort id,
+    static GuildNpcState? ReadNpcs(DbConnection db, DbTransaction? tx, string account, ushort id,
         GuildNpcCatalog catalog)
     {
         var management = ReadManagement(db, tx, account, id);
         if (management is null) return null;
         var states = catalog.Definitions.ToDictionary(row => row.Id, row => new GuildNpcProgress(row.Id, 1, 0, 0));
-        using var command = ManagementCommand(db, tx,
-            "SELECT npc_id,level,upgrade_until,contract_until FROM guild_npc_progress WHERE guild_id=$guild",
-            ("$guild", management.Guild.Id));
+        using var command = GuildCommand(db, tx,
+            "SELECT npc_id,level,upgrade_until,contract_until FROM guild_npc_progress WHERE guild_id=@guild",
+            ("@guild", management.Guild.Id));
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
@@ -64,8 +65,16 @@ internal sealed partial class CharacterRepository : IGuildNpcStore
     public GuildNpcState? ReadGuildNpcs(AccountOwners.Lease owner, ushort characterId, GuildNpcCatalog catalog, long now) => owner.Execute(() =>
     {
         using var db = database.Open(); using var tx = db.BeginRead();
-        return ReadNpcs(db, tx, owner.Account, characterId, catalog);
+
+        var result = ReadGuildNpcsInTransaction(db, tx, owner, characterId, catalog, now);
+        return result;
     });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildNpcState? ReadGuildNpcsInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, ushort characterId, GuildNpcCatalog catalog, long now)
+    {
+        return ReadNpcs(db, tx, owner.Account, characterId, catalog);
+    }
 
     public GuildNpcCommit UpgradeGuildNpc(GuildManagementIdentity actor, GuildNpcCatalog catalog, uint npcId,
         uint argument, string requestId, long now) => ChangeGuildNpc(actor, catalog, 1, npcId, argument, requestId, now);
@@ -79,19 +88,31 @@ internal sealed partial class CharacterRepository : IGuildNpcStore
             catalog.Find(npcId) is not { } definition || action == 1 && argument != 0) return new(1, action);
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.ChangeGuildNpc");
         using var tx = write.Transaction;
+
+        var result = ChangeGuildNpcInTransaction(db, tx, out bool commit, actor, catalog, action, npcId, argument, requestId, now);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildNpcCommit ChangeGuildNpcInTransaction(DbConnection db, DbTransaction tx, out bool commit, GuildManagementIdentity actor, GuildNpcCatalog catalog, uint action, uint npcId, uint argument, string requestId, long now)
+    {
+        commit = false;
+        if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue ||
+            catalog.Find(npcId) is not { } definition || action == 1 && argument != 0) return new(1, action);
         var state = ReadNpcs(db, tx, actor.Owner.Account, actor.CharacterId, catalog);
         if (state is null || !GuildRequestAvailable(db, tx, requestId, 4, actor.Owner.Account, actor.CharacterId)) return new(1, action);
         uint guildId = state.Management.Guild.Id;
-        using var command = ManagementCommand(db, tx,
-            "SELECT joined_at_unix FROM guild_members WHERE guild_id=$guild AND character_id=$id",
-            ("$guild", guildId), ("$id", actor.CharacterId));
+        using var command = GuildCommand(db, tx,
+            "SELECT joined_at_unix FROM guild_members WHERE guild_id=@guild AND character_id=@id",
+            ("@guild", guildId), ("@id", actor.CharacterId));
         long joined = Convert.ToInt64(command.ExecuteScalar());
-        command.CommandText = "SELECT account,character_id,guild_id,joined_at,npc_id,action,argument FROM guild_npc_receipts WHERE request_id=$request";
-        command.Parameters.AddWithValue("$request", requestId);
+        command.CommandText = "SELECT account,character_id,guild_id,joined_at,npc_id,action,argument FROM guild_npc_receipts WHERE request_id=@request";
+        GuildBind(command, "@request", requestId);
         using (var reader = command.ExecuteReader())
             if (reader.Read())
             {
-                bool matches = reader.GetString(0) == actor.Owner.Account && reader.GetInt32(1) == actor.CharacterId &&
+                bool matches = DirectoryName(reader, 0) == actor.Owner.Account && reader.GetInt32(1) == actor.CharacterId &&
                     reader.GetInt64(2) == guildId && reader.GetInt64(3) == joined && reader.GetInt64(4) == npcId &&
                     reader.GetInt64(5) == action && reader.GetInt64(6) == argument;
                 return matches ? new(0, action, state, true) : new(1, action);
@@ -125,33 +146,33 @@ internal sealed partial class CharacterRepository : IGuildNpcStore
             if (deadline - now > 90 * 86400L) return new(1, action);
         }
         if (deadline > int.MaxValue) return new(1, action);
-        command.CommandText = "UPDATE guilds SET public_funds=public_funds-$funds,guild_crystal=guild_crystal-$crystals WHERE guild_id=$guild AND public_funds>=$funds AND guild_crystal>=$crystals";
-        command.Parameters.AddWithValue("$funds", funds); command.Parameters.AddWithValue("$crystals", crystals);
+        command.CommandText = "UPDATE guilds SET public_funds=public_funds-@funds,guild_crystal=guild_crystal-@crystals WHERE guild_id=@guild AND public_funds>=@funds AND guild_crystal>=@crystals";
+        GuildBind(command, "@funds", funds); GuildBind(command, "@crystals", crystals);
         if (command.ExecuteNonQuery() != 1) return new(action == 1 ? 3 : 2, action);
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO guild_npc_progress(guild_id,npc_id,level,upgrade_target,upgrade_until,contract_until)
-            VALUES($guild,$npc,$level,$target,$upgrade,$contract)
+            VALUES(@guild,@npc,@level,@target,@upgrade,@contract)
             ON CONFLICT(guild_id,npc_id) DO UPDATE SET upgrade_target=excluded.upgrade_target,
                 upgrade_until=excluded.upgrade_until,contract_until=excluded.contract_until
-            """;
-        command.Parameters.AddWithValue("$npc", npcId); command.Parameters.AddWithValue("$level", progress.Level);
-        command.Parameters.AddWithValue("$target", action == 1 ? progress.Level + 1 : 0);
-        command.Parameters.AddWithValue("$upgrade", action == 1 ? deadline : progress.UpgradeUntil);
-        command.Parameters.AddWithValue("$contract", action == 2 ? deadline : progress.ContractUntil);
+            """ : "UPDATE guild_npc_progress SET upgrade_target=@target, upgrade_until=@upgrade,contract_until=@contract WHERE guild_id=@guild AND npc_id=@npc; INSERT INTO guild_npc_progress(guild_id,npc_id,level,upgrade_target,upgrade_until,contract_until) SELECT @guild,@npc,@level,@target,@upgrade,@contract WHERE NOT EXISTS(SELECT 1 FROM guild_npc_progress WHERE guild_id=@guild AND npc_id=@npc)");
+        GuildBind(command, "@npc", npcId); GuildBind(command, "@level", progress.Level);
+        GuildBind(command, "@target", action == 1 ? progress.Level + 1 : 0);
+        GuildBind(command, "@upgrade", action == 1 ? deadline : progress.UpgradeUntil);
+        GuildBind(command, "@contract", action == 2 ? deadline : progress.ContractUntil);
         // 契约续期必须保留正在进行的升级目标。
-        if (action == 2 && progress.UpgradeUntil != 0) command.Parameters["$target"].Value = progress.Level + 1;
+        if (action == 2 && progress.UpgradeUntil != 0) command.Parameters["@target"].Value = progress.Level + 1;
         command.ExecuteNonQuery();
         command.CommandText = """
             INSERT INTO guild_npc_receipts(request_id,account,character_id,guild_id,joined_at,npc_id,action,argument,deadline)
-            VALUES($request,$account,$id,$guild,$joined,$npc,$action,$argument,$deadline)
+            VALUES(@request,@account,@id,@guild,@joined,@npc,@action,@argument,@deadline)
             """;
-        command.Parameters.AddWithValue("$account", actor.Owner.Account); command.Parameters.AddWithValue("$joined", joined);
-        command.Parameters.AddWithValue("$action", action); command.Parameters.AddWithValue("$argument", argument);
-        command.Parameters.AddWithValue("$deadline", deadline); command.ExecuteNonQuery();
+        GuildBind(command, "@account", actor.Owner.Account); GuildBind(command, "@joined", joined);
+        GuildBind(command, "@action", action); GuildBind(command, "@argument", argument);
+        GuildBind(command, "@deadline", deadline); command.ExecuteNonQuery();
         ClaimGuildRequest(db, tx, requestId, 4, actor.Owner.Account, actor.CharacterId);
         TouchManagement(db, tx, guildId);
         var result = ReadNpcs(db, tx, actor.Owner.Account, actor.CharacterId, catalog);
         if (!actor.IsCurrent()) return new(1, action);
-        tx.Commit(); return new(0, action, result);
-    });
+        commit = true; return new(0, action, result);
+    }
 }

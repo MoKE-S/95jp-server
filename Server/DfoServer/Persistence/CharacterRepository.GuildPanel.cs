@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Guild;
 
@@ -9,15 +10,23 @@ internal sealed partial class CharacterRepository
     {
         using var db = database.Open();
         using var transaction = db.BeginRead();
+
+        var result = ReadGuildPanelInTransaction(db, transaction, owner, characterId);
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildPanel? ReadGuildPanelInTransaction(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner, ushort characterId)
+    {
         using var query = db.CreateCommand();
         query.Transaction = transaction;
         query.CommandText = """
             SELECT g.guild_id,g.master_character_id
             FROM guild_members m JOIN guilds g ON g.guild_id=m.guild_id
-            JOIN characters c ON c.id=m.character_id WHERE c.id=$character AND c.account=$account
+            JOIN characters c ON c.id=m.character_id WHERE c.id=@character AND c.account=@account
             """;
-        query.Parameters.AddWithValue("$character", characterId);
-        query.Parameters.AddWithValue("$account", owner.Account);
+        GuildBind(query, "@character", characterId);
+        GuildBind(query, "@account", owner.Account);
         long guildId;
         ushort masterId;
         using (var row = query.ExecuteReader())
@@ -34,14 +43,14 @@ internal sealed partial class CharacterRepository
                 m.contribution,m.last_login_unix,
                 COALESCE((SELECT SUM(e.points) FROM guild_contribution_events e WHERE e.guild_id=m.guild_id
                   AND e.character_id=m.character_id AND e.joined_at_unix=m.joined_at_unix
-                  AND e.week_start_unix=$week AND e.created_at_unix<=$now),0)
+                  AND e.week_start_unix=@week AND e.created_at_unix<=@now),0)
             FROM guild_members m JOIN characters c ON c.id=m.character_id
-            WHERE m.guild_id=$guild ORDER BY c.id
+            WHERE m.guild_id=@guild ORDER BY c.id
             """;
         query.Parameters.Clear();
-        query.Parameters.AddWithValue("$guild", guildId);
-        query.Parameters.AddWithValue("$week", GuildContributionRules.WeekStart(now));
-        query.Parameters.AddWithValue("$now", now);
+        GuildBind(query, "@guild", guildId);
+        GuildBind(query, "@week", GuildContributionRules.WeekStart(now));
+        GuildBind(query, "@now", now);
         var members = new List<GuildPanelMember>();
         using (var row = query.ExecuteReader())
         {
@@ -51,8 +60,8 @@ internal sealed partial class CharacterRepository
                 byte storedGrade = checked((byte)row.GetInt32(6));
                 // 建会旧数据的双方都是0；仅投影纠正，不能把所有0号成员解释成会长。
                 byte grade = id == masterId ? (byte)1 : storedGrade is >= 2 and <= 5 ? storedGrade : (byte)4;
-                members.Add(new(id, row.GetString(1), row.GetString(2), checked((ushort)row.GetInt32(3)),
-                    checked((byte)row.GetInt32(4)), checked((byte)row.GetInt32(5)), grade, row.GetString(7),
+                members.Add(new(id, DirectoryName(row, 1), DirectoryName(row, 2), checked((ushort)row.GetInt32(3)),
+                    checked((byte)row.GetInt32(4)), checked((byte)row.GetInt32(5)), grade, DirectoryName(row, 7),
                     checked((uint)row.GetInt64(8)), row.GetInt64(9))
                     { WeeklyContribution = checked((uint)row.GetInt64(10)) });
             }
@@ -64,5 +73,5 @@ internal sealed partial class CharacterRepository
             DungeonProgress = ReadGuildDungeonProgress(db, transaction, checked((uint)guildId)),
             HongbaoSpentCera = ReadGuildHongbaoSpent(db, transaction, characterId, GuildAttendanceDay.Start(now))
         };
-    });
+    }
 }

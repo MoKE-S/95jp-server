@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Guild;
 using DfoServer.GameWorld.Guilds;
 using Microsoft.Data.Sqlite;
@@ -36,10 +37,10 @@ internal static class GuildNpcCraftSchema
 
 internal sealed partial class CharacterRepository
 {
-    static GuildNpcCraftProgress[] ReadNpcCrafts(SqliteConnection db, SqliteTransaction? tx, uint guildId)
+    static GuildNpcCraftProgress[] ReadNpcCrafts(DbConnection db, DbTransaction? tx, uint guildId)
     {
-        using var query = ManagementCommand(db, tx,
-            "SELECT benefit_id,deadline FROM guild_npc_crafts WHERE guild_id=$guild", ("$guild", guildId));
+        using var query = GuildCommand(db, tx,
+            "SELECT benefit_id,deadline FROM guild_npc_crafts WHERE guild_id=@guild", ("@guild", guildId));
         using var reader = query.ExecuteReader();
         return reader.Read() ? [new(checked((uint)reader.GetInt64(0)), reader.GetInt64(1))] : [];
     }
@@ -59,22 +60,34 @@ internal sealed partial class CharacterRepository
             crafts.Find(benefitId) is not { } definition) return new(14, action);
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.StartGuildNpcCraft");
         using var tx = write.Transaction;
+
+        var result = ChangeGuildNpcCraftInTransaction(db, tx, out bool commit, actor, catalog, crafts, action, benefitId, requestId, now);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildNpcCommit ChangeGuildNpcCraftInTransaction(DbConnection db, DbTransaction tx, out bool commit, GuildManagementIdentity actor, GuildNpcCatalog catalog, GuildNpcCraftCatalog crafts, uint action, uint benefitId, string requestId, long now)
+    {
+        commit = false;
+        if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue ||
+            crafts.Find(benefitId) is not { } definition) return new(14, action);
         var state = ReadNpcs(db, tx, actor.Owner.Account, actor.CharacterId, catalog);
         if (state is null || !GuildRequestAvailable(db, tx, requestId, 6, actor.Owner.Account, actor.CharacterId)) return new(14, action);
         uint guildId = state.Management.Guild.Id;
-        using var command = ManagementCommand(db, tx,
-            "SELECT joined_at_unix FROM guild_members WHERE guild_id=$guild AND character_id=$id",
-            ("$guild", guildId), ("$id", actor.CharacterId));
+        using var command = GuildCommand(db, tx,
+            "SELECT joined_at_unix FROM guild_members WHERE guild_id=@guild AND character_id=@id",
+            ("@guild", guildId), ("@id", actor.CharacterId));
         long joined = Convert.ToInt64(command.ExecuteScalar());
         command.CommandText = """
             SELECT account,character_id,guild_id,joined_at,action,benefit_id
-            FROM guild_npc_craft_receipts WHERE request_id=$request
+            FROM guild_npc_craft_receipts WHERE request_id=@request
             """;
-        command.Parameters.AddWithValue("$request", requestId);
+        GuildBind(command, "@request", requestId);
         using (var reader = command.ExecuteReader())
             if (reader.Read())
             {
-                bool matches = reader.GetString(0) == actor.Owner.Account && reader.GetInt32(1) == actor.CharacterId &&
+                bool matches = DirectoryName(reader, 0) == actor.Owner.Account && reader.GetInt32(1) == actor.CharacterId &&
                     reader.GetInt64(2) == guildId && reader.GetInt64(3) == joined && reader.GetInt64(4) == action &&
                     reader.GetInt64(5) == benefitId;
                 return matches ? new(0, action, state, true) : new(14, action);
@@ -83,16 +96,16 @@ internal sealed partial class CharacterRepository
             return new(14, action);
         long deadline;
         string craftId = requestId;
-        command.Parameters.AddWithValue("$benefit", benefitId);
+        GuildBind(command, "@benefit", benefitId);
         if (action == 5)
         {
             var progress = state.Crafts.SingleOrDefault(row => row.BenefitId == benefitId);
             if (progress is null) return new(14, action);
             deadline = progress.Deadline;
-            command.CommandText = "SELECT craft_id FROM guild_npc_crafts WHERE guild_id=$guild AND benefit_id=$benefit";
+            command.CommandText = "SELECT craft_id FROM guild_npc_crafts WHERE guild_id=@guild AND benefit_id=@benefit";
             craftId = (string)command.ExecuteScalar()!;
             // 本版取消确认明确不返还费用；仅清除当前生产，不触碰公款和已完成结晶。
-            command.CommandText = "DELETE FROM guild_npc_crafts WHERE guild_id=$guild AND benefit_id=$benefit";
+            command.CommandText = "DELETE FROM guild_npc_crafts WHERE guild_id=@guild AND benefit_id=@benefit";
             if (command.ExecuteNonQuery() != 1) return new(14, action);
         }
         else
@@ -103,88 +116,113 @@ internal sealed partial class CharacterRepository
             deadline = now + definition.DurationSeconds;
             if (deadline > int.MaxValue) return new(14, action);
             command.CommandText = """
-            UPDATE guilds SET public_funds=public_funds-$funds
-            WHERE guild_id=$guild AND public_funds>=$funds AND guild_crystal<=$room
+            UPDATE guilds SET public_funds=public_funds-@funds
+            WHERE guild_id=@guild AND public_funds>=@funds AND guild_crystal<=@room
             """;
-            command.Parameters.AddWithValue("$funds", definition.PublicFunds);
-            command.Parameters.AddWithValue("$room", crafts.CrystalMaximum - definition.Amount);
+            GuildBind(command, "@funds", definition.PublicFunds);
+            GuildBind(command, "@room", crafts.CrystalMaximum - definition.Amount);
             if (command.ExecuteNonQuery() != 1) return new(17, action);
             command.CommandText = """
             INSERT INTO guild_npc_crafts(guild_id,npc_id,benefit_id,public_funds,reward_count,deadline,craft_id)
-            VALUES($guild,$npc,$benefit,$funds,$amount,$deadline,$request)
+            VALUES(@guild,@npc,@benefit,@funds,@amount,@deadline,@request)
             """;
-            command.Parameters.AddWithValue("$npc", GuildNpcCatalog.Guardian);
-            command.Parameters.AddWithValue("$amount", definition.Amount); command.Parameters.AddWithValue("$deadline", deadline);
+            GuildBind(command, "@npc", GuildNpcCatalog.Guardian);
+            GuildBind(command, "@amount", definition.Amount); GuildBind(command, "@deadline", deadline);
             command.ExecuteNonQuery();
         }
-        if (action == 5) command.Parameters.AddWithValue("$deadline", deadline);
-        command.Parameters.AddWithValue("$craft", craftId); command.Parameters.AddWithValue("$action", action);
+        if (action == 5) GuildBind(command, "@deadline", deadline);
+        GuildBind(command, "@craft", craftId); GuildBind(command, "@action", action);
         command.CommandText = """
             INSERT INTO guild_npc_craft_receipts(request_id,account,character_id,guild_id,joined_at,action,benefit_id,craft_id,deadline)
-            VALUES($request,$account,$id,$guild,$joined,$action,$benefit,$craft,$deadline)
+            VALUES(@request,@account,@id,@guild,@joined,@action,@benefit,@craft,@deadline)
             """;
-        command.Parameters.AddWithValue("$account", actor.Owner.Account); command.Parameters.AddWithValue("$joined", joined);
+        GuildBind(command, "@account", actor.Owner.Account); GuildBind(command, "@joined", joined);
         command.ExecuteNonQuery(); ClaimGuildRequest(db, tx, requestId, 6, actor.Owner.Account, actor.CharacterId);
         TouchManagement(db, tx, guildId);
         var result = ReadNpcs(db, tx, actor.Owner.Account, actor.CharacterId, catalog);
         if (!actor.IsCurrent()) return new(14, action);
-        tx.Commit(); return new(0, action, result);
-    });
+        commit = true; return new(0, action, result);
+    }
 
     public GuildNpcState[] CompleteGuildNpcCrafts(GuildNpcCatalog catalog, GuildNpcCraftCatalog crafts, long now)
     {
         if (now is <= 0 or > int.MaxValue) return [];
         using var db = database.Open();
         var due = new List<(uint Guild, uint Benefit, int Amount, long Deadline, string Id)>();
-        using (var query = ManagementCommand(db, null, """
+        using (var query = GuildCommand(db, null, """
             SELECT c.guild_id,c.benefit_id,c.reward_count,c.deadline,c.craft_id
             FROM guild_npc_crafts c JOIN guilds g ON g.guild_id=c.guild_id
-            WHERE c.deadline<=$now AND g.guild_crystal<=$cap-c.reward_count
+            WHERE c.deadline<=@now AND g.guild_crystal<=@cap-c.reward_count
             ORDER BY c.deadline,c.guild_id LIMIT 64
-            """, ("$now", now), ("$cap", crafts.CrystalMaximum)))
+            """, ("@now", now), ("@cap", crafts.CrystalMaximum)))
         using (var reader = query.ExecuteReader())
             while (reader.Read()) due.Add((checked((uint)reader.GetInt64(0)), checked((uint)reader.GetInt64(1)),
                 reader.GetInt32(2), reader.GetInt64(3), reader.GetString(4)));
         if (due.Count == 0) return [];
         using var write = db.BeginWrite("CharacterRepository.CompleteGuildNpcCrafts"); using var tx = write.Transaction;
+
+
+        var result = CompleteGuildNpcCraftsInTransaction(db, tx, out bool commit, catalog, crafts, now);
+        if (commit) tx.Commit();
+        return result;
+    }
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildNpcState[] CompleteGuildNpcCraftsInTransaction(DbConnection db, DbTransaction tx, out bool commit, GuildNpcCatalog catalog, GuildNpcCraftCatalog crafts, long now)
+    {
+        commit = false;
+
+        if (now is <= 0 or > int.MaxValue) return [];
+        var due = new List<(uint Guild, uint Benefit, int Amount, long Deadline, string Id)>();
+        using (var query = GuildCommand(db, tx, """
+            SELECT c.guild_id,c.benefit_id,c.reward_count,c.deadline,c.craft_id
+            FROM guild_npc_crafts c JOIN guilds g ON g.guild_id=c.guild_id
+            WHERE c.deadline<=@now AND g.guild_crystal<=@cap-c.reward_count
+            ORDER BY c.deadline,c.guild_id LIMIT 64
+            """, ("@now", now), ("@cap", crafts.CrystalMaximum)))
+        using (var reader = query.ExecuteReader())
+            while (reader.Read()) due.Add((checked((uint)reader.GetInt64(0)), checked((uint)reader.GetInt64(1)),
+                reader.GetInt32(2), reader.GetInt64(3), DirectoryName(reader, 4)));
+        if (due.Count == 0) return [];
+
         var states = new List<GuildNpcState>();
         foreach (var row in due)
         {
             if (crafts.Find(row.Benefit) is null || row.Amount <= 0 || row.Amount > crafts.CrystalMaximum)
                 throw new InvalidDataException("持久守护石生产目标与资源不符");
-            using var command = ManagementCommand(db, tx, """
+            using var command = GuildCommand(db, tx, """
                 SELECT reward_count FROM guild_npc_crafts
-                WHERE guild_id=$guild AND craft_id=$craft AND benefit_id=$benefit AND deadline=$deadline AND deadline<=$now
-                """, ("$guild", row.Guild), ("$craft", row.Id), ("$benefit", row.Benefit),
-                ("$deadline", row.Deadline), ("$now", now));
+                WHERE guild_id=@guild AND craft_id=@craft AND benefit_id=@benefit AND deadline=@deadline AND deadline<=@now
+                """, ("@guild", row.Guild), ("@craft", row.Id), ("@benefit", row.Benefit),
+                ("@deadline", row.Deadline), ("@now", now));
             if (command.ExecuteScalar() is not long amount || amount != row.Amount) continue;
-            command.CommandText = "SELECT guild_crystal FROM guilds WHERE guild_id=$guild";
+            command.CommandText = "SELECT guild_crystal FROM guilds WHERE guild_id=@guild";
             int before = Convert.ToInt32(command.ExecuteScalar());
             if (before > crafts.CrystalMaximum - row.Amount) continue;
             command.CommandText = """
-                UPDATE guilds SET guild_crystal=guild_crystal+$amount WHERE guild_id=$guild AND guild_crystal=$before
+                UPDATE guilds SET guild_crystal=guild_crystal+@amount WHERE guild_id=@guild AND guild_crystal=@before
                 """;
-            command.Parameters.AddWithValue("$amount", row.Amount); command.Parameters.AddWithValue("$before", before);
+            GuildBind(command, "@amount", row.Amount); GuildBind(command, "@before", before);
             if (command.ExecuteNonQuery() != 1) throw new InvalidDataException("守护石生产结晶入账失败");
             command.CommandText = """
                 INSERT INTO guild_npc_craft_completions(craft_id,guild_id,benefit_id,reward_count,before_crystal,after_crystal,completed_at)
-                VALUES($craft,$guild,$benefit,$amount,$before,$before+$amount,$now)
+                VALUES(@craft,@guild,@benefit,@amount,@before,@before+@amount,@now)
                 """;
             command.ExecuteNonQuery();
-            command.CommandText = "DELETE FROM guild_npc_crafts WHERE guild_id=$guild AND craft_id=$craft";
+            command.CommandText = "DELETE FROM guild_npc_crafts WHERE guild_id=@guild AND craft_id=@craft";
             if (command.ExecuteNonQuery() != 1) throw new InvalidDataException("守护石生产状态清除失败");
             TouchManagement(db, tx, row.Guild);
             command.CommandText = """
-                SELECT c.account,c.id FROM guilds g JOIN characters c ON c.id=g.master_character_id WHERE g.guild_id=$guild
+                SELECT c.account,c.id FROM guilds g JOIN characters c ON c.id=g.master_character_id WHERE g.guild_id=@guild
                 """;
             string account; ushort id;
             using (var reader = command.ExecuteReader())
             {
                 if (!reader.Read()) throw new InvalidDataException("守护石生产缺少现任会长");
-                account = reader.GetString(0); id = checked((ushort)reader.GetInt32(1));
+                account = DirectoryName(reader, 0); id = checked((ushort)reader.GetInt32(1));
             }
             states.Add(ReadNpcs(db, tx, account, id, catalog) ?? throw new InvalidDataException("守护石生产缺少公会会籍"));
         }
-        tx.Commit(); return states.ToArray();
+        commit = true; return states.ToArray();
     }
 }

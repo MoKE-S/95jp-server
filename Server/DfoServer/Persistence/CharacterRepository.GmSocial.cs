@@ -59,7 +59,7 @@ internal sealed partial class CharacterRepository : ICharacterGmSocialStore
         if (after.Id != current.Guild!.Id || after.Level is < 1 or > 10 || after.Tier is < 0 or > 4 || after.Experience < 0 ||
             after.PublicFunds is < 0 or > int.MaxValue || after.Crystal is < 0 or > int.MaxValue || after.Contribution is < 0 or > int.MaxValue)
             throw new InvalidDataException("公会管理计划无效");
-        if (after.Name != current.Guild.Name && GuildTextTaken(db, tx, "SELECT 1 FROM guilds WHERE name=$text LIMIT 1", after.Name))
+        if (after.Name != current.Guild.Name && GuildTextTaken(db, tx, "SELECT 1 FROM guilds WHERE name=@text LIMIT 1", after.Name))
             throw new InvalidOperationException("该公会名已被使用");
         using var update = ManagementCommand(db, tx, """
             UPDATE guilds SET name=$name,tier=$tier,level=$level,experience=$exp,public_funds=$funds,guild_crystal=$crystal WHERE guild_id=$guild;

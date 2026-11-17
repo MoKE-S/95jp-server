@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Guild;
 using DfoServer.GameWorld.Guilds;
 using Microsoft.Data.Sqlite;
@@ -10,15 +11,24 @@ internal sealed partial class CharacterRepository : IGuildHallWaitStore
     {
         if (!actor.IsCurrent()) return null;
         using var db = database.Open();
-        return ReadHallWaitMembership(db, null, actor);
+
+        var result = ReadGuildHallWaitMembershipInTransaction(db, null, actor);
+        return result;
     });
 
-    static GuildDungeonMembership? ReadHallWaitMembership(SqliteConnection db, SqliteTransaction? tx, GuildManagementIdentity actor)
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildDungeonMembership? ReadGuildHallWaitMembershipInTransaction(DbConnection db, DbTransaction? tx, GuildManagementIdentity actor)
     {
-        using var command = ManagementCommand(db, tx, """
+        if (!actor.IsCurrent()) return null;
+        return ReadHallWaitMembership(db, tx, actor);
+    }
+
+    static GuildDungeonMembership? ReadHallWaitMembership(DbConnection db, DbTransaction? tx, GuildManagementIdentity actor)
+    {
+        using var command = GuildCommand(db, tx, """
             SELECT m.guild_id,m.joined_at_unix FROM guild_members m JOIN characters c ON c.id=m.character_id
-            WHERE m.character_id=$id AND c.account=$account
-            """, ("$id", actor.CharacterId), ("$account", actor.Owner.Account));
+            WHERE m.character_id=@id AND c.account=@account
+            """, ("@id", actor.CharacterId), ("@account", actor.Owner.Account));
         using var row = command.ExecuteReader();
         return row.Read() ? new(actor.CharacterId, checked((uint)row.GetInt64(0)), row.GetInt64(1)) : null;
     }
@@ -34,15 +44,31 @@ internal sealed partial class CharacterRepository : IGuildHallWaitStore
             throw new InvalidDataException("公会大厅等待贡献事件无效");
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CreditGuildHallWait");
         using var tx = write.Transaction;
+
+        var result = CreditGuildHallWaitInTransaction(db, tx, out bool commit, actor, credit, rules, now);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal GuildHallWaitCommit CreditGuildHallWaitInTransaction(DbConnection db, DbTransaction tx, out bool commit, GuildManagementIdentity actor, GuildHallWaitCredit credit, GuildHallWaitCatalog rules, long now)
+    {
+        commit = false;
+        if (!actor.IsCurrent()) return new GuildHallWaitCommit(new(3), 0, false);
+        if (now is <= 0 or > int.MaxValue || credit.Membership.CharacterId != actor.CharacterId ||
+            credit.BusinessDay != GuildAttendanceDay.Start(now) || credit.Periods <= 0 ||
+            credit.Periods > rules.DailyMaximum / (long)rules.Points + 1 ||
+            !credit.EventId.StartsWith($"hall:{actor.CharacterId}:", StringComparison.Ordinal) || credit.EventId.Length > 256)
+            throw new InvalidDataException("公会大厅等待贡献事件无效");
         var membership = ReadHallWaitMembership(db, tx, actor);
         if (membership is null || membership != credit.Membership || membership.JoinedAtUnix > now) return new(new(0), 0, false);
-        using var command = ManagementCommand(db, tx, """
+        using var command = GuildCommand(db, tx, """
             SELECT COALESCE(SUM(points),0) FROM guild_contribution_events
-            WHERE character_id=$id AND business_day_unix=$day AND source=7
-            """, ("$id", actor.CharacterId), ("$day", credit.BusinessDay));
+            WHERE character_id=@id AND business_day_unix=@day AND source=7
+            """, ("@id", actor.CharacterId), ("@day", credit.BusinessDay));
         int earned = checked((int)Convert.ToInt64(command.ExecuteScalar()));
-        command.CommandText = "SELECT character_id,source,business_day_unix,joined_at_unix,guild_id FROM guild_contribution_events WHERE event_id=$event";
-        command.Parameters.AddWithValue("$event", credit.EventId);
+        command.CommandText = "SELECT character_id,source,business_day_unix,joined_at_unix,guild_id FROM guild_contribution_events WHERE event_id=@event";
+        GuildBind(command, "@event", credit.EventId);
         using (var row = command.ExecuteReader())
             if (row.Read())
             {
@@ -57,7 +83,7 @@ internal sealed partial class CharacterRepository : IGuildHallWaitStore
         var result = CreditGuildContributionInTransaction(db, tx, actor.Owner, actor.CharacterId,
             GuildContributionSource.HallWait, credit.EventId, now, amount, membership);
         if (!result.Success || !actor.IsCurrent()) return new(new(3), earned);
-        tx.Commit();
+        commit = true;
         return new(result, checked(earned + amount));
-    });
+    }
 }

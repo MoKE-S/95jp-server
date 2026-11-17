@@ -100,8 +100,10 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
                 row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterGrowthSchema.MappingSha256;
             bool transfer = business == 215 && row.GetInt32(0) == CharacterTransferSchema.PhysicalRevision && row.GetString(2) == CharacterTransferSchema.Scope &&
                 row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterTransferSchema.MappingSha256;
-            if (!(legacy || progress || state || learning || wallet || characterRead || characterWrite || growth || transfer) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
-            boundedAccountKeys = progress || state || learning || wallet || characterRead || characterWrite || growth || transfer;
+            bool guild = business == 215 && row.GetInt32(0) == GuildStorageSchema.PhysicalRevision && row.GetString(2) == GuildStorageSchema.Scope &&
+                row.GetString(3) == "progress_verified" && row.GetString(4) == GuildStorageSchema.MappingSha256;
+            if (!(legacy || progress || state || learning || wallet || characterRead || characterWrite || growth || transfer || guild) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
+            boundedAccountKeys = progress || state || learning || wallet || characterRead || characterWrite || growth || transfer || guild;
         }
         ValidateStructure(db);
     }

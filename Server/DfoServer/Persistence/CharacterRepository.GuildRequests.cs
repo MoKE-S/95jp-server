@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
@@ -20,21 +21,21 @@ internal static class GuildRequestSchema
 internal sealed partial class CharacterRepository
 {
     // 同一连接序号只能兑现一种公会资产操作；精确内容仍由各业务回执复核。
-    static bool GuildRequestAvailable(SqliteConnection db, SqliteTransaction tx, string requestId,
+    static bool GuildRequestAvailable(DbConnection db, DbTransaction tx, string requestId,
         int kind, string account, ushort characterId)
     {
-        using var command = ManagementCommand(db, tx,
-            "SELECT kind,account,character_id FROM guild_request_claims WHERE request_id=$key", ("$key", requestId));
+        using var command = GuildCommand(db, tx,
+            "SELECT kind,account,character_id FROM guild_request_claims WHERE request_id=@key", ("@key", requestId));
         using var reader = command.ExecuteReader();
-        return !reader.Read() || reader.GetInt32(0) == kind && reader.GetString(1) == account && reader.GetInt32(2) == characterId;
+        return !reader.Read() || reader.GetInt32(0) == kind && DirectoryName(reader, 1) == account && reader.GetInt32(2) == characterId;
     }
 
-    static void ClaimGuildRequest(SqliteConnection db, SqliteTransaction tx, string requestId,
+    static void ClaimGuildRequest(DbConnection db, DbTransaction tx, string requestId,
         int kind, string account, ushort characterId)
     {
-        using var command = ManagementCommand(db, tx, """
-            INSERT INTO guild_request_claims(request_id,kind,account,character_id) VALUES($key,$kind,$account,$id)
-            """, ("$key", requestId), ("$kind", kind), ("$account", account), ("$id", characterId));
+        using var command = GuildCommand(db, tx, """
+            INSERT INTO guild_request_claims(request_id,kind,account,character_id) VALUES(@key,@kind,@account,@id)
+            """, ("@key", requestId), ("@kind", kind), ("@account", account), ("@id", characterId));
         command.ExecuteNonQuery();
     }
 }
