@@ -195,6 +195,8 @@ internal static partial class RaidCombatProjection
         if (view.Fiendwar is not { Failed: false, Cleared: false } field) return rows.ToImmutable();
         foreach (var row in field.Timers.OrderBy(row => row.Key.Kind, StringComparer.Ordinal))
         {
+            // 暂停的兵线kind0和生产kind2不发绝对截止；离开快照后由既有零行差量隐藏，解除后再发完整行。
+            if (row.Value.FrozenRemaining is not null) continue;
             // 00D2D160：0写入兵线槽；2–9共用设施槽。预警另由1524发布，不覆盖推进倒计时。
             byte? kind = row.Key.Kind switch
             {

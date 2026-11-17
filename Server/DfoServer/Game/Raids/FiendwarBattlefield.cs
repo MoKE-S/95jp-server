@@ -26,7 +26,7 @@ internal sealed record FiendwarAreaState(FiendwarUnit? Enemy = null, FiendwarUni
         Enemy is not null ? Monster is not null ? "enemy_monster" : "enemy" : Monster is not null ? "monster" : "empty";
 }
 internal readonly record struct FiendwarTimerKey(string Kind, int Area);
-internal sealed record FiendwarTimer(DateTimeOffset Started, DateTimeOffset End);
+internal sealed record FiendwarTimer(DateTimeOffset Started, DateTimeOffset End, TimeSpan? FrozenRemaining = null);
 internal sealed record FiendwarMerchant(int Area, int Kind, int X, int Y, DateTimeOffset End);
 internal sealed record FiendwarPendingMove(long Serial, ImmutableArray<FiendwarInstruction> Actions, DateTimeOffset Due,
     long MonsterSerial = 0);
@@ -100,8 +100,10 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
         var current = source;
         var effects = ImmutableArray.CreateBuilder<FiendwarInstruction>();
         // 原timer与拥塞意图共用时间轴；迟到tick仍从各自真实End/Due开始后继周期。
+        // 暂停项留在表内但不进入候选，避免原End已过时被反复选中空转。待移动/待产Due仍按原拥塞重试。
         int budget = 32768;
-        while (current.Timers.Select(row => (At: row.Value.End, Type: 0, Id: (long)row.Key.Area, Key: row.Key.Kind))
+        while (current.Timers.Where(row => row.Value.FrozenRemaining is null)
+            .Select(row => (At: row.Value.End, Type: 0, Id: (long)row.Key.Area, Key: row.Key.Kind))
             .Concat(current.PendingMoves.Values.Select(row => (At: row.Due, Type: 1, Id: row.Serial, Key: "")))
             .Concat(current.PendingProduction.Values.Select(row => (At: row.Due, Type: 2, Id: (long)row.Lane, Key: "")))
             .Where(row => row.At <= now).OrderBy(row => row.At).ThenBy(row => row.Type)
@@ -148,8 +150,17 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
     public FiendwarFieldChange Occupy(FiendwarFieldState source, int area, bool occupied, DateTimeOffset now)
     {
         if (!source.Areas.TryGetValue(area, out var old)) throw new ArgumentOutOfRangeException(nameof(area));
+        // 重复占用直接返回，不重新取样，因此不会把剩余时间续长。
         if (old.Occupied == occupied || source.Cleared || source.Failed) return new(source, []);
-        return Apply(source, new(), now, areaUpdate: (area, old with { Occupied = occupied }));
+        var change = Apply(source, new(), now, areaUpdate: (area, old with { Occupied = occupied }));
+        if (change.State.Cleared || change.State.Failed ||
+            !change.State.Areas.TryGetValue(area, out var updated) || updated.Occupied != occupied)
+            return change;
+        // 先让原规则处理进出。进入后的状态是user_enemy，到达规则不匹配。
+        // 解除后若回到enemy，到达规则会重设完整时长；SetTimer留下仍暂停的原计时，这里只按剩余恢复。
+        // 已被ResetTimer或终态清掉的键不会在这里放回。
+        var clocks = occupied ? FreezeCombatClocks(change.State, area, now) : ResumeCombatClocks(change.State, area, now);
+        return ReferenceEquals(clocks, change.State) ? change : change with { State = clocks };
     }
 
     public FiendwarFieldChange SetSymbol(FiendwarFieldState source, string key, int value, DateTimeOffset now) =>
@@ -432,7 +443,19 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
                             (a.A == 19 + lane * 2 || a.A == 27 + lane)))) break;
                     int seconds = pacing.TimerSeconds(a.Key!, a.B);
                     if (seconds <= 0) throw new InvalidOperationException("漩涡timer必须为正数");
-                    state = state with { Timers = state.Timers.SetItem(new(a.Key!, a.A), new(now, now.AddSeconds(seconds))) };
+                    var timerKey = new FiendwarTimerKey(a.Key!, a.A);
+                    // 解除占用把user_enemy打回enemy/enemy_monster时，原到达规则会重设完整时长。
+                    // 区域已经不再占用、且原推进/生产仍暂停时，丢掉这次重设，留给随后的按剩余恢复。
+                    // 进入不走这里：当时状态是user_enemy，到达规则不匹配。占用中的新设仍向下按完整时长暂停。
+                    if (PausesWhileOccupied(a.Key!) && state.Timers.TryGetValue(timerKey, out var pausedClock) &&
+                        pausedClock.FrozenRemaining is not null &&
+                        state.Areas.TryGetValue(a.A, out var released) && !released.Occupied)
+                        break;
+                    var timer = new FiendwarTimer(now, now.AddSeconds(seconds));
+                    // 占用期间新设的推进/生产从设立起暂停，剩余是完整时长，不能等下一次占用再取样。
+                    if (PausesWhileOccupied(a.Key!) && state.Areas.TryGetValue(a.A, out var clockArea) && clockArea.Occupied)
+                        timer = timer with { FrozenRemaining = timer.End - now };
+                    state = state with { Timers = state.Timers.SetItem(timerKey, timer) };
                     break;
                 case FiendwarOp.ResetTimer: state = state with { Timers = state.Timers.Remove(new(a.Key!, a.A)) }; break;
                 case FiendwarOp.SetDungeon:
@@ -545,4 +568,34 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
         state.Symbols.GetValueOrDefault($"[{LaneName(lane)} command center state]") == 1 ? 27 + lane : 0;
     static int ProducerDestination(FiendwarFieldState state, int lane) => ProducerArea(state, lane) switch
     { 19 => 14, 21 => 16, 23 => 18, 27 => 24, 28 => 25, 29 => 26, _ => 0 };
+
+    // 读条合同只有军团推进和前哨/兵营生产。恢复、预警、炮台不暂停。锚点是计时自己的区域，不是出生格。
+    static bool PausesWhileOccupied(string kind) =>
+        kind is "move_enemy" or "top_create_enemy" or "mid_create_enemy" or "bot_create_enemy";
+
+    static FiendwarFieldState FreezeCombatClocks(FiendwarFieldState source, int area, DateTimeOffset now)
+    {
+        var timers = source.Timers;
+        foreach (var row in source.Timers)
+        {
+            // End已到的留给Tick消费；不把截止改成DateTime.MaxValue。
+            if (row.Key.Area != area || row.Value.FrozenRemaining is not null || !PausesWhileOccupied(row.Key.Kind) ||
+                row.Value.End <= now) continue;
+            timers = timers.SetItem(row.Key, row.Value with { FrozenRemaining = row.Value.End - now });
+        }
+        return ReferenceEquals(timers, source.Timers) ? source : source with { Timers = timers };
+    }
+
+    static FiendwarFieldState ResumeCombatClocks(FiendwarFieldState source, int area, DateTimeOffset now)
+    {
+        var timers = source.Timers;
+        foreach (var row in source.Timers)
+        {
+            if (row.Key.Area != area || row.Value.FrozenRemaining is not { } remaining) continue;
+            var duration = row.Value.End - row.Value.Started;
+            var end = now + remaining;
+            timers = timers.SetItem(row.Key, new(end - duration, end));
+        }
+        return ReferenceEquals(timers, source.Timers) ? source : source with { Timers = timers };
+    }
 }
