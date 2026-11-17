@@ -13,14 +13,22 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    const string PromotionScopeFilter = "campaign=$campaign AND period=$period AND realm=$realm AND promotion_group=$group";
+    const string PromotionScopeFilter = "campaign=@campaign AND period=@period AND realm=@realm AND promotion_group=@group";
 
     public PromotionProgress Read(AccountOwners.Lease owner, PromotionScope scope) => owner.Execute(() =>
     {
         using var db = database.Open();
         using var tx = db.BeginRead();
-        return ReadPromotionProgress(db, tx, owner.Account, scope);
+
+        var participantResult = ReadInTransaction(db, tx, owner, scope);
+        return participantResult;
     });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal PromotionProgress ReadInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, PromotionScope scope)
+    {
+        return ReadPromotionProgress(db, tx, owner.Account, scope);
+    }
 
     public PromotionProgress Read(AccountOwners.Lease owner, PromotionCatalogEntry entry) => owner.Execute(() =>
     {
@@ -28,20 +36,39 @@ internal sealed partial class CharacterRepository
         policy.Validate(entry.Configuration.Rules);
         using var db = database.Open();
         using var tx = db.BeginRead();
+
+        var participantResult = ReadInTransaction(db, tx, owner, entry);
+        return participantResult;
+    });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal PromotionProgress ReadInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, PromotionCatalogEntry entry)
+    {
+        var policy = entry.Policy ?? throw new InvalidOperationException("促销策略无效");
+        policy.Validate(entry.Configuration.Rules);
         ValidatePromotionSource(db, tx, policy);
         ValidateExistingPromotionRules(db, tx, entry.Configuration.Rules,
             CashShopPromotionCatalog.RuleSnapshot(entry.Configuration.Rules, policy), policy);
         return ReadPromotionProgress(db, tx, owner.Account, policy.CounterScope,
             policy.IsPermanent ? entry.Configuration.Rules.Scope : null);
-    });
+    }
 
     public PromotionPurchaseCommit? RestoreCommitted(AccountOwners.Lease owner, Guid orderId) => owner.Execute(() =>
     {
         if (orderId == Guid.Empty) return null;
         using var db = database.Open();
         using var tx = db.BeginRead();
-        return ReadPromotionOrder(db, tx, owner.Account, orderId);
+
+        var participantResult = RestoreCommittedInTransaction(db, tx, owner, orderId);
+        return participantResult;
     });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal PromotionPurchaseCommit? RestoreCommittedInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Guid orderId)
+    {
+        if (orderId == Guid.Empty) return null;
+        return ReadPromotionOrder(db, tx, owner.Account, orderId);
+    }
 
     static PromotionProgress ReadPromotionProgress(DbConnection db, DbTransaction tx, string account, PromotionScope scope,
         PromotionScope? successor = null)
@@ -49,7 +76,7 @@ internal sealed partial class CharacterRepository
         RejectPromotionSuccessor(db, tx, scope, successor);
         using var command = PromotionCommand(db, tx, scope, account);
         command.CommandText = $"SELECT rules_version FROM cash_shop_promotion_rules WHERE {PortablePromotionScopeFilter}";
-        if (command.ExecuteScalar() is string version && version != scope.RulesVersion)
+        if (DirectoryScalarText(command.ExecuteScalar()) is string version && version != scope.RulesVersion)
             throw new InvalidOperationException("同一促销规则期不能更换规则版本");
         command.CommandText = $"SELECT count,revision FROM cash_shop_promotion_progress WHERE account=@account AND {PortablePromotionScopeFilter}";
         using var reader = command.ExecuteReader();
@@ -78,6 +105,39 @@ internal sealed partial class CharacterRepository
         // 唯一外层写事务；库存与每封邮件只参与同一连接，不调用独立提交入口。
         using var write = db.BeginWrite("CharacterRepository.CashShopPromotions.Commit");
         using var tx = write.Transaction;
+
+        var result = CommitInTransaction(db, tx, out bool commit, owner, plan, now);
+        if (!commit) return result;
+        // 已取得writer且SQL写入完成后才进入配置短门禁，不持门禁等待SQLite或执行资产规划。
+        using (promotionCommitLease?.Invoke())
+        {
+            if (promotions?.Invoke().IsCurrent(plan.CatalogRevision, plan.Order.Scope) != true)
+                throw new InvalidOperationException("礼包开关或目录版本已改变，本次购买未提交");
+            tx.Commit();
+        }
+        return result;
+    });
+
+    // 只做原事务的数据准备；目录短门禁与实际COMMIT仍在外层。
+    internal PromotionPurchaseCommit CommitInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, PromotionPurchasePlan plan, DateTimeOffset now)
+    {
+        commit = false;
+        var order = plan.Order;
+        if (owner.Account != order.Account || order.Id == Guid.Empty || plan.Expected.Id != order.RecipientId || order.Scope != plan.Rules.Scope ||
+            plan.Inventory.CharacterPrecondition?.MatchesIdentity(plan.Expected) is false)
+            throw new InvalidOperationException("促销订单身份与当前账号角色不一致");
+        // 恢复只读原事实；不重新结算、分配UID，运行开关和进程修订不改变已提交事实。
+        {var read = tx;        {
+            var replay = ReadPromotionOrder(db, read, owner.Account, order.Id,
+                () => PromotionBusinessSnapshot(plan, CashShopPromotionCatalog.RuleSnapshot(plan.Rules, plan.EffectivePolicy)));
+            if (replay is not null) return replay;
+        }
+}
+        var policy = plan.EffectivePolicy;
+        string rules = CashShopPromotionCatalog.RuleSnapshot(plan.Rules, policy);
+        string business = PromotionBusinessSnapshot(plan, rules);
+        ValidatePromotionCatalog(plan, rules);
+        ValidatePromotionPurchase(plan, now);
         var raced = ReadPromotionOrder(db, tx, owner.Account, order.Id, () => business);
         if (raced is not null) return raced;
         // 等待writer期间也可能重新装载目录；提交前必须重新捕获当前修订。
@@ -90,15 +150,15 @@ internal sealed partial class CharacterRepository
         command.CommandText = """
             INSERT INTO cash_shop_promotion_orders(order_id,account,recipient_id,campaign,period,realm,promotion_group,rules_version,
                 business_snapshot,count,revision,mail_ids,committed_at)
-            VALUES($order,$account,$recipient,$campaign,$period,$realm,$group,$version,$business,$count,$revision,'[]',$now)
+            VALUES(@order,@account,@recipient,@campaign,@period,@realm,@group,@version,@business,@count,@revision,'[]',@now)
             """;
-        command.Parameters.AddWithValue("$order", order.Id.ToString("N"));
-        command.Parameters.AddWithValue("$recipient", order.RecipientId);
-        command.Parameters.AddWithValue("$version", order.Scope.RulesVersion);
-        command.Parameters.AddWithValue("$business", business);
-        command.Parameters.AddWithValue("$count", progress.Count);
-        command.Parameters.AddWithValue("$revision", progress.Revision);
-        command.Parameters.AddWithValue("$now", committedAt);
+        GuildBind(command, "@order", order.Id.ToString("N"));
+        GuildBind(command, "@recipient", order.RecipientId);
+        GuildBind(command, "@version", order.Scope.RulesVersion);
+        GuildBind(command, "@business", business);
+        GuildBind(command, "@count", progress.Count);
+        GuildBind(command, "@revision", progress.Revision);
+        GuildBind(command, "@now", committedAt);
         command.ExecuteNonQuery();
         var mailIds = ImmutableArray.CreateBuilder<uint>(plan.Deliveries.Length);
         for (int part = 0; part < plan.Deliveries.Length; part++)
@@ -117,28 +177,22 @@ internal sealed partial class CharacterRepository
                 receipt.CommandText = """
                     INSERT INTO cash_shop_promotion_awards(account,campaign,period,realm,promotion_group,rules_version,
                         global_purchase,order_id,reward_snapshot,mail_id)
-                    VALUES($account,$campaign,$period,$realm,$group,$version,$purchase,$order,$reward,$mail)
+                    VALUES(@account,@campaign,@period,@realm,@group,@version,@purchase,@order,@reward,@mail)
                     """;
-                receipt.Parameters.AddWithValue("$version", order.Scope.RulesVersion);
-                receipt.Parameters.AddWithValue("$purchase", award.PurchaseNumber);
-                receipt.Parameters.AddWithValue("$order", order.Id.ToString("N"));
-                receipt.Parameters.AddWithValue("$reward", JsonSerializer.Serialize(new { Award = award, Item = actual.Attachments[index].Item }));
-                receipt.Parameters.AddWithValue("$mail", mailId);
+                GuildBind(receipt, "@version", order.Scope.RulesVersion);
+                GuildBind(receipt, "@purchase", award.PurchaseNumber);
+                GuildBind(receipt, "@order", order.Id.ToString("N"));
+                GuildBind(receipt, "@reward", JsonSerializer.Serialize(new { Award = award, Item = actual.Attachments[index].Item }));
+                GuildBind(receipt, "@mail", mailId);
                 receipt.ExecuteNonQuery();
             }
         }
-        command.CommandText = "UPDATE cash_shop_promotion_orders SET mail_ids=$mails WHERE order_id=$order";
-        command.Parameters.AddWithValue("$mails", JsonSerializer.Serialize(mailIds.ToImmutable()));
+        command.CommandText = "UPDATE cash_shop_promotion_orders SET mail_ids=@mails WHERE order_id=@order";
+        GuildBind(command, "@mails", JsonSerializer.Serialize(mailIds.ToImmutable()));
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("累计赠礼订单回执丢失");
-        // 已取得writer且SQL写入完成后才进入配置短门禁，不持门禁等待SQLite或执行资产规划。
-        using (promotionCommitLease?.Invoke())
-        {
-            if (promotions?.Invoke().IsCurrent(plan.CatalogRevision, plan.Order.Scope) != true)
-                throw new InvalidOperationException("礼包开关或目录版本已改变，本次购买未提交");
-            tx.Commit();
-        }
+        commit = true;
         return new(character, order.Id, progress, mailIds.ToImmutable());
-    });
+    }
 
     void ValidatePromotionCatalog(PromotionPurchasePlan plan, string rules)
     {
@@ -211,24 +265,24 @@ internal sealed partial class CharacterRepository
         return current;
     }
 
-    PromotionPurchaseCommit? ReadPromotionOrder(SqliteConnection db, SqliteTransaction tx, string account,
+    PromotionPurchaseCommit? ReadPromotionOrder(DbConnection db, DbTransaction tx, string account,
         Guid orderId, Func<string>? expectedBusiness = null)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "SELECT account,recipient_id,campaign,period,rules_version,realm,promotion_group,business_snapshot,count,revision,mail_ids FROM cash_shop_promotion_orders WHERE order_id=$id";
-        command.Parameters.AddWithValue("$id", orderId.ToString("N"));
+        command.CommandText = "SELECT account,recipient_id,campaign,period,rules_version,realm,promotion_group,business_snapshot,count,revision,mail_ids FROM cash_shop_promotion_orders WHERE order_id=@id";
+        GuildBind(command, "@id", orderId.ToString("N"));
         long count, revision; ushort recipientId; PromotionScope scope;
         ImmutableArray<uint> mailIds;
         using (var reader = command.ExecuteReader())
         {
             if (!reader.Read()) return null;
-            if (reader.GetString(0) != account) throw new InvalidOperationException("累计订单不属于当前账号");
+            if (DirectoryName(reader, 0) != account) throw new InvalidOperationException("累计订单不属于当前账号");
             recipientId = checked((ushort)reader.GetInt64(1));
-            scope = new(reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5), reader.GetString(6));
-            if (expectedBusiness is not null && reader.GetString(7) != expectedBusiness())
+            scope = new(DirectoryName(reader, 2), DirectoryName(reader, 3), DirectoryName(reader, 4), DirectoryName(reader, 5), DirectoryName(reader, 6));
+            if (expectedBusiness is not null && DirectoryName(reader, 7) != expectedBusiness())
                 throw new InvalidOperationException("相同累计订单ID的业务内容不同");
             count = reader.GetInt64(8); revision = reader.GetInt64(9);
-            mailIds = JsonSerializer.Deserialize<ImmutableArray<uint>>(reader.GetString(10));
+            mailIds = JsonSerializer.Deserialize<ImmutableArray<uint>>(DirectoryName(reader, 10));
         }
         var recipient = FindMailRecipientById(db, tx, recipientId);
         if (recipient is null || recipient.Account != account) throw new InvalidOperationException("累计订单原收件角色已不存在");
@@ -238,7 +292,7 @@ internal sealed partial class CharacterRepository
         binding.CommandText = $"SELECT rule_kind,carry_campaign,carry_period,carry_rules_version,carry_realm,carry_group FROM cash_shop_promotion_rules WHERE {PromotionScopeFilter}";
         using (var reader = binding.ExecuteReader())
             if (reader.Read() && reader.GetInt64(0) == 1)
-                scope = new(reader.GetString(1), reader.GetString(2), reader.GetString(3), reader.GetString(4), reader.GetString(5));
+                scope = new(DirectoryName(reader, 1), DirectoryName(reader, 2), DirectoryName(reader, 3), DirectoryName(reader, 4), DirectoryName(reader, 5));
         return new(character, orderId, new(scope, count, revision), mailIds);
     }
 
@@ -249,8 +303,8 @@ internal sealed partial class CharacterRepository
             "WHERE rule_kind=1 AND carry_campaign=@campaign AND carry_period=@period AND carry_realm=@realm AND carry_group=@group AND carry_rules_version=@version";
         DirectoryBind(command, "@version", source.RulesVersion);
         using var reader = command.ExecuteReader();
-        if (reader.Read() && (allowed is null || allowed.Value != new PromotionScope(reader.GetString(0), reader.GetString(1),
-            reader.GetString(2), reader.GetString(3), reader.GetString(4))))
+        if (reader.Read() && (allowed is null || allowed.Value != new PromotionScope(DirectoryName(reader, 0), DirectoryName(reader, 1),
+            DirectoryName(reader, 2), DirectoryName(reader, 3), DirectoryName(reader, 4))))
             throw new InvalidOperationException("原促销规则期已永久衔接后继，不能继续新购或再次分叉");
     }
 
@@ -268,16 +322,25 @@ internal sealed partial class CharacterRepository
         command.CommandText = $"SELECT rules_version,rules_snapshot,rule_kind,carry_campaign,carry_period,carry_rules_version,carry_realm,carry_group,carry_rules_snapshot FROM cash_shop_promotion_rules WHERE {PortablePromotionScopeFilter}";
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return false;
-        if (reader.GetString(0) != rules.Scope.RulesVersion || reader.GetString(1) != snapshot ||
+        if (DirectoryName(reader, 0) != rules.Scope.RulesVersion || DirectoryName(reader, 1) != snapshot ||
             reader.GetInt64(2) != (policy.IsPermanent ? 1 : 0) ||
-            (policy.IsPermanent && (new PromotionScope(reader.GetString(3), reader.GetString(4), reader.GetString(5),
-                reader.GetString(6), reader.GetString(7)) != policy.CounterScope || reader.GetString(8) != policy.SourceSnapshot)))
+            (policy.IsPermanent && (new PromotionScope(DirectoryName(reader, 3), DirectoryName(reader, 4), DirectoryName(reader, 5),
+                DirectoryName(reader, 6), DirectoryName(reader, 7)) != policy.CounterScope || DirectoryName(reader, 8) != policy.SourceSnapshot)))
             throw new InvalidOperationException("同一促销规则期的奖励、版本与衔接策略已冻结");
         return true;
     }
 
-    static void BindPromotionRules(SqliteConnection db, SqliteTransaction tx, PromotionRules rules, string snapshot, PromotionPolicy policy)
+    static void BindPromotionRules(DbConnection db, DbTransaction tx, PromotionRules rules, string snapshot, PromotionPolicy policy)
     {
+        bool binding = !ValidateExistingPromotionRules(db, tx, rules, snapshot, policy) ||
+            policy.SourceRules is { } previous && !ValidateExistingPromotionRules(db, tx, previous, policy.SourceSnapshot!, PromotionPolicy.Pilot(previous));
+        if (binding && db is not SqliteConnection)
+        {
+            // 仅首次冻结规则/衔接时串行复验，保留原SQLite writer对全局规则图的保证。
+            using var identity = db.CreateCommand(); identity.Transaction = tx;
+            identity.CommandText = "SELECT id FROM __r95_account_schema WHERE id=1 FOR UPDATE";
+            if (identity.ExecuteScalar() is null) throw new InvalidDataException("促销规则冻结缺少已验证schema身份");
+        }
         ValidatePromotionSource(db, tx, policy);
         RejectPromotionSuccessor(db, tx, policy.CounterScope, policy.IsPermanent ? rules.Scope : null);
         if (policy.SourceRules is { } source)
@@ -285,41 +348,41 @@ internal sealed partial class CharacterRepository
         InsertPromotionRulesIfMissing(db, tx, rules, snapshot, policy);
     }
 
-    static void InsertPromotionRulesIfMissing(SqliteConnection db, SqliteTransaction tx, PromotionRules rules, string snapshot,
+    static void InsertPromotionRulesIfMissing(DbConnection db, DbTransaction tx, PromotionRules rules, string snapshot,
         PromotionPolicy policy)
     {
         if (ValidateExistingPromotionRules(db, tx, rules, snapshot, policy)) return;
         using var command = PromotionCommand(db, tx, rules.Scope, "");
         command.CommandText = "INSERT INTO cash_shop_promotion_rules(campaign,period,realm,promotion_group,rules_version,rules_snapshot,rule_kind,carry_campaign,carry_period,carry_rules_version,carry_realm,carry_group,carry_rules_snapshot) " +
-            "VALUES($campaign,$period,$realm,$group,$version,$snapshot,$kind,$fromCampaign,$fromPeriod,$fromVersion,$fromRealm,$fromGroup,$fromSnapshot)";
-        command.Parameters.AddWithValue("$version", rules.Scope.RulesVersion);
-        command.Parameters.AddWithValue("$snapshot", snapshot);
-        command.Parameters.AddWithValue("$kind", policy.IsPermanent ? 1 : 0);
-        command.Parameters.AddWithValue("$fromCampaign", (object?)policy.SourceRules?.Scope.Campaign ?? DBNull.Value);
-        command.Parameters.AddWithValue("$fromPeriod", (object?)policy.SourceRules?.Scope.Period ?? DBNull.Value);
-        command.Parameters.AddWithValue("$fromVersion", (object?)policy.SourceRules?.Scope.RulesVersion ?? DBNull.Value);
-        command.Parameters.AddWithValue("$fromRealm", (object?)policy.SourceRules?.Scope.Realm ?? DBNull.Value);
-        command.Parameters.AddWithValue("$fromGroup", (object?)policy.SourceRules?.Scope.Group ?? DBNull.Value);
-        command.Parameters.AddWithValue("$fromSnapshot", (object?)policy.SourceSnapshot ?? DBNull.Value);
+            "VALUES(@campaign,@period,@realm,@group,@version,@snapshot,@kind,@fromCampaign,@fromPeriod,@fromVersion,@fromRealm,@fromGroup,@fromSnapshot)";
+        GuildBind(command, "@version", rules.Scope.RulesVersion);
+        GuildBind(command, "@snapshot", snapshot);
+        GuildBind(command, "@kind", policy.IsPermanent ? 1 : 0);
+        GuildBind(command, "@fromCampaign", (object?)policy.SourceRules?.Scope.Campaign ?? DBNull.Value);
+        GuildBind(command, "@fromPeriod", (object?)policy.SourceRules?.Scope.Period ?? DBNull.Value);
+        GuildBind(command, "@fromVersion", (object?)policy.SourceRules?.Scope.RulesVersion ?? DBNull.Value);
+        GuildBind(command, "@fromRealm", (object?)policy.SourceRules?.Scope.Realm ?? DBNull.Value);
+        GuildBind(command, "@fromGroup", (object?)policy.SourceRules?.Scope.Group ?? DBNull.Value);
+        GuildBind(command, "@fromSnapshot", (object?)policy.SourceSnapshot ?? DBNull.Value);
         command.ExecuteNonQuery();
     }
 
-    static PromotionProgress AdvancePromotionProgress(SqliteConnection db, SqliteTransaction tx, PromotionOrder order, PromotionScope counterScope)
+    static PromotionProgress AdvancePromotionProgress(DbConnection db, DbTransaction tx, PromotionOrder order, PromotionScope counterScope)
     {
         // 在SQL之前进行整数边界检查，SQLite的自动数值提升不能参与累计或revision。
         long after = checked(order.ExpectedCount + order.Units);
         long nextRevision = checked(order.ExpectedRevision + 1);
         using var command = PromotionCommand(db, tx, counterScope, order.Account);
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO cash_shop_promotion_progress(account,campaign,period,realm,promotion_group,count,revision)
-            SELECT $account,$campaign,$period,$realm,$group,0,0 WHERE $before=0 AND $revision=0
+            SELECT @account,@campaign,@period,@realm,@group,0,0 WHERE @before=0 AND @revision=0
             ON CONFLICT(account,campaign,period,realm,promotion_group) DO NOTHING
-            """;
-        command.Parameters.AddWithValue("$before", order.ExpectedCount);
-        command.Parameters.AddWithValue("$revision", order.ExpectedRevision);
+            """ : "INSERT INTO cash_shop_promotion_progress(account,campaign,period,realm,promotion_group,count,revision) SELECT @account,@campaign,@period,@realm,@group,0,0 WHERE @before=0 AND @revision=0 AND NOT EXISTS(SELECT 1 FROM cash_shop_promotion_progress WHERE account=@account AND campaign=@campaign AND period=@period AND realm=@realm AND promotion_group=@group)");
+        GuildBind(command, "@before", order.ExpectedCount);
+        GuildBind(command, "@revision", order.ExpectedRevision);
         command.ExecuteNonQuery();
-        command.CommandText = $"UPDATE cash_shop_promotion_progress SET count=$after,revision=$nextRevision WHERE account=$account AND {PromotionScopeFilter} AND count=$before AND revision=$revision";
-        command.Parameters.AddWithValue("$after", after); command.Parameters.AddWithValue("$nextRevision", nextRevision);
+        command.CommandText = $"UPDATE cash_shop_promotion_progress SET count=@after,revision=@nextRevision WHERE account=@account AND {PromotionScopeFilter} AND count=@before AND revision=@revision";
+        GuildBind(command, "@after", after); GuildBind(command, "@nextRevision", nextRevision);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("累计赠礼进度CAS冲突");
         return new(counterScope, after, nextRevision);
     }
@@ -327,9 +390,9 @@ internal sealed partial class CharacterRepository
     static SqliteCommand PromotionCommand(SqliteConnection db, SqliteTransaction tx, PromotionScope scope, string account)
     {
         var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$campaign", scope.Campaign); command.Parameters.AddWithValue("$period", scope.Period);
-        command.Parameters.AddWithValue("$realm", scope.Realm); command.Parameters.AddWithValue("$group", scope.Group);
+        command.Parameters.AddWithValue("@account", account);
+        command.Parameters.AddWithValue("@campaign", scope.Campaign); command.Parameters.AddWithValue("@period", scope.Period);
+        command.Parameters.AddWithValue("@realm", scope.Realm); command.Parameters.AddWithValue("@group", scope.Group);
         return command;
     }
 

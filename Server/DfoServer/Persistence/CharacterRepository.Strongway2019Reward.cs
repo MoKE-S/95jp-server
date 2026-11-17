@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Mailbox;
@@ -16,10 +17,21 @@ internal sealed partial class CharacterRepository : IStrongway2019RewardStore
             throw new InvalidDataException("首期奖励周期或额度类型无效");
         using var db = database.Open();
         using var tx = db.BeginRead();
-        var state = ReadStrongway2019RewardState(db, tx, owner.Account, period, bucket);
+
+        var participantResult = ReadStrongway2019RewardStateInTransaction(db, tx, owner, period, bucket);
         tx.Commit();
-        return state;
+        return participantResult;
     });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal Strongway2019RewardState ReadStrongway2019RewardStateInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Strongway2019RewardPeriod period, Strongway2019RewardBucket bucket)
+    {
+        if (period.Day <= 0 || period.Week <= 0 || bucket is not (Strongway2019RewardBucket.Challenge or Strongway2019RewardBucket.Matching))
+            throw new InvalidDataException("首期奖励周期或额度类型无效");
+        var state = ReadStrongway2019RewardState(db, tx, owner.Account, period, bucket);
+        _ = 0;
+        return state;
+    }
 
     public Strongway2019RewardCommit CommitStrongway2019Reward(AccountOwners.Lease owner,
         Strongway2019RewardPlan plan) => owner.Execute(() =>
@@ -133,31 +145,31 @@ internal sealed partial class CharacterRepository : IStrongway2019RewardStore
         return new Strongway2019RewardCommit(mail, false, true) { Delivery = granted };
     });
 
-    static Strongway2019RewardState ReadStrongway2019RewardState(SqliteConnection db, SqliteTransaction tx,
+    static Strongway2019RewardState ReadStrongway2019RewardState(DbConnection db, DbTransaction tx,
         string account, Strongway2019RewardPeriod period, Strongway2019RewardBucket bucket)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
-            SELECT (SELECT count(*) FROM account_strongway2019_rewards WHERE account=$account AND bucket=$bucket AND day=$day)
-              +(SELECT count(*) FROM character_strongway2019_completions WHERE account=$account AND bucket=$bucket AND day=$day AND state=0)
-              +(SELECT count(*) FROM character_strongway2019_match_facts f WHERE f.account=$account AND f.bucket=$bucket AND f.day=$day AND f.state=0
+            SELECT (SELECT count(*) FROM account_strongway2019_rewards WHERE account=@account AND bucket=@bucket AND day=@day)
+              +(SELECT count(*) FROM character_strongway2019_completions WHERE account=@account AND bucket=@bucket AND day=@day AND state=0)
+              +(SELECT count(*) FROM character_strongway2019_match_facts f WHERE f.account=@account AND f.bucket=@bucket AND f.day=@day AND f.state=0
                 AND NOT EXISTS(SELECT 1 FROM character_strongway2019_completions c WHERE c.account=f.account AND c.instance_id=f.instance_id)),
-              (SELECT count(*) FROM account_strongway2019_rewards WHERE account=$account AND bucket=$bucket AND week=$week)
-              +(SELECT count(*) FROM character_strongway2019_completions WHERE account=$account AND bucket=$bucket AND week=$week AND state=0)
-              +(SELECT count(*) FROM character_strongway2019_match_facts f WHERE f.account=$account AND f.bucket=$bucket AND f.week=$week AND f.state=0
+              (SELECT count(*) FROM account_strongway2019_rewards WHERE account=@account AND bucket=@bucket AND week=@week)
+              +(SELECT count(*) FROM character_strongway2019_completions WHERE account=@account AND bucket=@bucket AND week=@week AND state=0)
+              +(SELECT count(*) FROM character_strongway2019_match_facts f WHERE f.account=@account AND f.bucket=@bucket AND f.week=@week AND f.state=0
                 AND NOT EXISTS(SELECT 1 FROM character_strongway2019_completions c WHERE c.account=f.account AND c.instance_id=f.instance_id))
             """;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$bucket", (int)bucket);
-        command.Parameters.AddWithValue("$day", period.Day);
-        command.Parameters.AddWithValue("$week", period.Week);
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@bucket", (int)bucket);
+        GuildBind(command, "@day", period.Day);
+        GuildBind(command, "@week", period.Week);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("首期奖励次数读取失败");
         return new(reader.GetInt32(0), reader.GetInt32(1));
     }
 
-    static uint? ReadStrongway2019RewardReceipt(SqliteConnection db, SqliteTransaction tx, string account,
+    static uint? ReadStrongway2019RewardReceipt(DbConnection db, DbTransaction tx, string account,
         Strongway2019RewardPlan plan, Strongway2019RewardBucket bucket, Strongway2019RewardPeriod period,
         string rewardJson, string factJson)
     {
@@ -166,16 +178,16 @@ internal sealed partial class CharacterRepository : IStrongway2019RewardStore
         command.Transaction = tx;
         command.CommandText = """
             SELECT character_id,task_attempt,run_epoch,dungeon_id,bucket,day,week,created_at,reward_json,fact_json,mail_id
-            FROM account_strongway2019_rewards WHERE account=$account AND instance_id=$instance
+            FROM account_strongway2019_rewards WHERE account=@account AND instance_id=@instance
             """;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$instance", identity.InstanceId.ToString("N"));
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@instance", identity.InstanceId.ToString("N"));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
         if (reader.GetInt32(0) != plan.Expected.Id || reader.GetInt64(1) != identity.TaskAttempt ||
             reader.GetInt64(2) != identity.Epoch || reader.GetInt64(3) != plan.Run.Entry.DungeonId ||
             reader.GetInt32(4) != (int)bucket || reader.GetInt32(5) != period.Day || reader.GetInt32(6) != period.Week ||
-            reader.GetInt64(7) != plan.Created || reader.GetString(8) != rewardJson || reader.GetString(9) != factJson)
+            reader.GetInt64(7) != plan.Created || DirectoryName(reader, 8) != rewardJson || DirectoryName(reader, 9) != factJson)
             throw new InvalidDataException("首期已提交回执的角色、终点、日期或完整奖励发生变化");
         return checked((uint)reader.GetInt64(10));
     }

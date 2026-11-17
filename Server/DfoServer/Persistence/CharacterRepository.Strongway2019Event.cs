@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -14,27 +15,35 @@ internal sealed partial class CharacterRepository : IStrongway2019EventStore
     {
         using var db = database.Open();
         using var tx = db.BeginRead();
-        return ReadStrongway2019Event(db, tx, owner.Account, at);
+
+        var participantResult = ReadStrongway2019EventInTransaction(db, tx, owner, at);
+        return participantResult;
     });
 
-    static Strongway2019EventState ReadStrongway2019Event(SqliteConnection db, SqliteTransaction tx, string account, DateTimeOffset at)
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal Strongway2019EventState ReadStrongway2019EventInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, DateTimeOffset at)
+    {
+        return ReadStrongway2019Event(db, tx, owner.Account, at);
+    }
+
+    static Strongway2019EventState ReadStrongway2019Event(DbConnection db, DbTransaction tx, string account, DateTimeOffset at)
     {
         int week = Strongway2019RewardPeriod.At(at).Week;
         var schedule = ServerEventRepository.Read(db, tx, ServerEventService.Strongway2019Id);
         using var query = db.CreateCommand();
         query.Transaction = tx;
         query.CommandText = """
-            SELECT count(DISTINCT CASE WHEN c.week=$week AND s.mode=0 THEN c.instance_id END),
+            SELECT count(DISTINCT CASE WHEN c.week=@week AND s.mode=0 THEN c.instance_id END),
               count(DISTINCT CASE WHEN s.mode=2 THEN c.instance_id END),
               count(DISTINCT CASE WHEN s.mode=3 THEN c.instance_id END),
               count(DISTINCT CASE WHEN s.mode=3 AND s.elapsed_ms<=420000 THEN c.instance_id END)
             FROM character_strongway2019_completions c
             JOIN character_strongway2019_statistics s ON s.account=c.account AND s.character_id=c.character_id AND s.instance_id=c.instance_id
-            WHERE c.account=$account AND s.elapsed_ms IS NOT NULL AND c.created_at<=$at
+            WHERE c.account=@account AND s.elapsed_ms IS NOT NULL AND c.created_at<=@at
             """;
-        query.Parameters.AddWithValue("$account", account);
-        query.Parameters.AddWithValue("$week", week);
-        query.Parameters.AddWithValue("$at", at.ToUnixTimeSeconds());
+        GuildBind(query, "@account", account);
+        GuildBind(query, "@week", week);
+        GuildBind(query, "@at", at.ToUnixTimeSeconds());
         long[] progress;
         using (var reader = query.ExecuteReader())
         {
@@ -56,6 +65,20 @@ internal sealed partial class CharacterRepository : IStrongway2019EventStore
         using var db = database.Open();
         using var write = db.BeginWrite("Strongway2019.EventClaim");
         using var tx = write.Transaction;
+
+        var participantResult = ClaimStrongway2019EventInTransaction(db, tx, out bool commit, owner, expected, plan);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal Strongway2019EventCommit ClaimStrongway2019EventInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, Strongway2019EventPlan plan)
+    {
+        commit = false;
+        if (plan.Id >= 5 || plan.Item.Uid != 0 || plan.Item.Core.ItemId != Strongway2019EventService.Reward(plan.Id) ||
+            plan.Item.Core.Count != 1 || plan.Item.IsExpired(plan.At.ToUnixTimeSeconds()))
+            throw new InvalidDataException("强者之路活动奖励计划无效");
+        plan.Item.ValidateDetails(allocating: true);
         RequireWeeklyAttendanceCharacter(db, tx, owner, expected);
         var state = ReadStrongway2019Event(db, tx, owner.Account, plan.At);
         if (!state.Active || state.Week != plan.State.Week || state.Revision != plan.State.Revision ||
@@ -69,7 +92,7 @@ internal sealed partial class CharacterRepository : IStrongway2019EventStore
         if (error != MailboxError.None) throw new InvalidOperationException("强者之路活动邮件投递失败: " + error);
         InsertStrongwayClaim(db, tx, owner.Account, plan.Id, period, expected.Id, plan.At.ToUnixTimeSeconds(), mail);
         var result = ReadStrongway2019Event(db, tx, owner.Account, plan.At);
-        tx.Commit();
+        commit = true;
         return new Strongway2019EventCommit(result, mail);
-    });
+    }
 }

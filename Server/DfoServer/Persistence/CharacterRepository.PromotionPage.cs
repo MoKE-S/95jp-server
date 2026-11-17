@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.CashShopPromotions;
@@ -29,8 +30,18 @@ internal sealed partial class CharacterRepository
         var scope = rules.Scope;
         using var db = database.Open();
         using var tx = db.BeginRead();
+
+        var participantResult = ReadPageInTransaction(db, tx, owner, entry);
+        return participantResult;
+    });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal PromotionLedgerSnapshot ReadPageInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, PromotionCatalogEntry entry)
+    {
+        var rules = entry.Configuration.Rules;
+        var scope = rules.Scope;
         using var command = PromotionCommand(db, tx, scope, owner.Account);
-        command.CommandText = $"SELECT count,revision FROM cash_shop_promotion_progress WHERE account=$account AND {PromotionScopeFilter}";
+        command.CommandText = $"SELECT count,revision FROM cash_shop_promotion_progress WHERE account=@account AND {PromotionScopeFilter}";
         bool hasProgress;
         PromotionProgress progress;
         using (var reader = command.ExecuteReader())
@@ -55,29 +66,29 @@ internal sealed partial class CharacterRepository
             using (var reader = command.ExecuteReader())
             {
                 hasRules = reader.Read();
-                if (hasRules && (reader.GetString(0) != scope.RulesVersion || reader.GetString(1) != snapshot ||
+                if (hasRules && (DirectoryName(reader, 0) != scope.RulesVersion || DirectoryName(reader, 1) != snapshot ||
                     reader.GetInt64(2) != 0 || Enumerable.Range(3, 6).Any(index => !reader.IsDBNull(index))))
                     return Unverified();
             }
-            command.CommandText = "SELECT 1 FROM cash_shop_promotion_rules WHERE rule_kind=1 AND carry_campaign=$campaign " +
-                "AND carry_period=$period AND carry_realm=$realm AND carry_group=$group AND carry_rules_version=$version LIMIT 1";
-            command.Parameters.AddWithValue("$version", scope.RulesVersion);
+            command.CommandText = "SELECT 1 FROM cash_shop_promotion_rules WHERE rule_kind=1 AND carry_campaign=@campaign " +
+                "AND carry_period=@period AND carry_realm=@realm AND carry_group=@group AND carry_rules_version=@version LIMIT 1";
+            GuildBind(command, "@version", scope.RulesVersion);
             if (command.ExecuteScalar() is not null) return Unverified();
 
             var receipts = new Dictionary<long, PageReceipt>();
             var mailIds = new HashSet<uint>();
             long count = 0, revision = 0;
-            command.CommandText = $"SELECT order_id,recipient_id,rules_version,business_snapshot,count,revision,mail_ids,committed_at FROM cash_shop_promotion_orders WHERE account=$account AND {PromotionScopeFilter} ORDER BY revision,order_id";
+            command.CommandText = $"SELECT order_id,recipient_id,rules_version,business_snapshot,count,revision,mail_ids,committed_at FROM cash_shop_promotion_orders WHERE account=@account AND {PromotionScopeFilter} ORDER BY revision,order_id";
             using (var reader = command.ExecuteReader())
             {
                 while (reader.Read())
                 {
-                    string orderId = reader.GetString(0);
-                    var business = JsonSerializer.Deserialize<PageBusiness>(reader.GetString(3), PromotionPageJson);
-                    var mails = JsonSerializer.Deserialize<uint[]>(reader.GetString(6), PromotionPageJson);
+                    string orderId = DirectoryName(reader, 0);
+                    var business = JsonSerializer.Deserialize<PageBusiness>(DirectoryName(reader, 3), PromotionPageJson);
+                    var mails = JsonSerializer.Deserialize<uint[]>(DirectoryName(reader, 6), PromotionPageJson);
                     if (!hasRules || !hasProgress || business is null || mails is null ||
                         !Guid.TryParseExact(orderId, "N", out var id) || id == Guid.Empty || orderId != id.ToString("N") ||
-                        reader.GetString(2) != scope.RulesVersion ||
+                        DirectoryName(reader, 2) != scope.RulesVersion ||
                         !PageOrderMatches(business, id, owner.Account, rules, reader.GetInt64(1), count, revision, snapshot))
                         return Unverified();
                     var order = business.Order;
@@ -131,16 +142,16 @@ internal sealed partial class CharacterRepository
             uint mask = 0;
             long overflow = 0;
             var itemUids = new HashSet<long>();
-            command.CommandText = $"SELECT global_purchase,order_id,rules_version,reward_snapshot,mail_id FROM cash_shop_promotion_awards WHERE account=$account AND {PromotionScopeFilter}";
+            command.CommandText = $"SELECT global_purchase,order_id,rules_version,reward_snapshot,mail_id FROM cash_shop_promotion_awards WHERE account=@account AND {PromotionScopeFilter}";
             using (var reader = command.ExecuteReader())
             {
                 while (reader.Read())
                 {
                     long purchase = reader.GetInt64(0);
-                    if (!receipts.Remove(purchase, out var expected) || reader.GetString(1) != expected.OrderId ||
-                        reader.GetString(2) != scope.RulesVersion || reader.GetInt64(4) != expected.MailId)
+                    if (!receipts.Remove(purchase, out var expected) || DirectoryName(reader, 1) != expected.OrderId ||
+                        DirectoryName(reader, 2) != scope.RulesVersion || reader.GetInt64(4) != expected.MailId)
                         return Unverified();
-                    var reward = JsonSerializer.Deserialize<PageReward>(reader.GetString(3), PromotionPageJson);
+                    var reward = JsonSerializer.Deserialize<PageReward>(DirectoryName(reader, 3), PromotionPageJson);
                     if (reward is null || reward.Award != expected.Award || reward.Item is not { Core: not null } actual ||
                         actual.Uid <= 0 || !itemUids.Add(actual.Uid))
                         return Unverified();
@@ -170,7 +181,7 @@ internal sealed partial class CharacterRepository
             // owner失效与SQL错误保持原异常边界。
             return Unverified();
         }
-    });
+    }
 
     static bool PageOrderMatches(PageBusiness business, Guid id, string account, PromotionRules rules,
         long recipientId, long count, long revision, string snapshot)

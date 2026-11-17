@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Strongway2019;
@@ -12,11 +13,20 @@ internal sealed partial class CharacterRepository : IStrongway2019StatisticsStor
     {
         using var db = database.Open();
         using var tx = db.BeginRead();
+
+        var participantResult = ReadStrongway2019StatisticsInTransaction(db, tx, owner, characterId);
+        tx.Commit();
+        return participantResult;
+    });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal Strongway2019Statistics ReadStrongway2019StatisticsInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, ushort characterId)
+    {
         RequireStrongway2019StatisticsOwner(db, tx, owner.Account, characterId);
         var result = ReadStrongway2019Statistics(db, tx, characterId);
-        tx.Commit();
+        _ = 0;
         return result;
-    });
+    }
 
     public Strongway2019StatisticsCommit CommitStrongway2019Statistics(AccountOwners.Lease owner,
         Strongway2019StatisticsPlan plan) => owner.Execute(() =>
@@ -24,12 +34,22 @@ internal sealed partial class CharacterRepository : IStrongway2019StatisticsStor
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.CommitStrongway2019Statistics");
         using var tx = write.Transaction;
-        var result = CommitStrongway2019StatisticsInTransaction(db, tx, owner, plan);
-        tx.Commit();
-        return result;
+
+        var participantResult = CommitStrongway2019StatisticsInTransaction(db, tx, out bool commit, owner, plan);
+        if (commit) tx.Commit();
+        return participantResult;
     });
 
-    Strongway2019StatisticsCommit CommitStrongway2019StatisticsInTransaction(SqliteConnection db, SqliteTransaction tx,
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal Strongway2019StatisticsCommit CommitStrongway2019StatisticsInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Strongway2019StatisticsPlan plan)
+    {
+        commit = false;
+        var result = CommitStrongway2019StatisticsInTransaction(db, tx, owner, plan);
+        commit = true;
+        return result;
+    }
+
+    Strongway2019StatisticsCommit CommitStrongway2019StatisticsInTransaction(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, Strongway2019StatisticsPlan plan)
     {
         var run = plan.Run;
@@ -75,17 +95,17 @@ internal sealed partial class CharacterRepository : IStrongway2019StatisticsStor
             receipt.Transaction = tx;
             receipt.CommandText = """
                 SELECT account,task_attempt,run_epoch,dungeon_id,mode,elapsed_ms,fact_json
-                FROM character_strongway2019_statistics WHERE character_id=$character AND instance_id=$instance
+                FROM character_strongway2019_statistics WHERE character_id=@character AND instance_id=@instance
                 """;
-            receipt.Parameters.AddWithValue("$character", plan.Expected.Id);
-            receipt.Parameters.AddWithValue("$instance", identity.InstanceId.ToString("N"));
+            GuildBind(receipt, "@character", plan.Expected.Id);
+            GuildBind(receipt, "@instance", identity.InstanceId.ToString("N"));
             using var reader = receipt.ExecuteReader();
             if (reader.Read())
             {
                 long? recordedElapsed = reader.IsDBNull(5) ? null : reader.GetInt64(5);
-                if (reader.GetString(0) != owner.Account || reader.GetInt64(1) != identity.TaskAttempt ||
+                if (DirectoryName(reader, 0) != owner.Account || reader.GetInt64(1) != identity.TaskAttempt ||
                     reader.GetInt64(2) != identity.Epoch || reader.GetInt64(3) != dungeon || reader.GetInt32(4) != mode ||
-                    recordedElapsed != elapsed || reader.GetString(6) != factJson)
+                    recordedElapsed != elapsed || DirectoryName(reader, 6) != factJson)
                     throw new InvalidDataException("首期已记录统计的角色或完整终局发生变化");
                 reader.Close();
                 return new Strongway2019StatisticsCommit(true, true);
@@ -106,44 +126,44 @@ internal sealed partial class CharacterRepository : IStrongway2019StatisticsStor
         command.Transaction = tx;
         command.CommandText = """
             INSERT INTO character_strongway2019_statistics(account,character_id,instance_id,task_attempt,run_epoch,dungeon_id,mode,elapsed_ms,fact_json)
-            VALUES($account,$character,$instance,$attempt,$epoch,$dungeon,$mode,$elapsed,$fact)
+            VALUES(@account,@character,@instance,@attempt,@epoch,@dungeon,@mode,@elapsed,@fact)
             """;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$character", plan.Expected.Id);
-        command.Parameters.AddWithValue("$instance", identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$attempt", identity.TaskAttempt);
-        command.Parameters.AddWithValue("$epoch", identity.Epoch);
-        command.Parameters.AddWithValue("$dungeon", dungeon);
-        command.Parameters.AddWithValue("$mode", mode);
-        command.Parameters.AddWithValue("$elapsed", (object?)elapsed ?? DBNull.Value);
-        command.Parameters.AddWithValue("$fact", factJson);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@character", plan.Expected.Id);
+        GuildBind(command, "@instance", identity.InstanceId.ToString("N"));
+        GuildBind(command, "@attempt", identity.TaskAttempt);
+        GuildBind(command, "@epoch", identity.Epoch);
+        GuildBind(command, "@dungeon", dungeon);
+        GuildBind(command, "@mode", mode);
+        GuildBind(command, "@elapsed", (object?)elapsed ?? DBNull.Value);
+        GuildBind(command, "@fact", factJson);
         command.ExecuteNonQuery();
         return new Strongway2019StatisticsCommit(true, false);
     }
 
-    static void RequireStrongway2019StatisticsOwner(SqliteConnection db, SqliteTransaction tx, string account, ushort character)
+    static void RequireStrongway2019StatisticsOwner(DbConnection db, DbTransaction tx, string account, ushort character)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT 1 FROM characters WHERE id=$character AND account=$account";
-        command.Parameters.AddWithValue("$character", character);
-        command.Parameters.AddWithValue("$account", account);
+        command.CommandText = "SELECT 1 FROM characters WHERE id=@character AND account=@account";
+        GuildBind(command, "@character", character);
+        GuildBind(command, "@account", account);
         if (command.ExecuteScalar() is null)
             throw new InvalidOperationException("首期统计角色不属于当前账号");
     }
 
-    static Strongway2019Statistics ReadStrongway2019Statistics(SqliteConnection db, SqliteTransaction tx, ushort character)
+    static Strongway2019Statistics ReadStrongway2019Statistics(DbConnection db, DbTransaction tx, ushort character)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
             SELECT
-              (SELECT count(*) FROM character_strongway2019_statistics WHERE character_id=$character AND mode=3),
-              coalesce((SELECT min(elapsed_ms) FROM character_strongway2019_statistics WHERE character_id=$character AND mode=3),0),
-              coalesce((SELECT mode FROM character_strongway2019_statistics WHERE character_id=$character AND mode<>3 ORDER BY mode DESC,elapsed_ms LIMIT 1),0),
-              coalesce((SELECT elapsed_ms FROM character_strongway2019_statistics WHERE character_id=$character AND mode<>3 ORDER BY mode DESC,elapsed_ms LIMIT 1),0)
+              (SELECT count(*) FROM character_strongway2019_statistics WHERE character_id=@character AND mode=3),
+              coalesce((SELECT min(elapsed_ms) FROM character_strongway2019_statistics WHERE character_id=@character AND mode=3),0),
+              coalesce((SELECT mode FROM character_strongway2019_statistics WHERE character_id=@character AND mode<>3 ORDER BY mode DESC,elapsed_ms LIMIT 1),0),
+              coalesce((SELECT elapsed_ms FROM character_strongway2019_statistics WHERE character_id=@character AND mode<>3 ORDER BY mode DESC,elapsed_ms LIMIT 1),0)
             """;
-        command.Parameters.AddWithValue("$character", character);
+        GuildBind(command, "@character", character);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("首期角色历史读取失败");
         return new(checked((uint)reader.GetInt64(0)), checked((uint)reader.GetInt64(1)),

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -20,28 +21,41 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.CommitPaidDungeonCard", deferred: true);
         using var tx = write.Transaction;
+
+        var participantResult = CommitPaidDungeonCardInTransaction(db, tx, out bool commit, owner, expected, prepared, delivery, now);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal DungeonPaidCardCommit CommitPaidDungeonCardInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, PreparedDungeonSettlement prepared, DungeonCardDelivery delivery, DateTimeOffset now)
+    {
+        commit = false;
+        var options = prepared.Options ?? throw new InvalidDataException("本次通关没有付费牌计划");
+        if (options.PaidDisabled) return new(false);
+        if (prepared.Fact.Identity.CharacterId != expected.Id) throw new InvalidDataException("付费牌不是当前角色实例");
         var current = Require(db,tx,owner.Account,expected.Name);
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.Parameters.AddWithValue("$id",expected.Id);
-        query.Parameters.AddWithValue("$instance",prepared.Fact.Identity.InstanceId.ToString("N"));
-        query.CommandText = "SELECT account,options_json,paid_reward_json,paid_mail_id FROM character_dungeon_card_options WHERE character_id=$id AND instance_id=$instance";
+        GuildBind(query, "@id",expected.Id);
+        GuildBind(query, "@instance",prepared.Fact.Identity.InstanceId.ToString("N"));
+        query.CommandText = "SELECT account,options_json,paid_reward_json,paid_mail_id FROM character_dungeon_card_options WHERE character_id=@id AND instance_id=@instance";
         DungeonCardReward? previous = null;
         uint? previousMail = null;
         using (var reader = query.ExecuteReader())
         {
-            if (!reader.Read() || reader.GetString(0) != owner.Account || reader.GetString(1) != JsonSerializer.Serialize(options))
+            if (!reader.Read() || DirectoryName(reader, 0) != owner.Account || DirectoryName(reader, 1) != JsonSerializer.Serialize(options))
                 throw new InvalidDataException("付费牌计划不存在或已变化");
             if (!reader.IsDBNull(2))
             {
-                previous = JsonSerializer.Deserialize<DungeonCardReward>(reader.GetString(2)) ?? throw new InvalidDataException("付费回执为空");
+                previous = JsonSerializer.Deserialize<DungeonCardReward>(DirectoryName(reader, 2)) ?? throw new InvalidDataException("付费回执为空");
                 previousMail = reader.IsDBNull(3) ? null : checked((uint)reader.GetInt64(3));
             }
         }
         if (previous is not null)
         {
             VerifyActualCard(previous,options.Paid);
-            tx.Commit();
+            commit = true;
             return new(true,current,previous,new(expected.Inventory,current.Inventory,"dungeon_card_reward"),previousMail,true);
         }
         if (current.Id != expected.Id || current.Revision != expected.Revision || current.DungeonState?.LastAttempt != prepared.Fact.Identity.TaskAttempt)
@@ -53,33 +67,33 @@ internal sealed partial class CharacterRepository
             var membership = ReadCardMembership(db,tx,owner.Account,current.Id,now);
             // 已广告免费的牌失去资格时拒绝，不暗中改成金币扣费。
             if (!membership.GoldCardAvailable(now.ToUnixTimeSeconds())) return new(false);
-            query.Parameters.AddWithValue("$account",owner.Account);
-            query.Parameters.AddWithValue("$day",membership.Day);
-            query.CommandText = """
-                INSERT INTO character_gold_card_uses(character_id,account,service_day,used) VALUES($id,$account,$day,1)
+            GuildBind(query, "@account",owner.Account);
+            GuildBind(query, "@day",membership.Day);
+            query.CommandText = (db is SqliteConnection ? """
+                INSERT INTO character_gold_card_uses(character_id,account,service_day,used) VALUES(@id,@account,@day,1)
                 ON CONFLICT(character_id,service_day) DO UPDATE SET used=used+1 WHERE used<10
-                """;
+                """ : "UPDATE character_gold_card_uses SET used=used+1 WHERE character_id=@id AND service_day=@day AND (used<10); INSERT INTO character_gold_card_uses(character_id,account,service_day,used) SELECT @id,@account,@day,1 WHERE NOT EXISTS(SELECT 1 FROM character_gold_card_uses WHERE character_id=@id AND service_day=@day)");
             if (query.ExecuteNonQuery() != 1) throw new InvalidOperationException("黄金牌次数已耗尽");
         }
         ValidateCardDelivery(delivery,[options.Paid],options.Price);
         current = CommitInventoryInTransaction(db,tx,owner,current,delivery.Inventory);
         uint? mail = DeliverCardItems(db,tx,owner,current,delivery.MailItems,prepared,"paid");
-        query.Parameters.AddWithValue("$reward",JsonSerializer.Serialize(delivery.Rewards[0]));
-        query.Parameters.AddWithValue("$mail",(object?)mail ?? DBNull.Value);
-        query.Parameters.AddWithValue("$cost",options.Price);
-        query.Parameters.AddWithValue("$revision",current.Revision);
-        query.Parameters.AddWithValue("$claimDay",CardMembership.ServiceDay(now));
+        GuildBind(query, "@reward",JsonSerializer.Serialize(delivery.Rewards[0]));
+        GuildBind(query, "@mail",(object?)mail ?? DBNull.Value);
+        GuildBind(query, "@cost",options.Price);
+        GuildBind(query, "@revision",current.Revision);
+        GuildBind(query, "@claimDay",CardMembership.ServiceDay(now));
         query.CommandText = """
-            UPDATE character_dungeon_card_options SET paid_reward_json=$reward,paid_mail_id=$mail,paid_cost=$cost,
-              paid_revision=$revision,paid_day=$claimDay WHERE character_id=$id AND instance_id=$instance AND paid_reward_json IS NULL
+            UPDATE character_dungeon_card_options SET paid_reward_json=@reward,paid_mail_id=@mail,paid_cost=@cost,
+              paid_revision=@revision,paid_day=@claimDay WHERE character_id=@id AND instance_id=@instance AND paid_reward_json IS NULL
             """;
         if (query.ExecuteNonQuery() != 1) throw new InvalidOperationException("付费牌资格已被消费");
         ApplyBattlePassGoldenPaidCard(db,tx,owner.Account,prepared,current.Id,now);
-        tx.Commit();
+        commit = true;
         return new(true,current,delivery.Rewards[0],new(expected.Inventory,current.Inventory,"dungeon_card_reward"),mail);
-    });
+    }
 
-    static uint? DeliverCardItems(SqliteConnection db,SqliteTransaction tx,AccountOwners.Lease owner,Character current,
+    static uint? DeliverCardItems(DbConnection db,DbTransaction tx,AccountOwners.Lease owner,Character current,
         ImmutableArray<ItemCore> cores,PreparedDungeonSettlement prepared,string side,long? createdAt = null)
     {
         if (cores.IsEmpty) return null;

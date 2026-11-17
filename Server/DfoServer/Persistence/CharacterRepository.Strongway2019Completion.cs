@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -11,7 +12,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository : IStrongway2019CompletionStore
 {
-    sealed record Strongway2019StoredCompletion(string Account, Guid Instance, ushort Character, long Attempt, long Epoch,
+    internal sealed record Strongway2019StoredCompletion(string Account, Guid Instance, ushort Character, long Attempt, long Epoch,
         int Dungeon, Strongway2019RewardBucket Bucket, Strongway2019RewardPeriod Period, long Created,
         string RewardJson, string FactJson, int State, uint? Mail);
     sealed record Strongway2019StoredAttachment(InventoryItem Item);
@@ -32,12 +33,31 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
             using var db = database.Open();
             using var write = db.BeginWrite("CharacterRepository.FreezeStrongway2019Completions");
             using var tx = write.Transaction;
-            foreach (var row in plans) FreezeStrongway2019Completion(db, tx, row.Owner, row.Plan);
-            tx.Commit(); return true;
-        });
+
+        var participantResult = FreezeStrongway2019CompletionsInTransaction(db, tx, out bool commit, plans);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
     }
 
-    void FreezeStrongway2019Completion(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, Strongway2019RewardPlan plan)
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal bool FreezeStrongway2019CompletionsInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, IReadOnlyList<(AccountOwners.Lease Owner, Strongway2019RewardPlan Plan)> plans)
+    {
+        commit = false;
+        if (plans.Count is < 1 or > 4) throw new InvalidDataException("首期完成只接受本人或原一至四人胜队");
+        var first = plans[0].Plan;
+        if (first.Competition is { } competition && (first.Terminal is not { } terminal ||
+            terminal.RewardParticipants.Length != plans.Count || plans.Any(row => !ReferenceEquals(row.Plan.Competition, competition) ||
+                !ReferenceEquals(row.Plan.Terminal, terminal)) || terminal.RewardParticipants.Any(member =>
+                plans.Count(row => ReferenceEquals(row.Plan.Run, member.Run)) != 1)))
+            throw new InvalidDataException("匹配终局必须一次冻结完整原胜队，不能逐人遗漏");
+        if (first.Competition is null && plans.Any(row => row.Plan.Competition is not null))
+            throw new InvalidDataException("普通与匹配完成不能混合");
+            foreach (var row in plans) FreezeStrongway2019Completion(db, tx, row.Owner, row.Plan);
+            commit = true; return true;
+    }
+
+    void FreezeStrongway2019Completion(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Strongway2019RewardPlan plan)
     {
         var fact = plan.Fact;
         var identity = plan.Identity;
@@ -106,11 +126,11 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
         command.CommandText = """
             INSERT INTO character_strongway2019_completions(account,instance_id,character_id,task_attempt,run_epoch,
               dungeon_id,bucket,day,week,created_at,reward_json,fact_json,state,mail_id)
-            VALUES($account,$instance,$character,$attempt,$epoch,$dungeon,$bucket,$day,$week,$created,$reward,$fact,$state,NULL)
+            VALUES(@account,@instance,@character,@attempt,@epoch,@dungeon,@bucket,@day,@week,@created,@reward,@fact,@state,NULL)
             """;
         AddStrongway2019CompletionParameters(command, new(owner.Account, identity.InstanceId, plan.Expected.Id,
             identity.TaskAttempt, identity.Epoch, dungeon, bucket, period, plan.Created, rewardJson, factJson, outcome, null));
-        command.Parameters.AddWithValue("$state", outcome); command.ExecuteNonQuery();
+        GuildBind(command, "@state", outcome); command.ExecuteNonQuery();
     }
 
     public ImmutableArray<uint> RecoverStrongway2019Rewards(AccountOwners.Lease owner, ushort character) =>
@@ -150,12 +170,22 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
     {
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.DeliverStrongway2019Completion");
         using var tx = write.Transaction;
+
+        var participantResult = DeliverStrongway2019CompletionInTransaction(db, tx, out bool commit, owner, expected);
+        if (commit) tx.Commit();
+        return participantResult;
+    }
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal Strongway2019RewardCommit DeliverStrongway2019CompletionInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Strongway2019StoredCompletion expected)
+    {
+        commit = false;
         var saved = ReadStrongway2019Completion(db, tx, owner.Account, expected.Instance)
             ?? throw new InvalidDataException("首期原持久完成记录缺失");
         if ((saved with { State = expected.State, Mail = expected.Mail }) != expected)
             throw new InvalidDataException("首期原冻结完成快照发生变化");
-        if (saved.State == 1) { tx.Commit(); return new(saved.Mail!.Value, true, true); }
-        if (saved.State == 2) { tx.Commit(); return new(0, false, false); }
+        if (saved.State == 1) { commit = true; return new(saved.Mail!.Value, true, true); }
+        if (saved.State == 2) { commit = true; return new(0, false, false); }
         var recipient = FindMailRecipientById(db, tx, saved.Character);
         if (recipient is null || recipient.Account != owner.Account) throw new InvalidOperationException("首期恢复奖励收件归属变化");
         var item = JsonSerializer.Deserialize<Strongway2019StoredAttachment>(saved.RewardJson)?.Item
@@ -168,16 +198,16 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
             $"strongway2019:{owner.Account}:{(int)saved.Bucket}:{saved.Instance:N}", "强者之路", saved.Created);
         uint mail = granted.MailId;
         using var command = db.CreateCommand(); command.Transaction = tx;
-        AddStrongway2019CompletionParameters(command, saved); command.Parameters.AddWithValue("$mail", mail);
+        AddStrongway2019CompletionParameters(command, saved); GuildBind(command, "@mail", mail);
         command.CommandText = """
             INSERT INTO account_strongway2019_rewards(account,instance_id,character_id,task_attempt,run_epoch,
               dungeon_id,bucket,day,week,created_at,reward_json,fact_json,mail_id)
-            VALUES($account,$instance,$character,$attempt,$epoch,$dungeon,$bucket,$day,$week,$created,$reward,$fact,$mail)
+            VALUES(@account,@instance,@character,@attempt,@epoch,@dungeon,@bucket,@day,@week,@created,@reward,@fact,@mail)
             """;
         command.ExecuteNonQuery();
-        command.CommandText = "UPDATE character_strongway2019_completions SET state=1,mail_id=$mail WHERE account=$account AND instance_id=$instance AND state=0";
+        command.CommandText = "UPDATE character_strongway2019_completions SET state=1,mail_id=@mail WHERE account=@account AND instance_id=@instance AND state=0";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("首期原冻结完成状态变化");
-        tx.Commit(); return new(mail, false, true) { Delivery = granted };
+        commit = true; return new(mail, false, true) { Delivery = granted };
     }
 
     static void RequireStrongway2019Completion(Strongway2019StoredCompletion saved, Strongway2019RewardPlan plan,
@@ -189,28 +219,28 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
             throw new InvalidDataException("首期已冻结完成的身份、日期、终局或完整奖励变化");
     }
 
-    static Strongway2019StoredCompletion? ReadStrongway2019Completion(SqliteConnection db, SqliteTransaction tx, string account, Guid instance)
+    internal static Strongway2019StoredCompletion? ReadStrongway2019Completion(DbConnection db, DbTransaction tx, string account, Guid instance)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
         command.CommandText = """
             SELECT character_id,task_attempt,run_epoch,dungeon_id,bucket,day,week,created_at,reward_json,fact_json,state,mail_id
-            FROM character_strongway2019_completions WHERE account=$account AND instance_id=$instance
+            FROM character_strongway2019_completions WHERE account=@account AND instance_id=@instance
             """;
-        command.Parameters.AddWithValue("$account", account); command.Parameters.AddWithValue("$instance", instance.ToString("N"));
+        GuildBind(command, "@account", account); GuildBind(command, "@instance", instance.ToString("N"));
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
         return new(account, instance, checked((ushort)reader.GetInt64(0)), reader.GetInt64(1), reader.GetInt64(2), reader.GetInt32(3),
             (Strongway2019RewardBucket)reader.GetInt32(4), new(reader.GetInt32(5), reader.GetInt32(6)), reader.GetInt64(7),
-            reader.GetString(8), reader.GetString(9), reader.GetInt32(10), reader.IsDBNull(11) ? null : checked((uint)reader.GetInt64(11)));
+            DirectoryName(reader, 8), DirectoryName(reader, 9), reader.GetInt32(10), reader.IsDBNull(11) ? null : checked((uint)reader.GetInt64(11)));
     }
 
-    static void AddStrongway2019CompletionParameters(SqliteCommand command, Strongway2019StoredCompletion value)
+    static void AddStrongway2019CompletionParameters(DbCommand command, Strongway2019StoredCompletion value)
     {
-        command.Parameters.AddWithValue("$account", value.Account); command.Parameters.AddWithValue("$instance", value.Instance.ToString("N"));
-        command.Parameters.AddWithValue("$character", value.Character); command.Parameters.AddWithValue("$attempt", value.Attempt);
-        command.Parameters.AddWithValue("$epoch", value.Epoch); command.Parameters.AddWithValue("$dungeon", value.Dungeon);
-        command.Parameters.AddWithValue("$bucket", (int)value.Bucket); command.Parameters.AddWithValue("$day", value.Period.Day);
-        command.Parameters.AddWithValue("$week", value.Period.Week); command.Parameters.AddWithValue("$created", value.Created);
-        command.Parameters.AddWithValue("$reward", value.RewardJson); command.Parameters.AddWithValue("$fact", value.FactJson);
+        GuildBind(command, "@account", value.Account); GuildBind(command, "@instance", value.Instance.ToString("N"));
+        GuildBind(command, "@character", value.Character); GuildBind(command, "@attempt", value.Attempt);
+        GuildBind(command, "@epoch", value.Epoch); GuildBind(command, "@dungeon", value.Dungeon);
+        GuildBind(command, "@bucket", (int)value.Bucket); GuildBind(command, "@day", value.Period.Day);
+        GuildBind(command, "@week", value.Period.Week); GuildBind(command, "@created", value.Created);
+        GuildBind(command, "@reward", value.RewardJson); GuildBind(command, "@fact", value.FactJson);
     }
 }

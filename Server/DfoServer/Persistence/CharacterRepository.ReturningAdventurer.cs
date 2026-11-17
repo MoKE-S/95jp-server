@@ -41,6 +41,26 @@ internal sealed partial class CharacterRepository : IReturningAdventurerStore
         }
         using var write = db.BeginWrite("CharacterRepository.ObserveReturningAdventurer");
         using var tx = write.Transaction;
+
+        var participantResult = ReadReturningAdventurerInTransaction(db, tx, out bool commit, owner, expected);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal ReturningAdventurerState ReadReturningAdventurerInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected)
+    {
+        commit = false;
+        long until = ReturningPeriod(owner.Account);
+        if (until == 0 || returningCatalog is null) return new ReturningAdventurerState(0, 0, 0, []);
+        var observed = ObservedReturningMissions(expected);
+        int day = PcRoomTimePointDay.At(returningClock.GetUtcNow());
+        {var read = tx;        {
+            var before = ReadReturningState(db, read, owner.Account, expected, until, day);
+            if (observed.All(id => before.Missions.Single(row => row.Id == id).Progress >=
+                returningCatalog.Missions.Single(row => row.Id == id).Count)) return before;
+        }
+}
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.Revision != expected.Revision)
             throw new InvalidOperationException("回归任务观察角色快照已失效");
@@ -48,9 +68,9 @@ internal sealed partial class CharacterRepository : IReturningAdventurerStore
         foreach (int id in observed)
             SetReturningProgress(db, tx, owner.Account, until, id, returningCatalog.Missions.Single(row => row.Id == id).Count, false);
         var result = ReadReturningState(db, tx, owner.Account, expected, until, day);
-        tx.Commit();
+        commit = true;
         return result;
-    });
+    }
 
     ImmutableArray<int> ObservedReturningMissions(Character character)
     {
@@ -75,6 +95,17 @@ internal sealed partial class CharacterRepository : IReturningAdventurerStore
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.ClaimReturningAdventurer");
         using var tx = write.Transaction;
+
+        var participantResult = ClaimReturningAdventurerInTransaction(db, tx, out bool commit, owner, expected, claim);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 原owner/预检/提交判据保留，数据参与者借用调用方连接与事务。
+    internal ReturningAdventurerCommit ClaimReturningAdventurerInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, ReturningAdventurerClaim claim)
+    {
+        commit = false;
+        if (returningCatalog is null || ReturningPeriod(owner.Account) != claim.Until) return new ReturningAdventurerCommit(false);
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.Revision != expected.Revision)
             throw new InvalidOperationException("回归奖励角色快照已失效");
@@ -94,28 +125,28 @@ internal sealed partial class CharacterRepository : IReturningAdventurerStore
         command.Transaction = tx;
         command.CommandText = """
             INSERT INTO account_returning_reward_claims(account,period_until,action,argument,day,recipient_id,item_id,item_count,claimed_at)
-            VALUES($account,$until,$action,$argument,$day,$recipient,$item,$count,$at)
+            VALUES(@account,@until,@action,@argument,@day,@recipient,@item,@count,@at)
             """;
-        command.Parameters.AddWithValue("$account", owner.Account); command.Parameters.AddWithValue("$until", claim.Until);
-        command.Parameters.AddWithValue("$action", claim.Action); command.Parameters.AddWithValue("$argument", claim.Argument);
-        command.Parameters.AddWithValue("$day", claim.Action == 3 ? day : 0); command.Parameters.AddWithValue("$recipient", current.Id);
-        command.Parameters.AddWithValue("$item", reward.ItemId); command.Parameters.AddWithValue("$count", reward.Count);
-        command.Parameters.AddWithValue("$at", returningClock.GetUtcNow().ToUnixTimeSeconds());
+        GuildBind(command, "@account", owner.Account); GuildBind(command, "@until", claim.Until);
+        GuildBind(command, "@action", claim.Action); GuildBind(command, "@argument", claim.Argument);
+        GuildBind(command, "@day", claim.Action == 3 ? day : 0); GuildBind(command, "@recipient", current.Id);
+        GuildBind(command, "@item", reward.ItemId); GuildBind(command, "@count", reward.Count);
+        GuildBind(command, "@at", returningClock.GetUtcNow().ToUnixTimeSeconds());
         command.ExecuteNonQuery();
         var committed = CommitInventoryInTransaction(db, tx, owner, expected, claim.Inventory);
-        tx.Commit();
+        commit = true;
         return new ReturningAdventurerCommit(true, committed);
-    });
+    }
 
-    ReturningAdventurerState ReadReturningState(SqliteConnection db, SqliteTransaction tx, string account, Character character,
+    ReturningAdventurerState ReadReturningState(DbConnection db, DbTransaction tx, string account, Character character,
         long until, int day)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account); command.Parameters.AddWithValue("$until", until);
-        command.CommandText = "SELECT mission_id,progress FROM account_returning_mission_progress WHERE account=$account AND period_until=$until";
+        GuildBind(command, "@account", account); GuildBind(command, "@until", until);
+        command.CommandText = "SELECT mission_id,progress FROM account_returning_mission_progress WHERE account=@account AND period_until=@until";
         var progress = new Dictionary<int, uint>();
         using (var reader = command.ExecuteReader()) while (reader.Read()) progress.Add(reader.GetInt32(0), checked((uint)reader.GetInt64(1)));
-        command.CommandText = "SELECT action,argument,day FROM account_returning_reward_claims WHERE account=$account AND period_until=$until";
+        command.CommandText = "SELECT action,argument,day FROM account_returning_reward_claims WHERE account=@account AND period_until=@until";
         var claimed = new HashSet<int>(); ushort welcome = 1, daily = 1;
         using (var reader = command.ExecuteReader()) while (reader.Read())
         {
