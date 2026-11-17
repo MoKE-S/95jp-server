@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -38,7 +39,7 @@ internal sealed partial class CharacterRepository
     });
 
     // 只参与原入场事务；原state/revision验证及attempt预留成功后才写，不另开事务。
-    static DungeonPracticeTransition CommitPracticeEntry(SqliteConnection db, SqliteTransaction tx,
+    static DungeonPracticeTransition CommitPracticeEntry(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, Character expected, DungeonPracticeAdmission admission)
     {
         admission.RequireCurrentDay();
@@ -46,17 +47,17 @@ internal sealed partial class CharacterRepository
         var transition = admission.Transition(before);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$oldDay", before.PracticeDay);
-        command.Parameters.AddWithValue("$oldUsed", before.PracticeUsed);
-        command.Parameters.AddWithValue("$day", transition.Day);
-        command.Parameters.AddWithValue("$used", transition.AfterUsed);
-        command.Parameters.AddWithValue("$attempt", checked(before.LastAttempt + 1));
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@oldDay", before.PracticeDay);
+        GuildBind(command, "@oldUsed", before.PracticeUsed);
+        GuildBind(command, "@day", transition.Day);
+        GuildBind(command, "@used", transition.AfterUsed);
+        GuildBind(command, "@attempt", checked(before.LastAttempt + 1));
         command.CommandText = """
-            UPDATE character_dungeon_state SET practice_day=$day,practice_used=$used
-            WHERE character_id=$id AND account=$account AND practice_day=$oldDay AND practice_used=$oldUsed
-              AND last_attempt=$attempt
+            UPDATE character_dungeon_state SET practice_day=@day,practice_used=@used
+            WHERE character_id=@id AND account=@account AND practice_day=@oldDay AND practice_used=@oldUsed
+              AND last_attempt=@attempt
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("练习提交的次数或尝试号已变化");
         return transition;

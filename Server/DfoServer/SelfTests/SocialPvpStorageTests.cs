@@ -228,7 +228,7 @@ internal static class SocialPvpStorageTests
         TestCheck.That(listings.Search(new(template, aa[0].Id), unix, 0, 10).Listings is [{ SellerCharacterId: null }], "排除卖家仍保留机器人NULL卖家");
     }
 
-    static void Fault(AccountDatabase storage, string table, string operation, bool create, string? account = null)
+    internal static void Fault(AccountDatabase storage, string table, string operation, bool create, string? account = null)
     {
         using var db = storage.Open(); using var query = db.CreateCommand(); string name = "r20_fault_" + table;
         // account仅为本夹具生成的ASCII前缀，绝不接受外部文本或玩家输入。
@@ -237,8 +237,8 @@ internal static class SocialPvpStorageTests
             $"CREATE TRIGGER {name} BEFORE {operation} ON {table} FOR EACH ROW BEGIN IF {condition} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Fixture failure'; END IF; END" : "DROP TRIGGER " + name;
         query.ExecuteNonQuery();
     }
-    static void RejectDb(Action action, string message)
+    internal static void RejectDb(Action action, string message)
     { try { action(); } catch (SqliteException e) when (e.SqliteErrorCode == 19) { TestCheck.That(true, message); return; } catch (MySqlException e) when (e.Number == 1644) { TestCheck.That(true, message); return; } throw new InvalidOperationException(message); }
-    static void Reject<T>(Action action, string message) where T : Exception
+    internal static void Reject<T>(Action action, string message) where T : Exception
     { try { action(); } catch (T) { TestCheck.That(true, message); return; } throw new InvalidOperationException(message); }
 }

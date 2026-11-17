@@ -34,7 +34,7 @@ internal sealed partial class CharacterRepository
             reader.GetInt32(5),reader.IsDBNull(6) ? Guid.Empty : Guid.ParseExact(DirectoryName(reader, 6),"N"),reader.GetInt64(7));
     }
 
-    static void CommitGriefEntry(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void CommitGriefEntry(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character expected, DungeonEntryCharge charge, long revision)
     {
         if (charge.Grief is not { } admission) return;
@@ -54,28 +54,28 @@ internal sealed partial class CharacterRepository
         }
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$day", after.CharacterDay);
-        command.Parameters.AddWithValue("$used", after.AccountUsed);
-        command.Parameters.AddWithValue("$layer", after.Layer);
-        command.Parameters.AddWithValue("$instance", charge.Identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$attempt", charge.Identity.TaskAttempt);
-        command.Parameters.AddWithValue("$dungeon", admission.DungeonId);
-        command.Parameters.AddWithValue("$ticket", admission.Decision.UsesInvitation ? 1 : 0);
-        command.Parameters.AddWithValue("$limit", admission.Decision.AccountLimit);
-        command.Parameters.AddWithValue("$revision", revision);
-        command.CommandText = """
-            INSERT INTO account_grief_tower(account,game_day,used) VALUES($account,$day,$used)
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@day", after.CharacterDay);
+        GuildBind(command, "@used", after.AccountUsed);
+        GuildBind(command, "@layer", after.Layer);
+        GuildBind(command, "@instance", charge.Identity.InstanceId.ToString("N"));
+        GuildBind(command, "@attempt", charge.Identity.TaskAttempt);
+        GuildBind(command, "@dungeon", admission.DungeonId);
+        GuildBind(command, "@ticket", admission.Decision.UsesInvitation ? 1 : 0);
+        GuildBind(command, "@limit", admission.Decision.AccountLimit);
+        GuildBind(command, "@revision", revision);
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO account_grief_tower(account,game_day,used) VALUES(@account,@day,@used)
             ON CONFLICT(account) DO UPDATE SET game_day=excluded.game_day,used=excluded.used;
             INSERT INTO character_grief_tower(character_id,account,game_day,cleared,layer,instance_id,task_attempt)
-            VALUES($id,$account,$day,0,$layer,$instance,$attempt)
+            VALUES(@id,@account,@day,0,@layer,@instance,@attempt)
             ON CONFLICT(character_id) DO UPDATE SET game_day=excluded.game_day,cleared=0,layer=excluded.layer,
               instance_id=excluded.instance_id,task_attempt=excluded.task_attempt;
             INSERT INTO character_grief_tower_entries(character_id,account,instance_id,task_attempt,game_day,layer,
               dungeon_id,invitation,account_used,account_limit,revision)
-            VALUES($id,$account,$instance,$attempt,$day,$layer,$dungeon,$ticket,$used,$limit,$revision);
-            """;
+            VALUES(@id,@account,@instance,@attempt,@day,@layer,@dungeon,@ticket,@used,@limit,@revision);
+            """ : "UPDATE account_grief_tower SET game_day=@day,used=@used WHERE account=@account; INSERT INTO account_grief_tower(account,game_day,used) SELECT @account,@day,@used WHERE NOT EXISTS(SELECT 1 FROM account_grief_tower WHERE account=@account); UPDATE character_grief_tower SET game_day=@day,cleared=0,layer=@layer, instance_id=@instance,task_attempt=@attempt WHERE character_id=@id; INSERT INTO character_grief_tower(character_id,account,game_day,cleared,layer,instance_id,task_attempt) SELECT @id,@account,@day,0,@layer,@instance,@attempt WHERE NOT EXISTS(SELECT 1 FROM character_grief_tower WHERE character_id=@id); INSERT INTO character_grief_tower_entries(character_id,account,instance_id,task_attempt,game_day,layer, dungeon_id,invitation,account_used,account_limit,revision) VALUES(@id,@account,@instance,@attempt,@day,@layer,@dungeon,@ticket,@used,@limit,@revision)");
         command.ExecuteNonQuery();
     }
 }

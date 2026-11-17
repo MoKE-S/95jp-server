@@ -24,43 +24,56 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.ResetDailyFatigue", deferred: true);
         using var tx = write.Transaction;
+
+        var participantResult = ResetDailyFatigueInTransaction(db, tx, out bool commit, owner, expected, day, now);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal Character ResetDailyFatigueInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, int day, DateTimeOffset now)
+    {
+        commit = false;
+        if (expected.Fatigue is not { } before || day <= before.ResetDay) return expected;
+        var target = FatigueDailyReset.Restore(before, day, expected.BlackDiamondExpiresAt > now.ToUnixTimeSeconds());
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
-        command.Parameters.AddWithValue("$name", expected.Name);
-        command.CommandText = "SELECT revision FROM characters WHERE id=$id AND account=$account AND name=$name";
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@revision", expected.Revision);
+        GuildBind(command, "@name", expected.Name);
+        command.CommandText = db is SqliteConnection ? "SELECT revision FROM characters WHERE id=@id AND account=@account AND name=@name" :
+            "SELECT revision FROM characters WHERE id=@id AND account=@account AND __r95_name_key=" + CharacterDirectorySchema.NameKey("@name");
         if (command.ExecuteScalar() is not long revision || revision != expected.Revision || ReadFatigue(db, expected.Id, tx) != before ||
             ReadAccountWallet(db, owner.Account, tx).ContractExpiry(56) != expected.BlackDiamondExpiresAt)
             throw new InvalidOperationException("每日疲劳恢复的角色或资格快照已变化");
         if (growthCatalog?.FatigueBattery is { } battery && before.ResetDay > 0)
         {
-            command.CommandText = "SELECT COUNT(*) FROM characters WHERE account=$account AND level>=$level";
-            command.Parameters.AddWithValue("$level", DfoServer.GameWorld.Characters.CharacterGrowthCatalog.MaximumSupportedLevel);
+            command.CommandText = "SELECT COUNT(*) FROM characters WHERE account=@account AND level>=@level";
+            GuildBind(command, "@level", DfoServer.GameWorld.Characters.CharacterGrowthCatalog.MaximumSupportedLevel);
             int endLevels = checked((int)(long)command.ExecuteScalar()!);
             var charged = FatigueBattery.Recharge(before, battery, expected.Level, endLevels, day - before.ResetDay);
             target = target with { BatteryCharging = charged.BatteryCharging, BatteryBuff = charged.BatteryBuff };
         }
-        command.Parameters.AddWithValue("$day", day);
-        command.Parameters.AddWithValue("$maximum", target.Maximum);
-        command.Parameters.AddWithValue("$remaining", target.Remaining);
-        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
+        GuildBind(command, "@day", day);
+        GuildBind(command, "@maximum", target.Maximum);
+        GuildBind(command, "@remaining", target.Remaining);
+        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("每日疲劳恢复revision冲突");
-        command.CommandText = "UPDATE character_fatigue SET used=0,maximum=$maximum,remaining=$remaining WHERE character_id=$id AND account=$account";
+        command.CommandText = "UPDATE character_fatigue SET used=0,maximum=@maximum,remaining=@remaining WHERE character_id=@id AND account=@account";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("每日疲劳恢复缺少原owner");
-        command.CommandText = """
-            INSERT INTO character_fatigue_reset_days(character_id,service_day) VALUES($id,$day)
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO character_fatigue_reset_days(character_id,service_day) VALUES(@id,@day)
             ON CONFLICT(character_id) DO UPDATE SET service_day=excluded.service_day
             WHERE service_day<excluded.service_day
-            """;
+            """ : "UPDATE character_fatigue_reset_days SET service_day=@day WHERE character_id=@id AND (service_day<@day); INSERT INTO character_fatigue_reset_days(character_id,service_day) SELECT @id,@day WHERE NOT EXISTS(SELECT 1 FROM character_fatigue_reset_days WHERE character_id=@id)");
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("每日疲劳恢复日戳冲突");
         WriteFatigueBattery(db, tx, owner.Account, expected.Id, target);
         // 只改疲劳与版本，不在每日定时器的writer内重载两遍整套角色资产。
         var committed = expected with { Fatigue = target, Revision = checked(expected.Revision + 1) };
-        tx.Commit();
+        commit = true;
         return committed;
-    });
+    }
 
     public Character GrantBlackDiamondFatigue(AccountOwners.Lease owner, Character expected, DateTimeOffset now) => owner.Execute(() =>
     {
@@ -70,30 +83,43 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.GrantBlackDiamondFatigue", deferred: true);
         using var tx = write.Transaction;
+
+        var participantResult = GrantBlackDiamondFatigueInTransaction(db, tx, out bool commit, owner, expected, now);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal Character GrantBlackDiamondFatigueInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, DateTimeOffset now)
+    {
+        commit = false;
+        bool expand = expected.Fatigue?.Maximum == CharacterFatigueState.OrdinaryMaximum;
+        if (expected.BlackDiamondExpiresAt <= now.ToUnixTimeSeconds() ||
+            !expand && expected.Inventory.StaminaUntil == 0) return expected;
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.Revision != expected.Revision || current.Fatigue != expected.Fatigue ||
             current.BlackDiamondExpiresAt != expected.BlackDiamondExpiresAt || current.Inventory.StaminaUntil != expected.Inventory.StaminaUntil)
             throw new InvalidOperationException("黑钻疲劳补齐的原角色快照已变化");
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.Parameters.AddWithValue("$id", current.Id);
-        query.Parameters.AddWithValue("$account", owner.Account);
-        query.Parameters.AddWithValue("$revision", current.Revision);
+        GuildBind(query, "@id", current.Id);
+        GuildBind(query, "@account", owner.Account);
+        GuildBind(query, "@revision", current.Revision);
         // 选角显式修复旧版误罚，与疲劳补齐共用一次事务；普通读取仍保持只读。
-        query.CommandText = "UPDATE characters SET revision=revision+1,stamina_until=0 WHERE id=$id AND account=$account AND revision=$revision";
+        query.CommandText = "UPDATE characters SET revision=revision+1,stamina_until=0 WHERE id=@id AND account=@account AND revision=@revision";
         if (query.ExecuteNonQuery() != 1) throw new InvalidOperationException("黑钻疲劳补齐revision冲突");
         if (expand)
         {
             var target = current.Fatigue!.GrantBlackDiamondCapacity();
-            query.Parameters.AddWithValue("$maximum", target.Maximum);
-            query.Parameters.AddWithValue("$remaining", target.Remaining);
-            query.CommandText = "UPDATE character_fatigue SET maximum=$maximum,remaining=$remaining WHERE character_id=$id AND account=$account";
+            GuildBind(query, "@maximum", target.Maximum);
+            GuildBind(query, "@remaining", target.Remaining);
+            query.CommandText = "UPDATE character_fatigue SET maximum=@maximum,remaining=@remaining WHERE character_id=@id AND account=@account";
             if (query.ExecuteNonQuery() != 1) throw new InvalidOperationException("黑钻疲劳补齐缺少原owner");
         }
         var committed = Require(db, tx, owner.Account, current.Name);
-        tx.Commit();
+        commit = true;
         return committed;
-    });
+    }
 
     public Character ConsumeDungeonRoomFatigue(AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, TimeProvider? battlePassClock = null,
         DfoServer.Game.Inventory.Models.InventoryItem? energySource = null) => owner.Execute(() =>
@@ -162,20 +188,20 @@ internal sealed partial class CharacterRepository
         return committed;
     });
 
-    static void WriteFatigueBattery(SqliteConnection db, SqliteTransaction tx, string account, ushort id, CharacterFatigueState state)
+    static void WriteFatigueBattery(DbConnection db, DbTransaction tx, string account, ushort id, CharacterFatigueState state)
     {
         state.Validate();
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO character_fatigue_battery(character_id,charging,buff)
-              SELECT character_id,$charging,$buff FROM character_fatigue WHERE character_id=$id AND account=$account
+              SELECT character_id,@charging,@buff FROM character_fatigue WHERE character_id=@id AND account=@account
             ON CONFLICT(character_id) DO UPDATE SET charging=excluded.charging,buff=excluded.buff
-            """;
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$charging", state.BatteryCharging);
-        command.Parameters.AddWithValue("$buff", state.BatteryBuff);
+            """ : "UPDATE character_fatigue_battery b JOIN character_fatigue f ON f.character_id=b.character_id SET b.charging=@charging,b.buff=@buff WHERE f.character_id=@id AND f.account=@account; INSERT INTO character_fatigue_battery(character_id,charging,buff) SELECT character_id,@charging,@buff FROM character_fatigue WHERE character_id=@id AND account=@account AND NOT EXISTS(SELECT 1 FROM character_fatigue_battery WHERE character_id=@id)");
+        GuildBind(command, "@id", id);
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@charging", state.BatteryCharging);
+        GuildBind(command, "@buff", state.BatteryBuff);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("疲劳蓄电池缺少原owner");
     }
 }

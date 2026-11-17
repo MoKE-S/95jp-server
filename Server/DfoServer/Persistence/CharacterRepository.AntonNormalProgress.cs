@@ -42,7 +42,7 @@ internal sealed partial class CharacterRepository
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("普通安徒恩进度归属或业务日已变化");
     }
 
-    static void AdmitAntonNormal(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, Character expected, DungeonEntryCharge charge)
+    static void AdmitAntonNormal(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected, DungeonEntryCharge charge)
     {
         if (charge.AntonNormalEntry is not { } entry) return;
         if (entry.AntonNormal is not { } admission || !AntonNormalProgress.Applies(entry) || entry.CharacterId != expected.Id ||

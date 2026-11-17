@@ -41,7 +41,7 @@ internal sealed partial class CharacterRepository
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("普通卢克进度归属或业务日已变化");
     }
 
-    static void AdmitOrdinaryLuke(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, Character expected, DungeonEntryCharge charge)
+    static void AdmitOrdinaryLuke(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected, DungeonEntryCharge charge)
     {
         if (charge.OrdinaryLukeEntry is not { } entry) return;
         // 正式Run计划已冻结入场预留完成后的revision；原费用事务仍以expected旧revision做CAS。

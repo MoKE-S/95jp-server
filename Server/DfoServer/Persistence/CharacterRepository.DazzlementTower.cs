@@ -12,8 +12,16 @@ internal sealed partial class CharacterRepository
     public DazzlementTowerState LoadDazzlementTower(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();
-        return ReadDazzlementTower(db, null, owner.Account);
+
+        var participantResult = LoadDazzlementTowerInTransaction(db, null, owner);
+        return participantResult;
     });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal DazzlementTowerState LoadDazzlementTowerInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, AccountOwners.Lease owner)
+    {
+        return ReadDazzlementTower(db, tx, owner.Account);
+    }
 
     static DazzlementTowerState ReadDazzlementTower(DbConnection db, DbTransaction? tx, string account)
     {
@@ -39,7 +47,7 @@ internal sealed partial class CharacterRepository
         return new(week, bindings.ToImmutable());
     }
 
-    static void AdmitDazzlementTower(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void AdmitDazzlementTower(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character expected, DungeonEntryCharge charge)
     {
         if (charge.Dazzlement is not { } admission) return;
@@ -49,27 +57,27 @@ internal sealed partial class CharacterRepository
         if (state.Rejection(expected.Id, admission) is { } reason) throw new InvalidOperationException(reason);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$week", admission.Week);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@week", admission.Week);
         if (state.Week != admission.Week)
         {
             // 只在本账号首次新周入场时回收旧名单；删角留下的空槽本周仍占用名额。
-            command.CommandText = "DELETE FROM account_dazzlement_tower_bindings WHERE account=$account AND week<$week";
+            command.CommandText = "DELETE FROM account_dazzlement_tower_bindings WHERE account=@account AND week<@week";
             command.ExecuteNonQuery();
         }
         int slot = state.Week == admission.Week
             ? state.Bindings.SingleOrDefault(row => row.CharacterId == expected.Id)?.Slot ?? state.Bindings.Length + 1 : 1;
-        command.Parameters.AddWithValue("$slot", slot);
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$day", admission.Day);
-        command.CommandText = """
+        GuildBind(command, "@slot", slot);
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@day", admission.Day);
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO account_dazzlement_tower_bindings(account,slot,week,character_id,last_entry_day)
-            VALUES($account,$slot,$week,$id,$day)
+            VALUES(@account,@slot,@week,@id,@day)
             ON CONFLICT(account,slot) DO UPDATE SET last_entry_day=excluded.last_entry_day
             WHERE account_dazzlement_tower_bindings.week=excluded.week
               AND account_dazzlement_tower_bindings.character_id=excluded.character_id
               AND account_dazzlement_tower_bindings.last_entry_day<excluded.last_entry_day
-            """;
+            """ : "UPDATE account_dazzlement_tower_bindings SET last_entry_day=@day WHERE account=@account AND slot=@slot AND (account_dazzlement_tower_bindings.week=@week AND account_dazzlement_tower_bindings.character_id=@id AND account_dazzlement_tower_bindings.last_entry_day<@day); INSERT INTO account_dazzlement_tower_bindings(account,slot,week,character_id,last_entry_day) SELECT @account,@slot,@week,@id,@day WHERE NOT EXISTS(SELECT 1 FROM account_dazzlement_tower_bindings WHERE account=@account AND slot=@slot)");
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("眩惑绑定或当日资格已变化");
     }
 }

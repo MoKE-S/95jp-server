@@ -49,21 +49,21 @@ internal sealed partial class CharacterRepository
         }
     }
 
-    static void ApplyFiendwarTitleFacts(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void ApplyFiendwarTitleFacts(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         ushort character, ImmutableArray<FiendwarTitleCounter> facts)
     {
         if (facts.IsDefaultOrEmpty) return;
         if (facts.Length > 6 || facts.Select(row => row.Quest).Distinct().Count() != facts.Length || facts.Any(row => !row.Valid))
             throw new InvalidDataException("漩涡成就消费快照不完整");
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "UPDATE character_fiendwar_title_facts SET applied=$total WHERE character_id=$id AND account=$account AND quest_id=$quest AND applied=$applied AND total>=$total";
-        command.Parameters.AddWithValue("$id", character); command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.Add("$quest", SqliteType.Integer); command.Parameters.Add("$applied", SqliteType.Integer);
-        command.Parameters.Add("$total", SqliteType.Integer);
+        command.CommandText = "UPDATE character_fiendwar_title_facts SET applied=@total WHERE character_id=@id AND account=@account AND quest_id=@quest AND applied=@applied AND total>=@total";
+        GuildBind(command, "@id", character); GuildBind(command, "@account", owner.Account);
+        IntegerParameter(command, "@quest"); IntegerParameter(command, "@applied");
+        IntegerParameter(command, "@total");
         foreach (var fact in facts)
         {
-            command.Parameters["$quest"].Value = fact.Quest; command.Parameters["$applied"].Value = fact.Applied;
-            command.Parameters["$total"].Value = fact.Total;
+            command.Parameters["@quest"].Value = fact.Quest; command.Parameters["@applied"].Value = fact.Applied;
+            command.Parameters["@total"].Value = fact.Total;
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("漩涡成就事实已被原会话消费或来源变化");
         }
     }

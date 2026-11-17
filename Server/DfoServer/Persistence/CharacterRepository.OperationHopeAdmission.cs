@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -9,7 +10,7 @@ namespace DfoServer.Persistence;
 internal sealed partial class CharacterRepository
 {
     // 只参与原入场写事务；调用方先预留尝试号，之后任务、疲劳和入场票一起提交。
-    private void CommitHopeAdmission(SqliteConnection db,SqliteTransaction tx,AccountOwners.Lease owner,
+    private void CommitHopeAdmission(DbConnection db,DbTransaction tx,AccountOwners.Lease owner,
         Character expected,DungeonEntryCharge charge,long reservedRevision)
     {
         if (charge.Hope is not { } admission)
@@ -33,17 +34,17 @@ internal sealed partial class CharacterRepository
             !current.ActiveMainQuests.SequenceEqual(expected.ActiveMainQuests) || !current.CompletedQuests.SequenceEqual(expected.CompletedQuests))
             throw new InvalidOperationException("希望接取没有紧随原入场身份预留");
         using var command = db.CreateCommand(); command.Transaction = tx;
-        foreach (var (name,value) in new (string,object)[] { ("$id",expected.Id),("$account",owner.Account),
-            ("$instance",charge.Identity.InstanceId.ToString("N")),("$acceptance",acceptance.AcceptanceId.ToString("N")),
-            ("$slot",acceptance.Slot),("$quest",acceptance.QuestId) }) command.Parameters.AddWithValue(name,value);
+        foreach (var (name,value) in new (string,object)[] { ("@id",expected.Id),("@account",owner.Account),
+            ("@instance",charge.Identity.InstanceId.ToString("N")),("@acceptance",acceptance.AcceptanceId.ToString("N")),
+            ("@slot",acceptance.Slot),("@quest",acceptance.QuestId) }) GuildBind(command, name,value);
         command.CommandText = """
             SELECT count(*) FROM character_operation_hope_reward_receipts
-            WHERE character_id=$id AND account=$account AND (instance_id=$instance OR acceptance_id=$acceptance)
+            WHERE character_id=@id AND account=@account AND (instance_id=@instance OR acceptance_id=@acceptance)
             """;
         if (Convert.ToInt64(command.ExecuteScalar()) != 0) throw new InvalidOperationException("希望入场不能重用已领奖实例或接取");
         command.CommandText = """
             INSERT INTO character_active_main_quests(character_id,slot,quest_id,condition_state,acceptance_id)
-            VALUES($id,$slot,$quest,1,$acceptance)
+            VALUES(@id,@slot,@quest,1,@acceptance)
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("希望任务接取没有写入原角色");
     }
@@ -54,12 +55,22 @@ internal sealed partial class CharacterRepository
     {
         using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.ClearOperationHopeAcceptances",deferred: true);
         using var tx = write.Transaction;
-        var committed = ClearOperationHopeAcceptancesInTransaction(db,tx,owner,expected,catalog,removals);
-        tx.Commit();
-        return committed;
+
+        var participantResult = ClearOperationHopeAcceptancesInTransaction(db, tx, out bool commit, owner, expected, catalog, removals);
+        if (commit) tx.Commit();
+        return participantResult;
     });
 
-    Character ClearOperationHopeAcceptancesInTransaction(SqliteConnection db,SqliteTransaction tx,AccountOwners.Lease owner,
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal Character ClearOperationHopeAcceptancesInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, OperationHopeCatalog catalog, IReadOnlyList<ActiveMainQuest> removals)
+    {
+        commit = false;
+        var committed = ClearOperationHopeAcceptancesInTransaction(db,tx,owner,expected,catalog,removals);
+        commit = true;
+        return committed;
+    }
+
+    Character ClearOperationHopeAcceptancesInTransaction(DbConnection db,DbTransaction tx,AccountOwners.Lease owner,
         Character expected,OperationHopeCatalog catalog,IReadOnlyList<ActiveMainQuest> removals)
     {
         var current = Require(db,tx,owner.Account,expected.Name);
@@ -73,20 +84,20 @@ internal sealed partial class CharacterRepository
         var ids = removed.Select(row => row.AcceptanceId).ToHashSet();
         if (removed.Length == 0) return current;
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$id",current.Id); command.Parameters.AddWithValue("$account",owner.Account);
-        command.Parameters.AddWithValue("$revision",current.Revision);
-        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
+        GuildBind(command, "@id",current.Id); GuildBind(command, "@account",owner.Account);
+        GuildBind(command, "@revision",current.Revision);
+        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("希望任务清理版本冲突");
         foreach (var active in removed)
         {
-            command.Parameters.AddWithValue("$slot",active.Slot); command.Parameters.AddWithValue("$quest",active.QuestId);
-            command.Parameters.AddWithValue("$acceptance",active.AcceptanceId.ToString("N")); command.Parameters.AddWithValue("$scalar",active.ConditionState);
+            GuildBind(command, "@slot",active.Slot); GuildBind(command, "@quest",active.QuestId);
+            GuildBind(command, "@acceptance",active.AcceptanceId.ToString("N")); GuildBind(command, "@scalar",active.ConditionState);
             command.CommandText = """
                 DELETE FROM character_active_main_quests
-                WHERE character_id=$id AND slot=$slot AND quest_id=$quest AND acceptance_id=$acceptance AND condition_state=$scalar
+                WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND acceptance_id=@acceptance AND condition_state=@scalar
                 """;
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("希望任务清理不能替换原接取");
-            foreach (string name in new[] { "$slot","$quest","$acceptance","$scalar" }) command.Parameters.RemoveAt(name);
+            foreach (string name in new[] { "@slot","@quest","@acceptance","@scalar" }) command.Parameters.RemoveAt(name);
         }
         var committed = Require(db,tx,owner.Account,expected.Name);
         if (committed.Revision != current.Revision+1 || !committed.ActiveMainQuests.SequenceEqual(

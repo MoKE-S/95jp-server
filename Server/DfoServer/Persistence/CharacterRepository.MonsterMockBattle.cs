@@ -82,7 +82,7 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
         if (command.ExecuteNonQuery() != 1) throw new MockBattleRejectedException("活动状态提交冲突");
     }
 
-    static void CommitMockBattleAdmission(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void CommitMockBattleAdmission(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character character, DfoServer.Game.Dungeons.DungeonEntryCharge charge)
     {
         if (charge.MockBattle is not { } entry) return;
@@ -93,17 +93,17 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
         WriteMockBattle(db, tx, owner.Account, entry.Before.Revision, paid);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.CommandText = "UPDATE account_monster_mock_battle_runs SET state=2 WHERE account=$account AND state=0";
+        GuildBind(command, "@account", owner.Account);
+        command.CommandText = "UPDATE account_monster_mock_battle_runs SET state=2 WHERE account=@account AND state=0";
         command.ExecuteNonQuery();
-        command.Parameters.AddWithValue("$run", charge.Identity.InstanceId.ToString("N"));
-        command.Parameters.AddWithValue("$character", character.Id);
-        command.Parameters.AddWithValue("$world", entry.World.Id);
-        command.Parameters.AddWithValue("$at", entry.At.ToUnixTimeSeconds());
-        command.Parameters.AddWithValue("$revision", paid.Revision);
+        GuildBind(command, "@run", charge.Identity.InstanceId.ToString("N"));
+        GuildBind(command, "@character", character.Id);
+        GuildBind(command, "@world", entry.World.Id);
+        GuildBind(command, "@at", entry.At.ToUnixTimeSeconds());
+        GuildBind(command, "@revision", paid.Revision);
         command.CommandText = """
             INSERT INTO account_monster_mock_battle_runs(run_id,account,character_id,world_id,opened_at,paid_revision,state)
-            VALUES($run,$account,$character,$world,$at,$revision,0)
+            VALUES(@run,@account,@character,@world,@at,@revision,0)
             """;
         command.ExecuteNonQuery();
     }

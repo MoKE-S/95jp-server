@@ -20,27 +20,40 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.ClaimGrowthCapsule");
         using var tx = write.Transaction;
+
+        var participantResult = ClaimGrowthCapsuleInTransaction(db, tx, out bool commit, owner, expected, requiredExperience);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal Character ClaimGrowthCapsuleInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, uint requiredExperience = GrowthCapsuleFullExperience)
+    {
+        commit = false;
+        var state = expected.DungeonState ?? throw new InvalidOperationException("成长胶囊缺少角色附属状态");
+        if (state.GrowthCapsuleExperience < requiredExperience)
+            throw new InvalidOperationException("成长胶囊经验未满");
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.Revision != expected.Revision || current.DungeonState != state)
             throw new InvalidOperationException("成长胶囊角色状态已变化");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
-        command.Parameters.AddWithValue("$oldCapsule", state.GrowthCapsuleExperience);
-        command.Parameters.AddWithValue("$newCapsule", state.GrowthCapsuleExperience - requiredExperience);
-        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@revision", expected.Revision);
+        GuildBind(command, "@oldCapsule", state.GrowthCapsuleExperience);
+        GuildBind(command, "@newCapsule", state.GrowthCapsuleExperience - requiredExperience);
+        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("成长胶囊revision冲突");
         command.CommandText = """
-            UPDATE character_dungeon_state SET capsule_experience=$newCapsule
-            WHERE character_id=$id AND account=$account AND capsule_experience=$oldCapsule
+            UPDATE character_dungeon_state SET capsule_experience=@newCapsule
+            WHERE character_id=@id AND account=@account AND capsule_experience=@oldCapsule
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("成长胶囊经验已变化");
         var committed = Require(db, tx, owner.Account, expected.Name);
-        tx.Commit();
+        commit = true;
         return committed;
-    });
+    }
 
     public Character ReserveDungeonAttempt(AccountOwners.Lease owner, Character expected, uint nextObjectKey,
         WeeklyDungeonEntry? weekly = null) => ReserveDungeonEntry(owner, expected, nextObjectKey, weekly).Character;
@@ -52,12 +65,23 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.ReserveDungeonAttempt");
         using var tx = write.Transaction;
+
+        var participantResult = ReserveDungeonEntryInTransaction(db, tx, out bool commit, owner, expected, nextObjectKey, weekly);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal DungeonEntryCommit ReserveDungeonEntryInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, uint nextObjectKey, WeeklyDungeonEntry? weekly = null)
+    {
+        commit = false;
+        var state = ReservationState(expected, nextObjectKey);
         ReserveInTransaction(db, tx, owner, expected, expected.Revision, state, nextObjectKey, weekly: weekly);
         var committed = Require(db, tx, owner.Account, expected.Name);
         var membership = ReadDungeonGuildMembership(db, tx, expected.Id);
-        tx.Commit();
+        commit = true;
         return new DungeonEntryCommit(committed, null) { GuildMembership = membership };
-    });
+    }
 
     // #510/#511 入场票、入场一次性疲劳与尝试号预留同一写事务：任一步失败整笔回滚，重复请求或提交失败都不会只扣一半。
     public DungeonEntryCommit CommitDungeonEntry(AccountOwners.Lease owner, Character expected, uint nextObjectKey, DungeonEntryCharge charge) => owner.Execute(() =>
@@ -76,7 +100,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         return committed;
     });
 
-    DungeonEntryCommit CommitDungeonEntryInTransaction(SqliteConnection db, SqliteTransaction tx,
+    internal DungeonEntryCommit CommitDungeonEntryInTransaction(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, Character expected, uint nextObjectKey, DungeonEntryCharge charge, out DungeonTransientFatigue? cachedFatigue,
         DungeonIncountUsage? partyCounted = null)
     {
@@ -123,14 +147,14 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
                 using var normalize = db.CreateCommand();
                 normalize.Transaction = tx;
                 normalize.CommandText = """
-                    UPDATE character_dungeon_incount SET daily_used=$daily
-                    WHERE character_id=$id AND account=$account AND dungeon=$dungeon AND day=$day;
+                    UPDATE character_dungeon_incount SET daily_used=@daily
+                    WHERE character_id=@id AND account=@account AND dungeon=@dungeon AND day=@day;
                     """;
-                normalize.Parameters.AddWithValue("$daily", normalizedUsage.DailyUsed);
-                normalize.Parameters.AddWithValue("$id", expected.Id);
-                normalize.Parameters.AddWithValue("$account", owner.Account);
-                normalize.Parameters.AddWithValue("$dungeon", dimension.Catalog.DailyRow.CountKey);
-                normalize.Parameters.AddWithValue("$day", dimension.Period.Day);
+                GuildBind(normalize, "@daily", normalizedUsage.DailyUsed);
+                GuildBind(normalize, "@id", expected.Id);
+                GuildBind(normalize, "@account", owner.Account);
+                GuildBind(normalize, "@dungeon", dimension.Catalog.DailyRow.CountKey);
+                GuildBind(normalize, "@day", dimension.Period.Day);
                 normalize.ExecuteNonQuery();
                 storedUsage = normalizedUsage;
             }
@@ -168,11 +192,11 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         {
             using var command = db.CreateCommand();
             command.Transaction = tx;
-            command.Parameters.AddWithValue("$id", expected.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$used", fatigueAfter.Used);
-            command.Parameters.AddWithValue("$remaining", fatigueAfter.Remaining);
-            command.CommandText = "UPDATE character_fatigue SET used=$used,remaining=$remaining WHERE character_id=$id AND account=$account";
+            GuildBind(command, "@id", expected.Id);
+            GuildBind(command, "@account", owner.Account);
+            GuildBind(command, "@used", fatigueAfter.Used);
+            GuildBind(command, "@remaining", fatigueAfter.Remaining);
+            command.CommandText = "UPDATE character_fatigue SET used=@used,remaining=@remaining WHERE character_id=@id AND account=@account";
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("入场疲劳缺少原疲劳owner");
             WriteFatigueBattery(db, tx, owner.Account, expected.Id, fatigueAfter);
             ApplyBattlePassDungeonActivity(db,tx,owner.Account,DfoServer.Game.BattlePass.BattlePassDungeonActivity.PrepareFatigue(
@@ -211,6 +235,23 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             using var db = database.Open();
             using var write = db.BeginWrite("CharacterRepository.CommitPartyDungeonEntry");
             using var tx = write.Transaction;
+            var result = CommitPartyDungeonEntryInTransaction(db, tx, reservations, out var fatigue);
+            if (fiendwarCommit is null) tx.Commit();
+            else fiendwarCommit(reservations[0].Charge.Identity.InstanceId, fiendwarTarget!, tx.Commit);
+            for (int i = 0; i < reservations.Count; i++)
+                InstallEntryFatigue(reservations[i].Owner, reservations[i].Charge, fatigue[i]);
+            return result;
+        });
+    }
+
+    // 数据候选只参与原事务；Run提交能力和临时疲劳的安装仍由外层确认COMMIT后处理。
+    internal PartyDungeonEntryCommit[] CommitPartyDungeonEntryInTransaction(System.Data.Common.DbConnection db,
+        System.Data.Common.DbTransaction tx, IReadOnlyList<PartyDungeonReservation> reservations,
+        out DungeonTransientFatigue?[] fatigue)
+    {
+        if (reservations.Count is < 1 or > 4 || reservations.Select(r => r.Charge.Identity.InstanceId).Distinct().Count() != 1 ||
+            reservations.Any(r => r.Charge.Practice is not null))
+            throw new InvalidDataException("组队入场需要同一已冻结实例与原成员");
             int? lukeDay = reservations[0].Charge.OrdinaryLukeEntry?.OrdinaryLukeDay;
             if (reservations.Any(r => r.Charge.OrdinaryLukeEntry?.OrdinaryLukeDay != lukeDay))
                 throw new InvalidDataException("组队普通卢克成员必须冻结同一入场业务日");
@@ -231,7 +272,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             }
             var result = new PartyDungeonEntryCommit[reservations.Count];
             var memberships = new DfoServer.Game.Guild.GuildDungeonMembership[reservations.Count];
-            var fatigue = new DungeonTransientFatigue?[reservations.Count];
+            fatigue = new DungeonTransientFatigue?[reservations.Count];
             for (int i = 0; i < reservations.Count; i++)
             {
                 var r = reservations[i];
@@ -247,22 +288,26 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             var frozenMemberships = System.Collections.Immutable.ImmutableArray.CreateRange(memberships);
             CommitEvildomWarEntryInTransaction(db, tx, reservations, result);
             for (int i = 0; i < result.Length; i++) result[i] = result[i] with { GuildMemberships = frozenMemberships };
-            if (fiendwarCommit is null) tx.Commit();
-            else fiendwarCommit(reservations[0].Charge.Identity.InstanceId, fiendwarTarget!, tx.Commit);
-            for (int i = 0; i < reservations.Count; i++)
-                InstallEntryFatigue(reservations[i].Owner, reservations[i].Charge, fatigue[i]);
             return result;
-        });
     }
-
     public Character[] CommitPartyDungeonExit(IReadOnlyList<PartyDungeonExitReservation> reservations) =>
         AccountOwners.Lease.ExecuteGroup(reservations.Select(r => (r.Owner, r.Expected.Id)).ToArray(), () =>
         {
             using var db = database.Open();
-            if (reservations.All(r => !r.Changed)) return Validate(null);
+            if (reservations.All(r => !r.Changed)) return CommitPartyDungeonExitInTransaction(db, null, reservations);
             using var write = db.BeginWrite("CharacterRepository.CommitPartyDungeonExit");
             using var tx = write.Transaction;
-            Validate(tx);
+            var result = CommitPartyDungeonExitInTransaction(db, tx, reservations);
+            tx.Commit();
+            return result;
+        });
+
+    internal Character[] CommitPartyDungeonExitInTransaction(System.Data.Common.DbConnection db,
+        System.Data.Common.DbTransaction? tx, IReadOnlyList<PartyDungeonExitReservation> reservations)
+    {
+        var unchanged = Validate();
+        if (reservations.All(r => !r.Changed)) return unchanged;
+        if (tx is null) throw new InvalidOperationException("组队退场写入必须参与原事务");
             var result = reservations.Select(r =>
             {
                 var character = r.Position != r.Expected.Position || r.ReturnPosition is { } back && back != r.Expected.Return || r.Inventory is not null
@@ -270,24 +315,23 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
                 return r.Hope is { } hope
                     ? ClearOperationHopeAcceptancesInTransaction(db,tx,r.Owner,character,hope.Catalog,[hope.Acceptance]) : character;
             }).ToArray();
-            tx.Commit();
-            return result;
+        return result;
 
-            Character[] Validate(SqliteTransaction? tx)
-            {
+        Character[] Validate()
+        {
                 foreach (var r in reservations)
                 {
                     using var command = db.CreateCommand();
                     command.Transaction = tx;
-                    command.CommandText = "SELECT revision FROM characters WHERE id=$id AND account=$account";
-                    command.Parameters.AddWithValue("$id", r.Expected.Id);
-                    command.Parameters.AddWithValue("$account", r.Owner.Account);
+                    command.CommandText = "SELECT revision FROM characters WHERE id=@id AND account=@account";
+                    GuildBind(command, "@id", r.Expected.Id);
+                    GuildBind(command, "@account", r.Owner.Account);
                     if (command.ExecuteScalar() is not long revision || revision != r.Expected.Revision)
                         throw new InvalidOperationException("组队退场前角色revision已变化");
                 }
                 return reservations.Select(r => r.Expected).ToArray();
-            }
-        });
+        }
+    }
 
     public Character[]? TryCommitPartyDungeonRecoveryExit(IReadOnlyList<PartyDungeonExitReservation> reservations, out string? failureReason)
     {
@@ -302,7 +346,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         }
     }
 
-    static void InstallEntryFatigue(AccountOwners.Lease owner, DungeonEntryCharge charge, DungeonTransientFatigue? fatigue)
+    internal static void InstallEntryFatigue(AccountOwners.Lease owner, DungeonEntryCharge charge, DungeonTransientFatigue? fatigue)
     {
         if (fatigue is null) return;
         fatigue.Committed = true;
@@ -323,7 +367,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
 
     // 只参与调用方事务：复核准入前提（revision 允许已被同事务的入场票提交推进到 revision），推进 revision 与尝试号，
     // 并按本次入场累加冒险团每周地下城列；任一步失败整笔回滚，重复提交不会多计。
-    void ReserveInTransaction(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, Character expected, long revision,
+    void ReserveInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected, long revision,
         CharacterDungeonState state, uint nextObjectKey, CharacterFatigueState? fatigue = null, WeeklyDungeonEntry? weekly = null)
     {
         var current = Require(db, tx, owner.Account, expected.Name);
@@ -337,27 +381,27 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
-            UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision
+            UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision
             """;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", revision);
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@revision", revision);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("副本准入revision冲突");
-        command.Parameters.AddWithValue("$key", nextObjectKey);
-        command.Parameters.AddWithValue("$oldKey", state.NextObjectKey);
-        command.Parameters.AddWithValue("$oldAttempt", state.LastAttempt);
+        GuildBind(command, "@key", nextObjectKey);
+        GuildBind(command, "@oldKey", state.NextObjectKey);
+        GuildBind(command, "@oldAttempt", state.LastAttempt);
         command.CommandText = """
-            UPDATE character_dungeon_state SET next_object_key=$key,last_attempt=last_attempt+1
-            WHERE character_id=$id AND account=$account AND next_object_key=$oldKey AND last_attempt=$oldAttempt
+            UPDATE character_dungeon_state SET next_object_key=@key,last_attempt=last_attempt+1
+            WHERE character_id=@id AND account=@account AND next_object_key=@oldKey AND last_attempt=@oldAttempt
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("副本身份预留冲突");
         if (weekly is null) return;
-        command.Parameters.AddWithValue("$week", weekly.Week);
-        command.Parameters.AddWithValue("$slot", weekly.Slot);
-        command.CommandText = """
-            INSERT INTO character_weekly_dungeon(character_id,account,week,slot,used) VALUES($id,$account,$week,$slot,1)
+        GuildBind(command, "@week", weekly.Week);
+        GuildBind(command, "@slot", weekly.Slot);
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO character_weekly_dungeon(character_id,account,week,slot,used) VALUES(@id,@account,@week,@slot,1)
             ON CONFLICT(character_id,week,slot) DO UPDATE SET used=used+1
-            """;
+            """ : "UPDATE character_weekly_dungeon SET used=used+1 WHERE character_id=@id AND week=@week AND slot=@slot; INSERT INTO character_weekly_dungeon(character_id,account,week,slot,used) SELECT @id,@account,@week,@slot,1 WHERE NOT EXISTS(SELECT 1 FROM character_weekly_dungeon WHERE character_id=@id AND week=@week AND slot=@slot)");
         command.ExecuteNonQuery();
     }
 }

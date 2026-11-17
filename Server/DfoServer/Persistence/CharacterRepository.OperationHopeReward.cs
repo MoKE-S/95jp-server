@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -15,7 +16,6 @@ internal sealed partial class CharacterRepository
     public OperationHopeRewardCommit CommitOperationHopeReward(AccountOwners.Lease owner, OperationHopeRewardPlan plan) => owner.Execute(() =>
     {
         var expected = plan.Expected;
-        AdventureProgressionCommit? adventureCommit = null;
         var active = expected.ActiveMainQuests.SingleOrDefault(row => row.AcceptanceId == plan.AcceptanceId);
         if (expected.Id != plan.Identity.CharacterId || plan.Identity.InstanceId == Guid.Empty || plan.Identity.TaskAttempt <= 0 ||
             plan.Identity.Epoch <= 0 || active is null || active.ConditionState != 0 || active.QuestId != plan.QuestId || active.Slot != plan.QuestSlot ||
@@ -29,15 +29,38 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.CommitOperationHopeReward",deferred: true);
         using var tx = write.Transaction;
+
+        var participantResult = CommitOperationHopeRewardInTransaction(db, tx, out bool commit, owner, plan);
+        if (commit) tx.Commit();
+        return participantResult;
+
+    });
+
+    // 原只读预检保留在公开包装；参与者借用原事务复验，不开第二个reader/writer。
+    internal OperationHopeRewardCommit CommitOperationHopeRewardInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, OperationHopeRewardPlan plan)
+    {
+        commit = false;
+        var expected = plan.Expected;
+        AdventureProgressionCommit? adventureCommit = null;
+        var active = expected.ActiveMainQuests.SingleOrDefault(row => row.AcceptanceId == plan.AcceptanceId);
+        if (expected.Id != plan.Identity.CharacterId || plan.Identity.InstanceId == Guid.Empty || plan.Identity.TaskAttempt <= 0 ||
+            plan.Identity.Epoch <= 0 || active is null || active.ConditionState != 0 || active.QuestId != plan.QuestId || active.Slot != plan.QuestSlot ||
+            plan.AcceptanceId == Guid.Empty || plan.Binding.TargetDeath is null ||
+            !plan.ActiveAfter.Select(row => (row.Slot,row.QuestId,row.AcceptanceId)).SequenceEqual(
+                expected.ActiveMainQuests.Where(row => row.AcceptanceId != plan.AcceptanceId).Select(row => (row.Slot,row.QuestId,row.AcceptanceId))) ||
+            (plan.GrowthPlan?.RequestedExperience ?? 0) != plan.ExperienceReward.Amount ||
+            plan.GrowthPlan is { } growth && (growth.CharacterId != expected.Id || growth.Revision != expected.Revision))
+            throw new InvalidDataException("希望领奖必须来自原实例接取与完整奖励规划");
+        ValidateInventoryPlan(expected,plan.Inventory);
         var current = Require(db,tx,owner.Account,expected.Name);
         if (current.Id != expected.Id) throw new InvalidOperationException("希望领奖角色已经变化");
         using var command = db.CreateCommand(); command.Transaction = tx;
         foreach (var (name,value) in new (string,object)[] {
-            ("$id",expected.Id),("$account",owner.Account),("$instance",plan.Identity.InstanceId.ToString("N")),
-            ("$acceptance",plan.AcceptanceId.ToString("N")),("$quest",plan.QuestId) }) command.Parameters.AddWithValue(name,value);
+            ("@id",expected.Id),("@account",owner.Account),("@instance",plan.Identity.InstanceId.ToString("N")),
+            ("@acceptance",plan.AcceptanceId.ToString("N")),("@quest",plan.QuestId) }) GuildBind(command, name,value);
         command.CommandText = """
             SELECT * FROM character_operation_hope_reward_receipts
-            WHERE character_id=$id AND account=$account AND (instance_id=$instance OR acceptance_id=$acceptance)
+            WHERE character_id=@id AND account=@account AND (instance_id=@instance OR acceptance_id=@acceptance)
             """;
         using (var reader = command.ExecuteReader())
         {
@@ -71,9 +94,9 @@ internal sealed partial class CharacterRepository
         var inventory = CommitInventoryInTransaction(db,tx,owner,expected,plan.Inventory);
         if (!plan.Inventory.Changed) throw new InvalidDataException("希望原材料奖励必须实际改变库存");
         foreach (var (name,value) in new (string,object)[] {
-            ("$slot",plan.QuestSlot),("$level",plan.TargetLevel),("$experience",checked((long)plan.TargetLearning.Experience)),
-            ("$revision",checked(expected.Revision+1)) }) command.Parameters.AddWithValue(name,value);
-        command.CommandText = "UPDATE characters SET level=$level,experience=$experience WHERE id=$id AND account=$account AND revision=$revision";
+            ("@slot",plan.QuestSlot),("@level",plan.TargetLevel),("@experience",checked((long)plan.TargetLearning.Experience)),
+            ("@revision",checked(expected.Revision+1)) }) GuildBind(command, name,value);
+        command.CommandText = "UPDATE characters SET level=@level,experience=@experience WHERE id=@id AND account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("希望奖励资产版本已经变化");
         if (plan.GrowthPlan is not null)
         {
@@ -87,7 +110,7 @@ internal sealed partial class CharacterRepository
             adventureCommit = WriteAdventureCredit(db,tx,owner.Account,credit,AdventureCreditSource.Earned,adventureCatalog!);
         command.CommandText = """
             DELETE FROM character_active_main_quests
-            WHERE character_id=$id AND slot=$slot AND quest_id=$quest AND acceptance_id=$acceptance AND condition_state=0
+            WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND acceptance_id=@acceptance AND condition_state=0
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("希望原接取不能原子清槽");
         WriteQuestConditions(db,tx,expected.Id,expected.ActiveMainQuests,plan.ActiveAfter);
@@ -95,31 +118,31 @@ internal sealed partial class CharacterRepository
             inventory.Inventory.Find(row.Position) ?? throw new InvalidDataException("希望奖励实际槽缺失"),row.GrantedCount)).ToImmutableArray();
         VerifyHopeRewards(plan,granted);
         foreach (var (name,value) in new (string,object)[] {
-            ("$attempt",plan.Identity.TaskAttempt),("$maze",plan.Binding.MazeOrdinal),("$epoch",plan.Identity.Epoch),
-            ("$generation",owner.Generation),("$beforeRevision",expected.Revision),("$snapshot",plan.Snapshot),
-            ("$rewards",JsonSerializer.Serialize(granted)),("$changed",JsonSerializer.Serialize(granted.Select(row => row.Item).ToImmutableArray())),
-            ("$created",plan.FrozenAt.ToUnixTimeSeconds()),("$beforeLevel",expected.Level),
-            ("$beforeExperience",checked((long)expected.Learning.Experience)),("$requested",plan.ExperienceReward.Amount) }) command.Parameters.AddWithValue(name,value);
+            ("@attempt",plan.Identity.TaskAttempt),("@maze",plan.Binding.MazeOrdinal),("@epoch",plan.Identity.Epoch),
+            ("@generation",owner.Generation),("@beforeRevision",expected.Revision),("@snapshot",plan.Snapshot),
+            ("@rewards",JsonSerializer.Serialize(granted)),("@changed",JsonSerializer.Serialize(granted.Select(row => row.Item).ToImmutableArray())),
+            ("@created",plan.FrozenAt.ToUnixTimeSeconds()),("@beforeLevel",expected.Level),
+            ("@beforeExperience",checked((long)expected.Learning.Experience)),("@requested",plan.ExperienceReward.Amount) }) GuildBind(command, name,value);
         command.CommandText = """
             INSERT INTO character_operation_hope_reward_receipts
                 (character_id,account,instance_id,acceptance_id,task_attempt,maze_ordinal,quest_id,clear_epoch,generation,
                  before_revision,revision,plan_snapshot,rewards,created_at,before_level,after_level,before_experience,
                  after_experience,requested_experience,changed_items)
-            VALUES($id,$account,$instance,$acceptance,$attempt,$maze,$quest,$epoch,$generation,$beforeRevision,$revision,
-                 $snapshot,$rewards,$created,$beforeLevel,$level,$beforeExperience,$experience,$requested,$changed)
+            VALUES(@id,@account,@instance,@acceptance,@attempt,@maze,@quest,@epoch,@generation,@beforeRevision,@revision,
+                 @snapshot,@rewards,@created,@beforeLevel,@level,@beforeExperience,@experience,@requested,@changed)
             """;
         command.ExecuteNonQuery();
         var committed = Require(db,tx,owner.Account,expected.Name);
         if (committed.Revision != expected.Revision+1 || !MatchesHopeCharacter(committed,expected,plan,inventory.Inventory,afterCommit: true))
             throw new InvalidOperationException("希望持久奖励与冻结结果不同");
         ApplyBattlePassOperationHopeCompletion(db, tx, owner.Account, plan);
-        tx.Commit();
+        commit = true;
         return Result(committed,granted,false,true);
 
         OperationHopeRewardCommit Result(Character character,ImmutableArray<QuestGrantedItem> rows,bool duplicate,bool projection) =>
             new(character,rows,plan.ExperienceReward,checked((uint)(plan.TargetLearning.Experience-expected.Learning.Experience)),
                 duplicate,projection,expected.Level,expected.Learning,plan.Inventory.ChangedSlots) { Adventure = adventureCommit };
-    });
+    }
 
     private static bool MatchesHopeCharacter(Character current,Character expected,OperationHopeRewardPlan plan,InventorySnapshot inventory,bool afterCommit) =>
         current.Id == expected.Id && current.Job == expected.Job && current.GrowType == expected.GrowType && current.Position == expected.Position &&

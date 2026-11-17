@@ -62,7 +62,7 @@ internal sealed partial class CharacterRepository
         return current;
     });
 
-    Character CommitTitleAchievementInTransaction(SqliteConnection db, SqliteTransaction tx,
+    Character CommitTitleAchievementInTransaction(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, TitleAchievementPlan plan)
     {
         var expected = plan.Before;
@@ -82,9 +82,9 @@ internal sealed partial class CharacterRepository
         else
         {
             using var update = db.CreateCommand(); update.Transaction = tx;
-            update.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
-            update.Parameters.AddWithValue("$id", expected.Id); update.Parameters.AddWithValue("$account", owner.Account);
-            update.Parameters.AddWithValue("$revision", expected.Revision);
+            update.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
+            GuildBind(update, "@id", expected.Id); GuildBind(update, "@account", owner.Account);
+            GuildBind(update, "@revision", expected.Revision);
             if (update.ExecuteNonQuery() != 1) throw new InvalidOperationException("称号角色版本失配");
             current = current with { Revision = current.Revision + 1 };
         }

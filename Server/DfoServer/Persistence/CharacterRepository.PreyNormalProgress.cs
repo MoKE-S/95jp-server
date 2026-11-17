@@ -42,7 +42,7 @@ internal sealed partial class CharacterRepository
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("普通普雷进度归属或业务日已变化");
     }
 
-    static void AdmitPreyNormal(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, Character expected, DungeonEntryCharge charge)
+    static void AdmitPreyNormal(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected, DungeonEntryCharge charge)
     {
         if (charge.PreyNormalEntry is not { } entry) return;
         if (entry.PreyNormal is not { } admission || !PreyNormalProgress.Applies(entry) || entry.CharacterId != expected.Id ||

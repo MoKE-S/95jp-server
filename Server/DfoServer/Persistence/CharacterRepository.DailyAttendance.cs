@@ -17,8 +17,17 @@ internal sealed partial class CharacterRepository : IDailyAttendanceStore
         PcRoomTimePointDay.Validate(day);
         using var db = database.Open();
         using var tx = db.BeginRead();
-        return ReadDailyAttendance(db, tx, owner.Account, day);
+
+        var participantResult = ReadDailyAttendanceInTransaction(db, tx, owner, day);
+        return participantResult;
     });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal DailyAttendanceSnapshot ReadDailyAttendanceInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, int day)
+    {
+        PcRoomTimePointDay.Validate(day);
+        return ReadDailyAttendance(db, tx, owner.Account, day);
+    }
 
     public DailyAttendanceCommit ClaimDailyAttendance(AccountOwners.Lease owner, Character expected, DailyAttendancePlan plan) => owner.Execute(() =>
     {
@@ -31,13 +40,29 @@ internal sealed partial class CharacterRepository : IDailyAttendanceStore
         }
         using var write = db.BeginWrite("CharacterRepository.ClaimDailyAttendance");
         using var tx = write.Transaction;
+
+        var participantResult = ClaimDailyAttendanceInTransaction(db, tx, out bool commit, owner, expected, plan);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 原只读预检保留在公开包装；参与者借用原事务复验，不开第二个reader/writer。
+    internal DailyAttendanceCommit ClaimDailyAttendanceInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected, DailyAttendancePlan plan)
+    {
+        commit = false;
+        // 无可领档位与关闭状态不申请writer；真正领取在事务内重验账号、角色及活动版本。
+        {var read = tx;        {
+            var before = ReadDailyAttendance(db, read, owner.Account, plan.Before.Day);
+            if (before != plan.Before || !DailyAttendanceActive(db, read, plan)) return new DailyAttendanceCommit(before);
+        }
+}
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.Revision != expected.Revision)
             throw new InvalidOperationException("日签到领奖角色快照已失效");
         var result = ApplyDailyAttendance(db, tx, owner.Account, expected, plan, claim: true);
-        tx.Commit();
+        commit = true;
         return result;
-    });
+    }
 
     internal static DailyAttendanceCommit ApplyDailyAttendance(DbConnection db, DbTransaction tx,
         string account, Character character, DailyAttendancePlan plan, bool claim)

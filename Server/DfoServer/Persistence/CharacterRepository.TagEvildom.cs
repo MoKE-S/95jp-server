@@ -12,55 +12,84 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
     {
         using var db = database.Open();
         using var tx = db.BeginTransaction(deferred: true);
+
+        var participantResult = MatchesTagEvildomCharactersInTransaction(db, tx, out bool commit, owner, expected);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal bool MatchesTagEvildomCharactersInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, TagEvildomCharacters expected)
+    {
+        commit = false;
         using var command = db.CreateCommand();
         command.Transaction = tx;
         // 发布/提交guard只查身份、版本与有效契约，不重新装载背包、技能或其它完整资产。
         command.CommandText = """
-            SELECT COALESCE((SELECT revision FROM account_tag_evildom_configuration WHERE account=$account),0)=$configuration
-              AND EXISTS(SELECT 1 FROM characters WHERE account=$account AND id=$primary AND revision=$primaryRevision AND clone_title_item_id=$primaryTitle)
-              AND EXISTS(SELECT 1 FROM characters WHERE account=$account AND id=$standby AND revision=$standbyRevision AND clone_title_item_id=$standbyTitle)
-              AND COALESCE((SELECT revision FROM account_wallets WHERE account=$account),0)=$walletRevision
+            SELECT COALESCE((SELECT revision FROM account_tag_evildom_configuration WHERE account=@account),0)=@configuration
+              AND EXISTS(SELECT 1 FROM characters WHERE account=@account AND id=@primary AND revision=@primaryRevision AND clone_title_item_id=@primaryTitle)
+              AND EXISTS(SELECT 1 FROM characters WHERE account=@account AND id=@standby AND revision=@standbyRevision AND clone_title_item_id=@standbyTitle)
+              AND COALESCE((SELECT revision FROM account_wallets WHERE account=@account),0)=@walletRevision
             """;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$configuration", expected.Projection.State.Configuration.Revision);
-        command.Parameters.AddWithValue("$primary", expected.Primary.Id);
-        command.Parameters.AddWithValue("$primaryRevision", expected.Primary.Revision);
-        command.Parameters.AddWithValue("$standby", expected.Standby.Id);
-        command.Parameters.AddWithValue("$standbyRevision", expected.Standby.Revision);
-        command.Parameters.AddWithValue("$primaryTitle", expected.Primary.CloneTitleItemId);
-        command.Parameters.AddWithValue("$standbyTitle", expected.Standby.CloneTitleItemId);
-        command.Parameters.AddWithValue("$walletRevision", expected.Standby.Inventory.AccountWallet.Revision);
-        bool matches = command.ExecuteScalar() is 1L &&
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@configuration", expected.Projection.State.Configuration.Revision);
+        GuildBind(command, "@primary", expected.Primary.Id);
+        GuildBind(command, "@primaryRevision", expected.Primary.Revision);
+        GuildBind(command, "@standby", expected.Standby.Id);
+        GuildBind(command, "@standbyRevision", expected.Standby.Revision);
+        GuildBind(command, "@primaryTitle", expected.Primary.CloneTitleItemId);
+        GuildBind(command, "@standbyTitle", expected.Standby.CloneTitleItemId);
+        GuildBind(command, "@walletRevision", expected.Standby.Inventory.AccountWallet.Revision);
+        bool matches = Convert.ToInt64(command.ExecuteScalar()) == 1 &&
             ReadEffectiveExpertContractExpiry(db, expected.Primary.Id, tx) == expected.Primary.Learning.ExpertContractExpiresAt &&
             ReadEffectiveExpertContractExpiry(db, expected.Standby.Id, tx) == expected.Standby.Learning.ExpertContractExpiresAt;
-        tx.Commit();
+        commit = true;
         return matches;
-    });
+    }
 
     public TagEvildomConfiguration ReadTagEvildomConfiguration(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();
-        return ReadTagEvildomConfiguration(db, null, owner.Account);
+
+        var participantResult = ReadTagEvildomConfigurationInTransaction(db, null, owner);
+        return participantResult;
     });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal TagEvildomConfiguration ReadTagEvildomConfigurationInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, AccountOwners.Lease owner)
+    {
+        return ReadTagEvildomConfiguration(db, tx, owner.Account);
+    }
 
     public TagEvildomState ReadTagEvildomState(AccountOwners.Lease owner, TagEvildomPeriod period) => owner.Execute(() =>
     {
         using var db = database.Open();
         using var tx = db.BeginTransaction(deferred: true);
-        var state = ReadTagEvildomState(db, tx, owner.Account, period);
+
+        var participantResult = ReadTagEvildomStateInTransaction(db, tx, out bool commit, owner, period);
+        if (commit) tx.Commit();
         tx.Commit();
-        return state;
+        return participantResult;
     });
 
-    static TagEvildomState ReadTagEvildomState(SqliteConnection db, SqliteTransaction? tx, string account, TagEvildomPeriod period)
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal TagEvildomState ReadTagEvildomStateInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, TagEvildomPeriod period)
+    {
+        commit = false;
+        var state = ReadTagEvildomState(db, tx, owner.Account, period);
+
+        return state;
+    }
+
+    static TagEvildomState ReadTagEvildomState(DbConnection db, DbTransaction? tx, string account, TagEvildomPeriod period)
     {
         var configuration = ReadTagEvildomConfiguration(db, tx, account);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "SELECT day,week,first,second FROM account_tag_evildom_clearances WHERE account=$account AND (day=$day OR week=$week)";
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$day", period.Day);
-        command.Parameters.AddWithValue("$week", period.Week);
+        command.CommandText = "SELECT day,week,first,second FROM account_tag_evildom_clearances WHERE account=@account AND (day=@day OR week=@week)";
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@day", period.Day);
+        GuildBind(command, "@week", period.Week);
         var protectedMembers = ImmutableHashSet.CreateBuilder<ushort>();
         int used = 0;
         using (var reader = command.ExecuteReader())
@@ -72,9 +101,9 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
                 protectedMembers.Add(checked((ushort)reader.GetInt32(3)));
             }
         // 跨过06点仍未明确退场或通关的旧准入只占原周次数，不伪造通关、保护或奖励。
-        command.CommandText = "SELECT count(*) FROM account_tag_evildom_challenges WHERE account=$account AND week=$week AND day<$day AND state=0";
+        command.CommandText = "SELECT count(*) FROM account_tag_evildom_challenges WHERE account=@account AND week=@week AND day<@day AND state=0";
         used += checked((int)(long)command.ExecuteScalar()!);
-        command.CommandText = "SELECT dungeon_id FROM account_tag_evildom_challenges WHERE account=$account ORDER BY sequence DESC LIMIT 1";
+        command.CommandText = "SELECT dungeon_id FROM account_tag_evildom_challenges WHERE account=@account ORDER BY sequence DESC LIMIT 1";
         int mode = command.ExecuteScalar() is long dungeon && dungeon == 400000095 ? 4 : 3;
         if (used > 3 || protectedMembers.Count > 6) throw new InvalidDataException("再战魔界通关事实超出本版上限");
         return new(configuration, used, protectedMembers.ToImmutable()) { Mode = mode };
@@ -98,7 +127,6 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
         configuration.Validate();
         return configuration;
     }
-
     public TagEvildomConfiguration CommitTagEvildomConfiguration(AccountOwners.Lease owner,
         TagEvildomConfiguration expected, TagEvildomConfiguration desired, TagEvildomPeriod? period = null) => owner.Execute(() =>
     {
@@ -112,6 +140,24 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
         if (current.SameAssignments(desired)) return current;
         using var write = db.BeginWrite("CharacterRepository.CommitTagEvildomConfiguration");
         using var tx = write.Transaction;
+
+        var participantResult = CommitTagEvildomConfigurationInTransaction(db, tx, out bool commit, owner, expected, desired, period);
+        if (commit) tx.Commit();
+        return participantResult;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal TagEvildomConfiguration CommitTagEvildomConfigurationInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, TagEvildomConfiguration expected, TagEvildomConfiguration desired, TagEvildomPeriod? period = null)
+    {
+        commit = false;
+        expected.Validate();
+        desired.Validate();
+        if (expected.Revision != desired.Revision) throw new InvalidOperationException("再战魔界配置规划版本不一致");
+        var current = ReadTagEvildomConfiguration(db, tx, owner.Account);
+        RequireTagEvildomConfiguration(current, expected);
+        // 合法重复保存仍核对 owner 和配置版本，但不占写锁、不推进角色或配置 revision。
+        if (current.SameAssignments(desired)) return current;
+
         current = ReadTagEvildomConfiguration(db, tx, owner.Account);
         RequireTagEvildomConfiguration(current, expected);
         var state = ReadTagEvildomState(db, tx, owner.Account, period ?? TagEvildomPeriod.At(DateTimeOffset.UtcNow));
@@ -127,10 +173,10 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
         query.Transaction = tx;
         query.CommandText = """
             SELECT level,EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id)
-            FROM characters c WHERE c.account=$account AND c.id=$id
+            FROM characters c WHERE c.account=@account AND c.id=@id
             """;
-        query.Parameters.AddWithValue("$account", owner.Account);
-        var id = query.Parameters.Add("$id", SqliteType.Integer);
+        GuildBind(query, "@account", owner.Account);
+        var id = IntegerParameter(query, "@id");
         foreach (var team in desired.Teams)
         {
             foreach (ushort member in new[] { team.First, team.Second })
@@ -143,9 +189,9 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
             }
         }
         var committed = WriteTagEvildomConfiguration(db, tx, owner.Account, expected, desired);
-        tx.Commit();
+        commit = true;
         return committed;
-    });
+    }
 
     static void RequireTagEvildomConfiguration(TagEvildomConfiguration current, TagEvildomConfiguration expected)
     {
