@@ -12,6 +12,7 @@ internal static class RaidPanelTests
 {
     internal static void RunCore()
     {
+        RunWaitingWire();
         var other = DfoServer.Network.Parsers.RaidRequests.OtherUser([2, 0x34, 0x12, 1, 39]);
         That(other == new DfoServer.Network.Parsers.RaidOtherUserRequest(2, 0x1234, 1, 39), "821保留完整目标定位与曾用名模式");
         Reject<InvalidDataException>(() => DfoServer.Network.Parsers.RaidRequests.OtherUser([2, 0x34, 0x12, 1]));
@@ -151,6 +152,37 @@ internal static class RaidPanelTests
                     "招募位为记录末尾E4，前七个未知字节保持0且不挪动队长块");
             }
         }
+    }
+
+    internal static void RunWaitingWire()
+    {
+        // 023A176B/023A177E在添加、删除两条分支之后共同读取u32长度和对应字节。
+        foreach (byte type in new byte[] { 0, 1, 2, 3 })
+        {
+            var added = RaidPackets.WaitingChanged(0x1234, type, true);
+            Bytes(added, new byte[] { 0, 0x34, 0x12, type, 0, 0, 0, 0 }, "四团候战添加保留完整空文本长度尾部");
+            That(ReadWaitingChange(added) == (true, (ushort)0x1234, (byte?)type, 0), "原生候战添加按完整读序消费");
+            var removed = RaidPackets.WaitingChanged(0x1234, type, false);
+            Bytes(removed, [1, 0x34, 0x12, 0, 0, 0, 0], "四团候战移除仍必须携带空文本长度");
+            That(ReadWaitingChange(removed) == (false, (ushort)0x1234, (byte?)null, 0), "原生候战移除不读类型，但读取公共尾部");
+        }
+        foreach (byte[] incomplete in new byte[][] { [1, 4, 0], [0, 4, 0, 3], [1, 4, 0, 0, 0, 0] })
+            Reject<InvalidDataException>(() => ReadWaitingChange(incomplete), "历史3/4字节包及截断长度不能满足原生读取合同");
+        That(ReadWaitingChange([1, 4, 0, 2, 0, 0, 0, 0x41, 0x42]).TextBytes == 2,
+            "读取模型按长度消费尾部，不能把所有通知简单固定成旧宽度");
+        Reject<InvalidDataException>(() => ReadWaitingChange([1, 4, 0, 2, 0, 0, 0, 0x41]), "正文长度大于余量的通知不完整");
+        Reject<InvalidDataException>(() => ReadWaitingChange([1, 4, 0, 0, 0, 0, 0, 0]), "零长度正文后不能残留未消费字节");
+    }
+
+    internal static (bool Added, ushort Character, byte? RaidType, int TextBytes) ReadWaitingChange(byte[] body)
+    {
+        if (body.Length < 3 || body[0] > 1) throw new InvalidDataException("候战操作头不完整");
+        bool added = body[0] == 0;
+        int offset = added ? 4 : 3;
+        if (body.Length < offset + 4) throw new InvalidDataException("候战通知缺少客户端必读的文本长度");
+        uint length = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(offset));
+        if (length > 255 || body.Length - offset - 4 != length) throw new InvalidDataException("候战文本超出原生缓冲或包体边界");
+        return (added, BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(1)), added ? body[3] : null, (int)length);
     }
 
     internal static byte ReadRecruitRoles(byte[] body, int recordOffset)

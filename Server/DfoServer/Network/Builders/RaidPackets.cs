@@ -225,6 +225,8 @@ internal static class RaidPackets
     {
         writer.Write(added ? (byte)0 : (byte)1); writer.Write(character);
         if (added) writer.Write(type);
+        // 023A176B/023A177E在增删分支汇合后始终读取u32长度和文本，空文本也不能省略长度。
+        writer.Write(0u);
     });
 
     // 非PVP场景的mode10：023D1B03读三个u16；NOTI8只消费共同7B前缀。

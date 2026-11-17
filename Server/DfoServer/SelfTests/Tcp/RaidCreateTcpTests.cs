@@ -175,6 +175,18 @@ internal static class RaidCreateTcpTests
             byte[] created = AntonRaidTcpTests.Until(captain, 1, 664).Body;
             That(created is [1, ..], "四团分别创建真实招募记录：" + raidType);
             uint key = U32(created, 1); byte server = checked((byte)(key >> 24));
+            // 实机“寻找攻坚队”先登记候战，接受邀请后向双方移除；完整消费原生593公共文本尾部。
+            recruit.Send(667, [0, raidType]);
+            Bytes(AntonRaidTcpTests.Until(recruit, 1, 667).Body, [1], "四团候战登记先正常确认：" + raidType);
+            var waiting = RaidPanelTests.ReadWaitingChange(AntonRaidTcpTests.Until(recruit, 0, 593).Body);
+            That(waiting == (true, recruit.Id, (byte?)raidType, 0), "四团本人收到完整候战添加：" + raidType);
+            bool captainSawWaiting = false;
+            AntonRaidTcpTests.Drain(captain, packet =>
+            {
+                if (packet is { Kind: 0, Opcode: 593 })
+                    captainSawWaiting |= RaidPanelTests.ReadWaitingChange(packet.Body) == (true, recruit.Id, (byte?)raidType, 0);
+            });
+            That(captainSawWaiting, "四团团长收到相同完整候战添加：" + raidType);
             void Check(TcpPeer requester, TcpPeer target, uint expectedKey, ushort leader, byte members)
             {
                 requester.Send(891, [channel, (byte)target.Id, (byte)(target.Id >> 8), server]);
@@ -199,6 +211,10 @@ internal static class RaidCreateTcpTests
             recruit.Send(11, Build(w => { w.Write(captain.Id); w.Write((byte)10); w.Write(0u); }));
             That(AntonRaidTcpTests.Until(recruit, 1, 11).Body is [1, _, _, 10], "四团通过原11接受邀请：" + raidType);
             That(AntonRaidTcpTests.Until(captain, 0, 8).Body is [_, _, 10, ..], "四团团长收到接受通知：" + raidType);
+            That(RaidPanelTests.ReadWaitingChange(AntonRaidTcpTests.Until(captain, 0, 593).Body) ==
+                (false, recruit.Id, (byte?)null, 0), "四团团长收到完整候战移除，后续成员包不会被当作尾部：" + raidType);
+            That(RaidPanelTests.ReadWaitingChange(AntonRaidTcpTests.Until(recruit, 0, 593).Body) ==
+                (false, recruit.Id, (byte?)null, 0), "四团入团者收到完整候战移除：" + raidType);
             Check(captain, recruit, key, captain.Id, 2);
             Check(recruit, captain, key, captain.Id, 2);
             recruit.Send(665, Build(w => w.Write(recruit.Id)));
@@ -215,5 +231,6 @@ internal static class RaidCreateTcpTests
             Check(captain, recruit, key, captain.Id, 2);
             That(fixture.Snapshot() == saved, "四团查询、错误定位恢复及招募不写玩家资产：" + raidType);
         }
+        RaidPanelTests.RunWaitingWire();
     }
 }
