@@ -242,9 +242,12 @@ internal static class CharacterReadStorageTests
         using var held = first.BeginTransaction(IsolationLevel.ReadCommitted);
         Execute(first, held, "INSERT INTO character_title_book_slots(character_id,account,list_type,slot_index,item_uid) VALUES(@id,@account,18,2,@uid)",
             ("@id", id), ("@account", database.AccountValue(account)), ("@uid", uid));
-        var waiting = Task.Run(() =>
+        using var entered = new ManualResetEventSlim();
+        // 此夹具要观察真实SQL等待；用独立线程并确认已BEGIN，避免把线程池排队算进锁等待窗口。
+        var waiting = Task.Factory.StartNew(() =>
         {
             using var write = second.BeginTransaction(IsolationLevel.ReadCommitted);
+            entered.Set();
             try
             {
                 Execute(second, write, "INSERT INTO character_inventory_slots(character_id,account,list_type,slot_index,item_uid) VALUES(@id,@account,0,122,@uid)",
@@ -252,9 +255,10 @@ internal static class CharacterReadStorageTests
                 write.Commit(); return 0;
             }
             catch (MySqlException error) { write.Rollback(); return error.Number; }
-        });
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
         try
         {
+            TestCheck.That(entered.Wait(TimeSpan.FromSeconds(5)), "跨容器争用线程已进入真实事务");
             using var observer = database.Open(); using var observe = observer.CreateCommand();
             observe.CommandText = "SELECT count(*) FROM information_schema.INNODB_LOCK_WAITS w JOIN information_schema.INNODB_TRX t ON t.trx_id=w.requesting_trx_id WHERE t.trx_mysql_thread_id=@thread";
             AccountDatabase.Bind(observe, "@thread", ((MySqlConnection)second).ServerThread);

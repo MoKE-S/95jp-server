@@ -21,9 +21,19 @@ internal sealed partial class CharacterRepository
         creation.Validate();
         if(job>15 || grow>5) return false;
         using var db=database.Open();
-        try {CheckPvpPrivateCreation(db,null,owner.Account,job,grow,creation);return true;}
-        catch(InvalidOperationException) {return false;}
+
+        var result = CanCreatePvpPrivateInTransaction(db, null, owner, job, grow, creation);
+        return result;
     });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal bool CanCreatePvpPrivateInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, AccountOwners.Lease owner, byte job, byte grow, PvpPrivateCharacterCreation creation)
+    {
+        creation.Validate();
+        if(job>15 || grow>5) return false;
+        try {CheckPvpPrivateCreation(db,tx,owner.Account,job,grow,creation);return true;}
+        catch(InvalidOperationException) {return false;}
+    }
 
     static void CheckPvpPrivateCreation(DbConnection db,DbTransaction transaction,string account,NewCharacter character)
     {
@@ -70,18 +80,30 @@ internal sealed partial class CharacterRepository
             throw new InvalidOperationException("非决斗专用角色不可转换");
         using var db = database.Open();
         using var tx = db.BeginTransaction();
+
+        var result = ConvertPvpPrivateToNormalInTransaction(db, tx, out bool commit, owner, expected);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal Character ConvertPvpPrivateToNormalInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected)
+    {
+        commit = false;
+        if (!expected.IsPvpPrivate)
+            throw new InvalidOperationException("非决斗专用角色不可转换");
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
-        cmd.Parameters.AddWithValue("$account", owner.Account);
-        cmd.Parameters.AddWithValue("$id", expected.Id);
-        cmd.Parameters.AddWithValue("$rev", expected.Revision);
-        cmd.CommandText = "UPDATE account_pvp_private_characters SET character_id=NULL WHERE account=$account AND character_id=$id";
+        GuildBind(cmd, "@account", owner.Account);
+        GuildBind(cmd, "@id", expected.Id);
+        GuildBind(cmd, "@rev", expected.Revision);
+        cmd.CommandText = "UPDATE account_pvp_private_characters SET character_id=NULL WHERE account=@account AND character_id=@id";
         if (cmd.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("决斗专用角色身份不存在或已转换");
-        cmd.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$rev";
+        cmd.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@rev";
         if (cmd.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("角色版本不匹配");
-        tx.Commit();
+        commit = true;
         return expected with { PvpPrivate = null, Revision = checked(expected.Revision + 1) };
-    });
+    }
 }

@@ -12,29 +12,45 @@ internal sealed partial class CharacterRepository : IPvpTotalTeamStore
     public bool IsPvpTotalTeamNameTaken(AccountOwners.Lease owner, string name) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var query = db.CreateCommand();
-        query.CommandText = "SELECT EXISTS(SELECT 1 FROM account_pvp_total_teams WHERE name=$name AND account<>$account)";
-        query.Parameters.AddWithValue("$name", name);
-        query.Parameters.AddWithValue("$account", owner.Account);
-        return query.ExecuteScalar() is 1L;
+
+        var result = IsPvpTotalTeamNameTakenInTransaction(db, null, owner, name);
+        return result;
     });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal bool IsPvpTotalTeamNameTakenInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, AccountOwners.Lease owner, string name)
+    {
+        using var query = db.CreateCommand(); query.Transaction = tx;
+        query.CommandText = "SELECT EXISTS(SELECT 1 FROM account_pvp_total_teams WHERE name=@name AND account<>@account)";
+        GuildBind(query, "@name", name);
+        GuildBind(query, "@account", owner.Account);
+        return Convert.ToInt64(query.ExecuteScalar()) == 1;
+    }
 
     public PvpTotalTeam? ReadPvpTotalTeam(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();
-        return ReadPvpTotalTeam(db, null, owner.Account);
+
+        var result = ReadPvpTotalTeamInTransaction(db, null, owner);
+        return result;
     });
 
-    static PvpTotalTeam? ReadPvpTotalTeam(SqliteConnection db, SqliteTransaction? tx, string account)
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal PvpTotalTeam? ReadPvpTotalTeamInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, AccountOwners.Lease owner)
+    {
+        return ReadPvpTotalTeam(db, tx, owner.Account);
+    }
+
+    static PvpTotalTeam? ReadPvpTotalTeam(DbConnection db, DbTransaction? tx, string account)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = "SELECT team_id,revision,name,first_id,second_id,third_id FROM account_pvp_total_teams WHERE account=$account";
-        query.Parameters.AddWithValue("$account", account);
+        query.CommandText = "SELECT team_id,revision,name,first_id,second_id,third_id FROM account_pvp_total_teams WHERE account=@account";
+        GuildBind(query, "@account", account);
         using var reader = query.ExecuteReader();
         if (!reader.Read()) return null;
         ushort? Character(int at) => reader.IsDBNull(at) ? null : checked((ushort)reader.GetInt32(at));
-        return new(Guid.ParseExact(reader.GetString(0), "N"), reader.GetInt64(1), reader.GetString(2),
+        return new(Guid.ParseExact(DirectoryName(reader, 0), "N"), reader.GetInt64(1), DirectoryName(reader, 2),
             [Character(3), Character(4), Character(5)]);
     }
 
@@ -50,49 +66,65 @@ internal sealed partial class CharacterRepository : IPvpTotalTeamStore
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.SavePvpTotalTeam");
         using var tx = write.Transaction;
+
+        var result = SavePvpTotalTeamInTransaction(db, tx, out bool commit, owner, expected, desired, characters);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal PvpTotalTeam? SavePvpTotalTeamInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, PvpTotalTeam? expected, PvpTotalTeam desired, ImmutableArray<CharacterRosterEntry> characters)
+    {
+        commit = false;
+        if (desired.Id == Guid.Empty || !PvpTotalTeam.ValidName(desired.Name) || !desired.Complete ||
+            desired.Characters.Distinct().Count() != 3 || characters.IsDefault || characters.Length != 3 ||
+            !desired.Characters.SequenceEqual(characters.Select(row => (ushort?)row.Id)) ||
+            desired.Revision != (expected?.Revision ?? 0) ||
+            expected is not null && (desired.Id != expected.Id || desired.Name != expected.Name))
+            throw new InvalidOperationException("总力编队规划身份无效");
         var current = ReadPvpTotalTeam(db, tx, owner.Account);
         if (expected is null ? current is not null : current is null || !current.SameLineup(expected))
             throw new InvalidOperationException("总力编队版本已变化");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", owner.Account);
+        GuildBind(command, "@account", owner.Account);
         // 名册只读身份在同一提交事务内复验，不能把角色换槽或改名后的旧索引保存成新角色。
-        command.CommandText = "SELECT slot,name,job,grow_type,level FROM characters WHERE account=$account AND id=$id";
-        var id = command.Parameters.Add("$id", SqliteType.Integer);
+        command.CommandText = "SELECT slot,name,job,grow_type,level FROM characters WHERE account=@account AND id=@id";
+        var id = IntegerParameter(command, "@id");
         foreach (var character in characters)
         {
             id.Value = character.Id;
             using var reader = command.ExecuteReader();
-            if (!reader.Read() || reader.GetInt32(0) != character.Slot || reader.GetString(1) != character.Name ||
+            if (!reader.Read() || reader.GetInt32(0) != character.Slot || DirectoryName(reader, 1) != character.Name ||
                 reader.GetInt32(2) != character.Job || reader.GetInt32(3) != character.GrowType || reader.GetInt32(4) != character.Level)
                 throw new InvalidOperationException("总力编队角色归属、身份或资格已变化");
         }
         if (current is not null && current.Characters.SequenceEqual(desired.Characters))
         {
-            tx.Commit();
+            commit = true;
             return current;
         }
-        command.Parameters.AddWithValue("$name", desired.Name);
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM account_pvp_total_teams WHERE name=$name AND account<>$account)";
-        if (command.ExecuteScalar() is 1L) return null;
-        command.Parameters.AddWithValue("$team", desired.Id.ToString("N"));
+        GuildBind(command, "@name", desired.Name);
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM account_pvp_total_teams WHERE name=@name AND account<>@account)";
+        if (Convert.ToInt64(command.ExecuteScalar()) == 1) return null;
+        GuildBind(command, "@team", desired.Id.ToString("N"));
         long revision = checked(desired.Revision + 1);
-        command.Parameters.AddWithValue("$revision", revision);
-        command.Parameters.AddWithValue("$before", desired.Revision);
-        command.Parameters.AddWithValue("$first", desired.Characters[0]!.Value);
-        command.Parameters.AddWithValue("$second", desired.Characters[1]!.Value);
-        command.Parameters.AddWithValue("$third", desired.Characters[2]!.Value);
-        command.CommandText = """
+        GuildBind(command, "@revision", revision);
+        GuildBind(command, "@before", desired.Revision);
+        GuildBind(command, "@first", desired.Characters[0]!.Value);
+        GuildBind(command, "@second", desired.Characters[1]!.Value);
+        GuildBind(command, "@third", desired.Characters[2]!.Value);
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO account_pvp_total_teams(account,team_id,revision,name,first_id,second_id,third_id)
-            VALUES($account,$team,$revision,$name,$first,$second,$third)
+            VALUES(@account,@team,@revision,@name,@first,@second,@third)
             ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,
                 first_id=excluded.first_id,second_id=excluded.second_id,third_id=excluded.third_id
-            WHERE account_pvp_total_teams.team_id=$team AND account_pvp_total_teams.revision=$before
-            """;
+            WHERE account_pvp_total_teams.team_id=@team AND account_pvp_total_teams.revision=@before
+            """ : "UPDATE account_pvp_total_teams SET revision=@revision, first_id=@first,second_id=@second,third_id=@third WHERE account=@account AND (account_pvp_total_teams.team_id=@team AND account_pvp_total_teams.revision=@before); INSERT INTO account_pvp_total_teams(account,team_id,revision,name,first_id,second_id,third_id) SELECT @account,@team,@revision,@name,@first,@second,@third WHERE NOT EXISTS(SELECT 1 FROM account_pvp_total_teams WHERE account=@account)");
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("总力编队提交冲突");
-        tx.Commit();
+        commit = true;
         return desired with { Revision = revision };
-    });
+    }
 
     static void RemovePvpTotalCharacter(DbConnection db, DbTransaction tx, string account, ushort character)
     {

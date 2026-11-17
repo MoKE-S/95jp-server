@@ -11,24 +11,24 @@ namespace DfoServer.Persistence;
 /// <summary>
 /// 拍卖行挂牌表的 SQL。只负责插入、按条件分页查询与计数：分页大小、排除自己、价格展示等业务规则在
 /// <see cref="AuctionService"/>；本类不解释 item_entry 的字段，也不构造包体。
-/// 复用 <see cref="SqliteGameDatabase"/> 建立的连接设置，不另建连接字符串或数据库文件。
+/// 路径构造复用SQLite设置；显式 <see cref="AccountDatabase"/> 构造使用对应provider，不暗开另一数据库。
 ///
 /// <see cref="IAuctionListingStore"/> 的实现方是 <see cref="CharacterRepository"/>：上架提交要与背包扣减
 /// 共用同一个写事务，而写背包的唯一实现入口在角色仓储。本类因此只提供 SQL 与单行插入入口，
 /// 不自己实现那份合同（否则两个仓储会互相构造）。
 /// </summary>
-internal sealed class AuctionListingRepository(string path)
+internal sealed class AuctionListingRepository(AccountDatabase database)
 {
     // state 放在最后：只读路径的字段位置因此与之前完全一致，取消上架（CMD 184）需要它来判「仍在售」。
     const string Columns = "listing_id,seller_character_id,seller_name,item_template_id,item_kind,item_count,item_entry," +
         "starting_price,buyout_price,current_bid,posted_at_unix,expires_at_unix,state,deposit_gold,custody_source,price_currency";
 
-    readonly SqliteGameDatabase database = new(path);
+    public AuctionListingRepository(string path) : this(new SqliteAccountDatabase(path)) { }
 
         public AuctionSearchPage Search(AuctionSearchFilter filter, long now, int offset, int limit)
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
         var result = Search(db, tx, filter, now, offset, limit);
         tx.Commit(); return result;
     }
@@ -194,7 +194,7 @@ internal sealed class AuctionListingRepository(string path)
         if (listings.IsDefaultOrEmpty)
             return;
         using var db = database.Open();
-        using var write = db.BeginWrite("AuctionListingRepository.InsertListings");
+        using var write = database.BeginWrite(db, "AuctionListingRepository.InsertListings");
         using var tx = write.Transaction;
         // 一条挂牌一行，整批一次提交：种子要么全在要么全不在，不留半批数据。
         // 任一行非法 → 抛异常 → 事务未提交 → 已插入的行全部回滚。
@@ -293,7 +293,7 @@ internal sealed class AuctionListingRepository(string path)
     static AuctionListing Read(DbDataReader reader) => new(
         checked((int)reader.GetInt64(0)),
         reader.IsDBNull(1) ? null : reader.GetInt64(1),
-        reader.GetString(2),
+        reader.GetValue(2) is byte[] name ? new System.Text.UTF8Encoding(false, true).GetString(name) : reader.GetString(2),
         checked((int)reader.GetInt64(3)),
         checked((byte)reader.GetInt32(4)),
         checked((int)reader.GetInt64(5)),
