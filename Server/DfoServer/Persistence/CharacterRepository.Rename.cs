@@ -1,5 +1,6 @@
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
+using System.Data.Common;
 using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
@@ -15,23 +16,28 @@ internal sealed partial class CharacterRepository : ICharacterRenamer
         using (var write = db.BeginWrite("CharacterRepository.Rename"))
         using (var tx = write.Transaction)
         {
-            using var command = db.CreateCommand();
-            command.Transaction = tx;
-            command.Parameters.AddWithValue("$id", expected.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$old", expected.Name);
-            command.Parameters.AddWithValue("$new", newName);
-            command.Parameters.AddWithValue("$revision", expected.Revision);
-            command.CommandText = "UPDATE characters SET name=$new,revision=revision+1 WHERE id=$id AND account=$account AND name=$old AND revision=$revision";
-            int changed;
-            try { changed = command.ExecuteNonQuery(); }
-            catch (SqliteException ex) when (ex.SqliteErrorCode == 19) { throw new InvalidDataException("角色名已被占用"); }
-            if (changed != 1) throw new InvalidOperationException("角色 revision 或名称已变化，请重试");
-            command.CommandText = "UPDATE auction_listings SET seller_name=$new WHERE seller_character_id=$id";
-            command.ExecuteNonQuery();
-            RecordFormerName(db, tx, owner, expected, newName);
+            RenameInTransaction(db, tx, owner, expected, newName);
             tx.Commit();
         }
         return LoadCharacter(owner, expected.Slot);
     });
+
+    internal Character RenameInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected, string newName)
+    {
+        if (!CharacterName.IsValid(newName)) throw new InvalidDataException("新角色名无效");
+        using var command = db.CreateCommand(); command.Transaction = tx;
+        GuildBind(command, "@id", expected.Id); GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@old", expected.Name); GuildBind(command, "@new", newName); GuildBind(command, "@revision", expected.Revision);
+        command.CommandText = db is SqliteConnection
+            ? "UPDATE characters SET name=@new,revision=revision+1 WHERE id=@id AND account=@account AND name=@old AND revision=@revision"
+            : "UPDATE characters SET name=@new,revision=revision+1 WHERE id=@id AND account=@account AND __r95_name_key=" + CharacterDirectorySchema.NameKey("@old") + " AND revision=@revision";
+        int changed;
+        try { changed = command.ExecuteNonQuery(); }
+        catch (DbException error) when (GuildConstraint(error)) { throw new InvalidDataException("角色名已被占用"); }
+        if (changed != 1) throw new InvalidOperationException("角色 revision 或名称已变化，请重试");
+        command.CommandText = "UPDATE auction_listings SET seller_name=@new WHERE seller_character_id=@id";
+        command.ExecuteNonQuery();
+        RecordFormerName(db, tx, owner, expected, newName);
+        return Require(db, tx, owner.Account, newName);
+    }
 }

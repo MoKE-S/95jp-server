@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -15,6 +16,17 @@ internal sealed partial class CharacterRepository : ICharacterCopyStore
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.CopyCharacter");
         using var tx = write.Transaction;
+
+        var result = CopyCharacterInTransaction(db, tx, out bool commit, owner, request);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal Character CopyCharacterInTransaction(DbConnection db, DbTransaction tx, out bool commit, AccountOwners.Lease owner, CharacterCopyRequest request)
+    {
+        commit = false;
+        if (!CharacterName.IsValid(request.NewName)) throw new InvalidDataException("新角色名不符合游戏命名规则");
         CheckCopySchema(db, tx);
         var source = Require(db, tx, owner.Account, request.SourceName);
         if (source.Id != request.SourceId || source.Revision != request.Revision)
@@ -24,28 +36,28 @@ internal sealed partial class CharacterRepository : ICharacterCopyStore
         var slots = new bool[source.Inventory.AccountWallet.CharacterSlotCapacity];
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$name", request.NewName);
-        command.CommandText = "SELECT count(*) FROM characters WHERE name=$name";
-        if ((long)command.ExecuteScalar()! != 0) throw new InvalidDataException("这个角色名已被使用，请更换名字");
-        command.CommandText = "SELECT slot FROM characters WHERE account=$account";
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@name", request.NewName);
+        command.CommandText = db is SqliteConnection ? "SELECT count(*) FROM characters WHERE name=@name" : "SELECT count(*) FROM characters WHERE __r95_name_key=" + CharacterDirectorySchema.NameKey("@name");
+        if (Convert.ToInt64(command.ExecuteScalar()) != 0) throw new InvalidDataException("这个角色名已被使用，请更换名字");
+        command.CommandText = "SELECT slot FROM characters WHERE account=@account";
         using (var reader = command.ExecuteReader())
             while (reader.Read()) slots[reader.GetInt32(0)] = true;
         int slot = Array.FindIndex(slots, occupied => !occupied);
         if (slot < 0) throw new InvalidDataException("本账号没有空角色位置，请先扩展角色栏或腾出位置");
-        command.Parameters.AddWithValue("$source", source.Id);
-        command.Parameters.AddWithValue("$slot", slot);
+        GuildBind(command, "@source", source.Id);
+        GuildBind(command, "@slot", slot);
         Bind(command, "copy", request.Room);
         Bind(command, "copyReturn", request.Return);
         var overrides = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["name"] = "$name", ["slot"] = "$slot", ["blacklist_count"] = "0", ["inventory_items_revision"] = "0",
-            ["town"] = "$copytown", ["area"] = "$copyarea", ["x"] = "$copyx", ["y"] = "$copyy", ["direction"] = "$copydirection",
-            ["return_town"] = "$copyReturntown", ["return_area"] = "$copyReturnarea", ["return_x"] = "$copyReturnx",
-            ["return_y"] = "$copyReturny", ["return_direction"] = "$copyReturndirection"
+            ["name"] = "@name", ["slot"] = "@slot", ["blacklist_count"] = "0", ["inventory_items_revision"] = "0",
+            ["town"] = "@copytown", ["area"] = "@copyarea", ["x"] = "@copyx", ["y"] = "@copyy", ["direction"] = "@copydirection",
+            ["return_town"] = "@copyReturntown", ["return_area"] = "@copyReturnarea", ["return_x"] = "@copyReturnx",
+            ["return_y"] = "@copyReturny", ["return_direction"] = "@copyReturndirection"
         };
         var columns = CopyCharacterColumns.Where(column => column != "id").ToArray();
-        command.CommandText = $"INSERT INTO characters({string.Join(',', columns)}) SELECT {string.Join(',', columns.Select(column => overrides.GetValueOrDefault(column, column)))} FROM characters WHERE id=$source AND account=$account RETURNING id";
+        command.CommandText = $"INSERT INTO characters({string.Join(',', columns)}) SELECT {string.Join(',', columns.Select(column => overrides.GetValueOrDefault(column, column)))} FROM characters WHERE id=@source AND account=@account RETURNING id";
         ushort id = checked((ushort)(long)(command.ExecuteScalar() ?? throw new InvalidOperationException("未创建新角色")));
 
         // 账号共享容器仍使用原实例；仅为本角色实际持有的物品分配全新 UID。
@@ -88,9 +100,9 @@ internal sealed partial class CharacterRepository : ICharacterCopyStore
         var emptyWallet = before with { Gold = 0, ReviveCoins = 0, WinPoints = 0 };
         final = WriteWallet(db, tx, owner, id, new(emptyWallet, final, "gm_character_copy"), final);
         // 此处只写新角色的可见状态；不触发共享钱包、账号材料或旧角色 revision。
-        command.Parameters.AddWithValue("$target", id);
-        command.Parameters.AddWithValue("$presets", JsonSerializer.Serialize(final.AvatarPresets));
-        command.CommandText = "UPDATE characters SET avatar_preset_state=$presets WHERE id=$target AND account=$account";
+        GuildBind(command, "@target", id);
+        GuildBind(command, "@presets", JsonSerializer.Serialize(final.AvatarPresets));
+        command.CommandText = "UPDATE characters SET avatar_preset_state=@presets WHERE id=@target AND account=@account";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("新角色所有权发生变化");
         CopyCharacterRows(db, tx, source, id, owner.Account, uidMap);
         var copied = Require(db, tx, owner.Account, request.NewName);
@@ -98,7 +110,7 @@ internal sealed partial class CharacterRepository : ICharacterCopyStore
         if (copied.Id != id || copied.Slot != slot || copied.Guild is not null || copied.Marriage is not null ||
             copied.Inventory.Items.Where(item => item.Position.List is not (InventoryListType.AccountCargo or InventoryListType.AccountCommon)).Any(item => !uidMap.ContainsValue(item.Uid)))
             throw new InvalidDataException("复制后的角色身份或物品引用未通过验证，已取消本次复制");
-        tx.Commit();
+        commit = true;
         return copied;
-    });
+    }
 }

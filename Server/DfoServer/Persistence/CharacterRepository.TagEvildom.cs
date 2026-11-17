@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.TagEvildom;
@@ -79,15 +80,15 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
         return new(configuration, used, protectedMembers.ToImmutable()) { Mode = mode };
     }
 
-    static TagEvildomConfiguration ReadTagEvildomConfiguration(SqliteConnection db, SqliteTransaction? tx, string account)
+    static TagEvildomConfiguration ReadTagEvildomConfiguration(DbConnection db, DbTransaction? tx, string account)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
             SELECT revision,selected_team,first0,second0,first1,second1,first2,second2
-            FROM account_tag_evildom_configuration WHERE account=$account
+            FROM account_tag_evildom_configuration WHERE account=@account
             """;
-        command.Parameters.AddWithValue("$account", account);
+        GuildBind(command, "@account", account);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return TagEvildomConfiguration.Empty;
         var teams = ImmutableArray.CreateBuilder<TagEvildomTeam>(3);
@@ -152,34 +153,34 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
             throw new InvalidOperationException("再战魔界编队配置已变化");
     }
 
-    static TagEvildomConfiguration WriteTagEvildomConfiguration(SqliteConnection db, SqliteTransaction tx, string account,
+    static TagEvildomConfiguration WriteTagEvildomConfiguration(DbConnection db, DbTransaction tx, string account,
         TagEvildomConfiguration expected, TagEvildomConfiguration desired)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = """
+        command.CommandText = (db is SqliteConnection ? """
             INSERT INTO account_tag_evildom_configuration(account,revision,selected_team,first0,second0,first1,second1,first2,second2)
-            VALUES($account,$revision,$selected,$first0,$second0,$first1,$second1,$first2,$second2)
+            VALUES(@account,@revision,@selected,@first0,@second0,@first1,@second1,@first2,@second2)
             ON CONFLICT(account) DO UPDATE SET revision=excluded.revision,selected_team=excluded.selected_team,
               first0=excluded.first0,second0=excluded.second0,first1=excluded.first1,second1=excluded.second1,
               first2=excluded.first2,second2=excluded.second2
-            WHERE account_tag_evildom_configuration.revision=$before
-            """;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$revision", checked(expected.Revision + 1));
-        command.Parameters.AddWithValue("$before", expected.Revision);
-        command.Parameters.AddWithValue("$selected", desired.SelectedTeam);
+            WHERE account_tag_evildom_configuration.revision=@before
+            """ : "UPDATE account_tag_evildom_configuration SET revision=@revision,selected_team=@selected, first0=@first0,second0=@second0,first1=@first1,second1=@second1, first2=@first2,second2=@second2 WHERE account=@account AND (account_tag_evildom_configuration.revision=@before); INSERT INTO account_tag_evildom_configuration(account,revision,selected_team,first0,second0,first1,second1,first2,second2) SELECT @account,@revision,@selected,@first0,@second0,@first1,@second1,@first2,@second2 WHERE NOT EXISTS(SELECT 1 FROM account_tag_evildom_configuration WHERE account=@account)");
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@revision", checked(expected.Revision + 1));
+        GuildBind(command, "@before", expected.Revision);
+        GuildBind(command, "@selected", desired.SelectedTeam);
         for (int index = 0; index < 3; index++)
         {
-            command.Parameters.AddWithValue("$first" + index, desired.Teams[index].First);
-            command.Parameters.AddWithValue("$second" + index, desired.Teams[index].Second);
+            GuildBind(command, "@first" + index, desired.Teams[index].First);
+            GuildBind(command, "@second" + index, desired.Teams[index].Second);
         }
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("再战魔界配置提交冲突");
         return desired with { Revision = expected.Revision + 1 };
     }
 
     // 删角在原删除事务里清理整支双角色队伍；旧列表索引或复用槽位不能指向新角色。
-    static void RemoveTagEvildomCharacter(SqliteConnection db, SqliteTransaction tx, string account, ushort character)
+    static void RemoveTagEvildomCharacter(DbConnection db, DbTransaction tx, string account, ushort character)
     {
         var current = ReadTagEvildomConfiguration(db, tx, account);
         if (!current.Teams.Any(team => team.Contains(character))) return;

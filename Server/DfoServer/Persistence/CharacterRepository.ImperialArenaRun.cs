@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
@@ -185,14 +186,14 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
     });
 
     // 困难每回合先保存完整附件和本日资格；终局一次投递，断线可由后续owner恢复。
-    ClearRewardDelivery? CompleteImperialArenaRun(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, string instance)
+    ClearRewardDelivery? CompleteImperialArenaRun(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, string instance)
     {
         string account = owner.Account;
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$instance", instance);
-        command.CommandText = "SELECT first,admitted_at FROM account_imperial_arena_runs WHERE account=$account AND instance_id=$instance AND mode=2 AND closed=0";
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@instance", instance);
+        command.CommandText = "SELECT first,admitted_at FROM account_imperial_arena_runs WHERE account=@account AND instance_id=@instance AND mode=2 AND closed=0";
         ushort first;
         long created;
         using (var run = command.ExecuteReader())
@@ -200,11 +201,11 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
             if (!run.Read()) return null;
             first = checked((ushort)run.GetInt32(0)); created = run.GetInt64(1);
         }
-        command.CommandText = "SELECT reward_json FROM account_imperial_arena_rewards WHERE account=$account AND instance_id=$instance AND mail_id=0 ORDER BY monster";
+        command.CommandText = "SELECT reward_json FROM account_imperial_arena_rewards WHERE account=@account AND instance_id=@instance AND mail_id=0 ORDER BY monster";
         var items = new List<InventoryItem>();
         using (var rewards = command.ExecuteReader()) while (rewards.Read())
         {
-            using var content = JsonDocument.Parse(rewards.GetString(0));
+            using var content = JsonDocument.Parse(DirectoryName(rewards, 0));
             foreach (var element in content.RootElement.GetProperty("Items").EnumerateArray())
             {
                 var item = element.Deserialize<InventoryItem>() ?? throw new InvalidDataException("帝国困难冻结附件为空");
@@ -220,11 +221,11 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
             if (recipient is null || recipient.Account != account) throw new InvalidOperationException("帝国困难固定收件人已不存在");
             delivered = GrantClearRewardInTransaction(db, tx, owner, first, items,
                 "imperial-arena:" + instance + ":hard-final", "帝国竞技场", created);
-            command.Parameters.AddWithValue("$mail", delivered.MailId);
-            command.CommandText = "UPDATE account_imperial_arena_rewards SET mail_id=$mail WHERE account=$account AND instance_id=$instance AND mail_id=0";
+            GuildBind(command, "@mail", delivered.MailId);
+            command.CommandText = "UPDATE account_imperial_arena_rewards SET mail_id=@mail WHERE account=@account AND instance_id=@instance AND mail_id=0";
             command.ExecuteNonQuery();
         }
-        command.CommandText = "UPDATE account_imperial_arena_runs SET closed=1 WHERE account=$account AND instance_id=$instance AND mode=2 AND closed=0";
+        command.CommandText = "UPDATE account_imperial_arena_runs SET closed=1 WHERE account=@account AND instance_id=@instance AND mode=2 AND closed=0";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("帝国困难结算状态冲突");
         return delivered;
     }

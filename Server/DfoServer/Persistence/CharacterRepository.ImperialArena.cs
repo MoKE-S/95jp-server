@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -202,19 +203,19 @@ internal sealed partial class CharacterRepository : IImperialArenaStore
         if (command.ExecuteScalar() is not 2L) throw new InvalidOperationException("帝国竞技场购券编队资格已失效");
     }
 
-    void RemoveImperialArenaCharacter(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, ushort character)
+    void RemoveImperialArenaCharacter(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, ushort character)
     {
         string account = owner.Account;
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$id", character);
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@id", character);
         // 先结清固定收件人的冻结奖励，再沿删角既有规则清邮箱；账号日资格和周成绩继续保留。
-        command.CommandText = "SELECT instance_id FROM account_imperial_arena_runs WHERE account=$account AND first=$id AND mode=2 AND closed=0";
+        command.CommandText = "SELECT instance_id FROM account_imperial_arena_runs WHERE account=@account AND first=@id AND mode=2 AND closed=0";
         var pending = new List<string>();
-        using (var reader = command.ExecuteReader()) while (reader.Read()) pending.Add(reader.GetString(0));
+        using (var reader = command.ExecuteReader()) while (reader.Read()) pending.Add(DirectoryName(reader, 0));
         foreach (var instance in pending) CompleteImperialArenaRun(db, tx, owner, instance);
-        command.CommandText = "UPDATE account_imperial_arena_configuration SET first=0,second=0,revision=revision+1 WHERE account=$account AND (first=$id OR second=$id)";
+        command.CommandText = "UPDATE account_imperial_arena_configuration SET first=0,second=0,revision=revision+1 WHERE account=@account AND (first=@id OR second=@id)";
         command.ExecuteNonQuery();
     }
 }

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -93,19 +94,19 @@ internal sealed partial class CharacterRepository : IPvpTotalTeamStore
         return desired with { Revision = revision };
     });
 
-    static void RemovePvpTotalCharacter(SqliteConnection db, SqliteTransaction tx, string account, ushort character)
+    static void RemovePvpTotalCharacter(DbConnection db, DbTransaction tx, string account, ushort character)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """
             UPDATE account_pvp_total_teams SET revision=revision+1,
-                first_id=CASE WHEN first_id=$id THEN NULL ELSE first_id END,
-                second_id=CASE WHEN second_id=$id THEN NULL ELSE second_id END,
-                third_id=CASE WHEN third_id=$id THEN NULL ELSE third_id END
-            WHERE account=$account AND (first_id=$id OR second_id=$id OR third_id=$id)
+                first_id=CASE WHEN first_id=@id THEN NULL ELSE first_id END,
+                second_id=CASE WHEN second_id=@id THEN NULL ELSE second_id END,
+                third_id=CASE WHEN third_id=@id THEN NULL ELSE third_id END
+            WHERE account=@account AND (first_id=@id OR second_id=@id OR third_id=@id)
             """;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$id", character);
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@id", character);
         command.ExecuteNonQuery();
     }
 }

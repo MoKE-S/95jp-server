@@ -4,9 +4,9 @@
 
 MariaDB任务分支为`server-MariaDB`。SQLite主开发分支为`server-master-sqlite`；读取远端实际ref后固定每次同步输入，保留各自提交历史。
 
-本页约束[MariaDB迁移设计](MariaDB迁移设计.md)实现后的持续维护，当前只有账号、角色目录和任务/技能进度、领奖记录、角色附属状态及学习/契约及钱包/材料的隔离候选，尚无完整MariaDB游戏运行候选。保留上游Git历史、SQLite迁移编号和领域/协议语义；MariaDB改动集中于Persistence装配、显式方言、物理schema及工具，减少后续上游合并冲突。
+本页约束[MariaDB迁移设计](MariaDB迁移设计.md)的持续维护。当前已有完整215静态映射及多批事务参与者，尚无完整MariaDB游戏运行候选。保留上游Git历史、SQLite迁移编号和领域/协议语义；MariaDB改动集中于Persistence装配、显式方言、物理schema及工具，减少后续上游合并冲突。
 
-用户主开发分支为`codex/r95-17-party-handshake`；MariaDB专项沿独立分支开发，按下述方法同步具体提交，专项适配不自动回写主开发分支或触发部署。
+用户主开发分支为`server-master-sqlite`；MariaDB专项沿独立分支开发，按下述方法同步具体提交，专项适配不自动回写主开发分支或触发部署。
 
 ## 三份身份与一个同步清单
 

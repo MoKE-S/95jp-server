@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -202,20 +203,36 @@ internal sealed partial class CharacterRepository
         "quest_eligibility_mail_dispatches",
     };
 
-    static string[] CopyColumns(SqliteConnection db, SqliteTransaction tx, string table)
+    static string[] CopyColumns(DbConnection db, DbTransaction tx, string table)
     {
+        if (db is not SqliteConnection)
+        {
+            using var metadata = db.CreateCommand(); metadata.Transaction = tx;
+            metadata.CommandText = "SELECT COLUMN_NAME,EXTRA FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=@table ORDER BY ORDINAL_POSITION";
+            DirectoryBind(metadata, "@table", table);
+            using var columns = metadata.ExecuteReader(); var visible = new List<string>();
+            while (columns.Read())
+            {
+                string name = columns.GetString(0), extra = columns.GetString(1);
+                if (name == "__r95_rowid" && extra.Contains("auto_increment", StringComparison.OrdinalIgnoreCase)) continue;
+                if (CopyPhysicalGeneratedColumns.Contains(name) && extra.Contains("GENERATED", StringComparison.OrdinalIgnoreCase)) continue;
+                visible.Add(name);
+            }
+            return visible.ToArray();
+        }
         using var command = db.CreateCommand(); command.Transaction = tx;
         command.CommandText = $"PRAGMA table_info(\"{table.Replace("\"", "\"\"")}\")";
         using var reader = command.ExecuteReader(); var result = new List<string>();
-        while (reader.Read()) result.Add(reader.GetString(1));
+        while (reader.Read()) result.Add(DirectoryName(reader, 1));
         return result.ToArray();
     }
 
-    static void CheckCopySchema(SqliteConnection db, SqliteTransaction tx)
+    static void CheckCopySchema(DbConnection db, DbTransaction tx)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.CommandText = "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'";
-        var names = new List<string>(); using (var reader = command.ExecuteReader()) while (reader.Read()) names.Add(reader.GetString(0));
+        command.CommandText = db is SqliteConnection ? "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'" :
+            "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_TYPE='BASE TABLE'";
+        var names = new List<string>(); using (var reader = command.ExecuteReader()) while (reader.Read()) names.Add(DirectoryName(reader, 0));
         var specs = CopyTables.ToDictionary(table => table.Name, StringComparer.Ordinal);
         string[] ownerFields = ["character_id", "charac_no", "scope_character_id", "owner_character_id", "recipient_id", "sender_id", "master_character_id", "first_id", "second_id", "third_id", "owner_id", "target_id", "seller_character_id", "current_bidder_character_id"];
         foreach (string table in names)

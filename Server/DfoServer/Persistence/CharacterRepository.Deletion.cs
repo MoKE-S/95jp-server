@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
 using DfoServer.Game.Characters;
@@ -55,26 +56,36 @@ internal sealed partial class CharacterRepository
     public CharacterDeletion LoadDeletionTarget(AccountOwners.Lease owner, ushort slot) => owner.Execute(() =>
     {
         using var db = database.Open();
-        return ReadDeletionTarget(db, null, owner.Account, slot);
+
+        var result = LoadDeletionTargetInTransaction(db, null, owner, slot);
+        return result;
     });
 
-    static CharacterDeletion ReadDeletionTarget(SqliteConnection db, SqliteTransaction? tx, string account, ushort slot)
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal CharacterDeletion LoadDeletionTargetInTransaction(DbConnection db, DbTransaction? tx, AccountOwners.Lease owner, ushort slot)
+    {
+        return ReadDeletionTarget(db, tx, owner.Account, slot);
+    }
+
+    static CharacterDeletion ReadDeletionTarget(DbConnection db, DbTransaction? tx, string account, ushort slot)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = """
-            SELECT c.id,c.slot,c.name,c.revision,EXISTS(SELECT 1 FROM account_adventure_expedition_members m WHERE m.account=$account AND m.character_id=c.id),
+        command.CommandText = db is SqliteConnection ? """
+            SELECT c.id,c.slot,c.name,c.revision,EXISTS(SELECT 1 FROM account_adventure_expedition_members m WHERE m.account=@account AND m.character_id=c.id),
               (EXISTS(SELECT 1 FROM marriage_active_members m WHERE m.character_id=c.id) OR
                EXISTS(SELECT 1 FROM marriage_records r,json_each(r.aggregate_json,'$.Wedding.Gifts') gift
                  WHERE json_extract(gift.value,'$.CharacterId')=c.id AND json_extract(gift.value,'$.Settled')=0))
-            FROM characters c WHERE c.account=$account AND c.slot=$slot
-            """;
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$slot", slot);
+            FROM characters c WHERE c.account=@account AND c.slot=@slot
+            """ : "SELECT c.id,c.slot,c.name,c.revision,EXISTS(SELECT 1 FROM account_adventure_expedition_members m WHERE m.account=@account AND m.character_id=c.id),EXISTS(SELECT 1 FROM marriage_active_members m WHERE m.character_id=c.id) FROM characters c WHERE c.account=@account AND c.slot=@slot";
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@slot", slot);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("Deletion slot absent");
-        return new(checked((ushort)reader.GetInt32(0)), checked((ushort)reader.GetInt32(1)), reader.GetString(2), reader.GetInt64(3))
+        var target = new CharacterDeletion(checked((ushort)reader.GetInt32(0)), checked((ushort)reader.GetInt32(1)), DirectoryName(reader, 2), reader.GetInt64(3))
             { AdventureBusy = reader.GetBoolean(4), MarriageBusy = reader.GetBoolean(5) };
+        reader.Close();
+        return db is not SqliteConnection && !target.MarriageBusy && HasUnsettledDeletionGift(db, tx, target.Id) ? target with { MarriageBusy = true } : target;
     }
 
     public CharacterDeletion Delete(AccountOwners.Lease owner, CharacterDeletion expected) => owner.Execute(() =>
@@ -82,6 +93,16 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var write = db.BeginWrite("CharacterRepository.Delete");
         using var tx = write.Transaction;
+
+        var result = DeleteInTransaction(db, tx, out bool commit, owner, expected);
+        if (commit) tx.Commit();
+        return result;
+    });
+
+    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
+    internal CharacterDeletion DeleteInTransaction(DbConnection db, DbTransaction tx, out bool commit, AccountOwners.Lease owner, CharacterDeletion expected)
+    {
+        commit = false;
         if (ReadDeletionTarget(db, tx, owner.Account, expected.Slot) != expected)
             throw new InvalidOperationException("Character deletion identity or revision changed");
         if (expected.AdventureBusy) throw new InvalidDataException("Character participates in an adventure expedition");
@@ -96,19 +117,19 @@ internal sealed partial class CharacterRepository
         RemovePvpTotalCharacter(db, tx, owner.Account, expected.Id);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
         command.CommandText = """
             SELECT 1 FROM guild_cargo_slots s JOIN guilds g ON g.guild_id=s.guild_id
-            WHERE g.master_character_id=$id LIMIT 1
+            WHERE g.master_character_id=@id LIMIT 1
             """;
         if (command.ExecuteScalar() is not null)
             throw new InvalidDataException("公会仓库仍有物品，不能删除会长角色");
         // 会长角色被删除时公会不能留下悬空的 master_character_id：连同该公会全部成员行一起解散。
         // 接任/转让由公会成员玩法（阶段 3）接管后再替换本策略；在此之前解散是唯一不产生悬空状态的选择。
-        command.CommandText = "DELETE FROM guild_members WHERE guild_id IN (SELECT guild_id FROM guilds WHERE master_character_id=$id)";
+        command.CommandText = "DELETE FROM guild_members WHERE guild_id IN (SELECT guild_id FROM guilds WHERE master_character_id=@id)";
         command.ExecuteNonQuery();
-        command.CommandText = "DELETE FROM guilds WHERE master_character_id=$id";
+        command.CommandText = "DELETE FROM guilds WHERE master_character_id=@id";
         command.ExecuteNonQuery();
         // 删除角色不减少账号冒险团总量：先把该角色里程净贡献折进开启经验，再由下方删除清单移除里程行。
         bool adventureChanged = false;
@@ -116,8 +137,8 @@ internal sealed partial class CharacterRepository
         {
             command.CommandText = """
                 SELECT baseline_experience,position_experience,
-                  (SELECT level FROM characters WHERE id=$id AND account=$account)
-                FROM character_adventure_credits WHERE character_id=$id AND account=$account
+                  (SELECT level FROM characters WHERE id=@id AND account=@account)
+                FROM character_adventure_credits WHERE character_id=@id AND account=@account
                 """;
             ulong baseline = 0, position = 0;
             int level = 0;
@@ -139,67 +160,67 @@ internal sealed partial class CharacterRepository
                 // 40级以下角色只有待追溯的自然经验，从未计入账号；删除时随角色一起作废，不折进开启经验。
                 decimal contribution = level < AdventureCredit.CountingLevel ? 0
                     : AdventureCredit.Value(position, cap, rate) - AdventureCredit.Value(baseline, cap, rate);
-                command.CommandText = "SELECT opening_experience FROM account_adventures WHERE account=$account";
+                command.CommandText = "SELECT opening_experience FROM account_adventures WHERE account=@account";
                 decimal opening = command.ExecuteScalar() is string text
                     ? decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture) : 0;
-                command.CommandText = "UPDATE account_adventures SET opening_experience=$opening WHERE account=$account";
-                command.Parameters.AddWithValue("$opening", (opening + contribution).ToString(System.Globalization.CultureInfo.InvariantCulture));
+                command.CommandText = "UPDATE account_adventures SET opening_experience=@opening WHERE account=@account";
+                GuildBind(command, "@opening", (opening + contribution).ToString(System.Globalization.CultureInfo.InvariantCulture));
                 command.ExecuteNonQuery();
-                command.Parameters.RemoveAt("$opening");
+                command.Parameters.RemoveAt("@opening");
                 adventureChanged = contribution != 0;
             }
         }
         foreach (string table in DeletionTables)
         {
-            command.CommandText = "DELETE FROM " + table + " WHERE character_id=$id";
+            command.CommandText = "DELETE FROM " + table + " WHERE character_id=@id";
             command.ExecuteNonQuery();
         }
         // 账号任务完成事实独立于来源角色；仅解除来源，不改派到其他角色。
-        command.CommandText = "UPDATE account_completed_quests SET character_id=NULL WHERE account=$account AND character_id=$id";
+        command.CommandText = "UPDATE account_completed_quests SET character_id=NULL WHERE account=@account AND character_id=@id";
         command.ExecuteNonQuery();
-        command.CommandText = "UPDATE account_adventure_receipts SET character_id=NULL WHERE account=$account AND character_id=$id";
+        command.CommandText = "UPDATE account_adventure_receipts SET character_id=NULL WHERE account=@account AND character_id=@id";
         command.ExecuteNonQuery();
-        command.CommandText = "UPDATE account_adventure_representatives SET character_id=NULL WHERE account=$account AND character_id=$id";
+        command.CommandText = "UPDATE account_adventure_representatives SET character_id=NULL WHERE account=@account AND character_id=@id";
         if (command.ExecuteNonQuery() != 0 || adventureChanged)
         {
-            command.CommandText = "UPDATE account_adventures SET revision=revision+1 WHERE account=$account";
+            command.CommandText = "UPDATE account_adventures SET revision=revision+1 WHERE account=@account";
             command.ExecuteNonQuery();
         }
-        command.CommandText = "DELETE FROM shop_purchase_counts WHERE account=$account AND character_id=$id";
+        command.CommandText = "DELETE FROM shop_purchase_counts WHERE account=@account AND character_id=@id";
         command.ExecuteNonQuery();
-        command.CommandText = "DELETE FROM item_purchase_counts WHERE account=$account AND character_id=$id";
+        command.CommandText = "DELETE FROM item_purchase_counts WHERE account=@account AND character_id=@id";
         command.ExecuteNonQuery();
         // 发给其他角色的邮件保留发送者快照；本角色收件邮箱连同历史和托管资产一并清理。
-        command.CommandText = "DELETE FROM auction_gold_deliveries WHERE recipient_id=$id AND recipient_account=$account";
+        command.CommandText = "DELETE FROM auction_gold_deliveries WHERE recipient_id=@id AND recipient_account=@account";
         command.ExecuteNonQuery();
-        command.CommandText = "DELETE FROM mailbox_audit_log WHERE mail_id IN (SELECT mail_id FROM mailbox_messages WHERE recipient_id=$id AND recipient_account=$account)";
+        command.CommandText = "DELETE FROM mailbox_audit_log WHERE mail_id IN (SELECT mail_id FROM mailbox_messages WHERE recipient_id=@id AND recipient_account=@account)";
         command.ExecuteNonQuery();
-        command.CommandText = "DELETE FROM mailbox_attachments WHERE mail_id IN (SELECT mail_id FROM mailbox_messages WHERE recipient_id=$id AND recipient_account=$account)";
+        command.CommandText = "DELETE FROM mailbox_attachments WHERE mail_id IN (SELECT mail_id FROM mailbox_messages WHERE recipient_id=@id AND recipient_account=@account)";
         command.ExecuteNonQuery();
-        command.CommandText = "DELETE FROM mailbox_messages WHERE recipient_id=$id AND recipient_account=$account";
+        command.CommandText = "DELETE FROM mailbox_messages WHERE recipient_id=@id AND recipient_account=@account";
         command.ExecuteNonQuery();
         // 私人物品包含背包、穿戴、个人仓库与邮箱托管；账号仓库的NULL owner保持原样。
-        command.CommandText = "DELETE FROM character_inventory_items WHERE account=$account AND character_id=$id";
+        command.CommandText = "DELETE FROM character_inventory_items WHERE account=@account AND character_id=@id";
         command.ExecuteNonQuery();
-        command.CommandText = "DELETE FROM quest_eligibility_mail_dispatches WHERE account=$account AND scope_character_id=$id";
+        command.CommandText = "DELETE FROM quest_eligibility_mail_dispatches WHERE account=@account AND scope_character_id=@id";
         command.ExecuteNonQuery();
         // 冷却留在账号/转职账本，删角、改名和重登不能重置；与角色删除同事务。
-        command.CommandText="UPDATE account_pvp_private_characters SET blocked_until=$now+recreate_days*86400,character_id=NULL WHERE account=$account AND character_id=$id";
-        command.Parameters.AddWithValue("$now",DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        command.CommandText="UPDATE account_pvp_private_characters SET blocked_until=@now+recreate_days*86400,character_id=NULL WHERE account=@account AND character_id=@id";
+        GuildBind(command, "@now",DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         command.ExecuteNonQuery();
-        command.Parameters.RemoveAt("$now");
-        command.CommandText = "UPDATE characters SET blacklist_count=max(blacklist_count-1,0) WHERE id IN (SELECT target_id FROM character_social_links WHERE owner_id=$id AND kind=1)";
+        command.Parameters.RemoveAt("@now");
+        command.CommandText = (db is SqliteConnection ? "UPDATE characters SET blacklist_count=max(blacklist_count-1,0) WHERE id IN (SELECT target_id FROM character_social_links WHERE owner_id=@id AND kind=1)" : "UPDATE characters SET blacklist_count=GREATEST(blacklist_count-1,0) WHERE id IN (SELECT target_id FROM character_social_links WHERE owner_id=@id AND kind=1)");
         command.ExecuteNonQuery();
-        command.CommandText = "DELETE FROM characters WHERE id=$id AND account=$account AND slot=$slot AND name=$name AND revision=$revision";
-        command.Parameters.AddWithValue("$slot", expected.Slot);
-        command.Parameters.AddWithValue("$name", expected.Name);
-        command.Parameters.AddWithValue("$revision", afterRewards.Revision);
+        command.CommandText = "DELETE FROM characters WHERE id=@id AND account=@account AND slot=@slot AND name=@name AND revision=@revision";
+        GuildBind(command, "@slot", expected.Slot);
+        GuildBind(command, "@name", expected.Name);
+        GuildBind(command, "@revision", afterRewards.Revision);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("Character deletion identity or revision changed");
-        tx.Commit();
+        commit = true;
         return expected;
-    });
+    }
 
-    static void RequireDeletionDependencies(SqliteConnection db, SqliteTransaction tx)
+    static void RequireDeletionDependencies(DbConnection db, DbTransaction tx)
     {
         var affected = DeletionTables.Concat(["characters", "cube_premium", "item_making_skill_info", "character_inventory_items", "character_inventory_slots",
             "inventory_avatar_details", "inventory_creature_details", "mailbox_messages", "mailbox_attachments", "mailbox_audit_log", "auction_gold_deliveries",
@@ -225,13 +246,13 @@ internal sealed partial class CharacterRepository
             .ToHashSet(StringComparer.Ordinal);
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = """
+        query.CommandText = db is SqliteConnection ? """
             SELECT m.name,f."table" FROM sqlite_schema m,pragma_foreign_key_list(m.name) f
             WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%'
-            """;
+            """ : "SELECT DISTINCT TABLE_NAME,REFERENCED_TABLE_NAME FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL";
         using var reader = query.ExecuteReader();
         while (reader.Read())
-            if (!affected.Contains(reader.GetString(0)) && affected.Contains(reader.GetString(1)))
-                throw new InvalidDataException("删除角色存在未识别的外键依赖：" + reader.GetString(0));
+            if (!affected.Contains(DirectoryName(reader, 0)) && affected.Contains(DirectoryName(reader, 1)))
+                throw new InvalidDataException("删除角色存在未识别的外键依赖：" + DirectoryName(reader, 0));
     }
 }
