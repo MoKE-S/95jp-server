@@ -65,11 +65,20 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
 {
     readonly string connectionString;
     readonly bool boundedAccountKeys;
+    readonly bool runtime;
+    string? runtimeWriterToken;
     internal string Schema { get; }
+    internal int BusinessVersion { get; }
+    internal int PhysicalRevision { get; }
+    internal bool IsFullGameSchema { get; }
+
+    internal static string RuntimeWriterLockName(string schema) => "dfo95:" + Convert.ToHexStringLower(
+        SHA256.HashData(Encoding.UTF8.GetBytes(schema.ToLowerInvariant())))[..58];
     internal override bool UsesUpdateReturning => false;
 
-    internal MariaDbAccountDatabase(string selectedConnectionString)
+    internal MariaDbAccountDatabase(string selectedConnectionString, bool runtime = false)
     {
+        this.runtime = runtime;
         try
         {
             var settings = new MySqlConnectionStringBuilder(selectedConnectionString)
@@ -93,6 +102,8 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         using (var row = metadata.ExecuteReader())
         {
             if (!row.Read()) throw new InvalidDataException("MariaDB account schema metadata missing");
+            PhysicalRevision = row.GetInt32(0);
+            BusinessVersion = row.GetInt32(1);
             bool legacy = row.GetInt32(0) == AccountSchemaDefinition.PhysicalRevision && row.GetInt32(1) == AccountSchemaDefinition.BusinessVersion &&
                 row.GetString(2) == AccountSchemaDefinition.Scope && row.GetString(3) == "account_verified" && row.GetString(4) == mapping;
             int business = row.GetInt32(1);
@@ -116,6 +127,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
                 row.GetString(3) == "progress_verified" && row.GetString(4) == GuildStorageSchema.MappingSha256;
             bool all = business == 215 && row.GetInt32(0) == RemainingGameSchema.PhysicalRevision && row.GetString(2) == RemainingGameSchema.Scope &&
                 row.GetString(3) == "progress_verified" && row.GetString(4) == RemainingGameSchema.MappingSha256;
+            IsFullGameSchema = all;
             if (!(legacy || progress || state || learning || wallet || characterRead || characterWrite || growth || transfer || guild || all) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
             boundedAccountKeys = progress || state || learning || wallet || characterRead || characterWrite || growth || transfer || guild || all;
         }
@@ -172,8 +184,89 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
     }
 
     internal override object AccountValue(string account) => new UTF8Encoding(false, true).GetBytes(account);
-    internal override AccountWriteLease BeginWrite(DbConnection connection, string action) =>
-        new(connection.BeginTransaction(IsolationLevel.ReadCommitted));
+    internal override AccountWriteLease BeginWrite(DbConnection connection, string action)
+    {
+        var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted);
+        try
+        {
+            if (runtime)
+            {
+                // 共享行锁持有到业务事务结束。接管者须先经过同一行的排他锁。
+                RequireRuntimeFence(connection, transaction, exclusive: false);
+                using var check = connection.CreateCommand();
+                check.Transaction = transaction;
+                check.CommandText = "SELECT IS_USED_LOCK(@name)=IS_USED_LOCK(@token)";
+                Bind(check, "@name", RuntimeWriterLockName(Schema));
+                string? token = Volatile.Read(ref runtimeWriterToken);
+                if (token is not null) Bind(check, "@token", token);
+                if (token is null || check.ExecuteScalar() is not { } actual || actual is DBNull || Convert.ToInt32(actual) != 1)
+                    throw new InvalidOperationException("MariaDB运行实例已失去writer锁，请停止旧实例后重启");
+            }
+            return new(transaction);
+        }
+        catch
+        {
+            transaction.Dispose();
+            throw;
+        }
+    }
+
+    static void RequireRuntimeFence(DbConnection connection, DbTransaction transaction, bool exclusive)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = exclusive ? "SELECT id FROM __r95_runtime_writer WHERE id=1 FOR UPDATE NOWAIT"
+            : "SELECT id FROM __r95_runtime_writer WHERE id=1 LOCK IN SHARE MODE";
+        if (Convert.ToInt32(command.ExecuteScalar()) != 1)
+            throw new InvalidDataException("MariaDB运行实例锁行缺失");
+    }
+
+    internal IDisposable AcquireRuntimeWriterLease()
+    {
+        var connection = (MySqlConnection)Open();
+        string name = RuntimeWriterLockName(Schema);
+        try
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT GET_LOCK(@name,0)";
+            command.Parameters.AddWithValue("@name", name);
+            // Each running game process must be the sole writer for this schema. A busy lock refuses
+            // this start; after the owning process releases its connection, a later start may retry.
+            if (Convert.ToInt32(command.ExecuteScalar()) != 1)
+                throw new InvalidOperationException("MariaDB游戏库已有运行实例持有writer锁");
+            if (runtime)
+            {
+                // 命名锁连接可能断开。接管时先确认旧实例已进入的写事务全部结束。
+                command.CommandText = "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='__r95_runtime_writer'";
+                command.Parameters.Clear();
+                if (command.ExecuteScalar() is not "InnoDB")
+                    throw new InvalidDataException("MariaDB运行实例锁表缺失或非InnoDB");
+                using (var transaction = connection.BeginTransaction(IsolationLevel.ReadCommitted))
+                {
+                    RequireRuntimeFence(connection, transaction, exclusive: true);
+                    transaction.Commit();
+                }
+                // 每次启动独有；数据库重启后连接编号复用不能给旧实例恢复写权限。
+                string token = "dfo95-instance:" + Guid.NewGuid().ToString("N");
+                command.CommandText = "SELECT GET_LOCK(@token,0)";
+                Bind(command, "@token", token);
+                if (Convert.ToInt32(command.ExecuteScalar()) != 1)
+                    throw new InvalidOperationException("MariaDB运行实例身份获取失败");
+                Volatile.Write(ref runtimeWriterToken, token);
+            }
+            return new MariaDbRuntimeWriterLease(connection, () => Volatile.Write(ref runtimeWriterToken, null));
+        }
+        catch (MySqlException error)
+        {
+            connection.Dispose();
+            throw new InvalidDataException("MariaDB运行实例锁获取失败，provider code " + error.Number);
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
 
     internal override bool IsAccountCreateConflict(DbException error) => error is MySqlException { Number: 1062 } duplicate &&
         (duplicate.Message.Contains("for key 'uq_accounts_account_id'", StringComparison.Ordinal) ||

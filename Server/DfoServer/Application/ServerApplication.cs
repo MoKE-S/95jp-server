@@ -212,7 +212,7 @@ public static class ServerApplication
         {
             log?.Write("startup", new { Stage = stage, State = "complete", Pid = Environment.ProcessId,
                 options.ListenAddress, options.AdvertisedAddress, options.ChannelPort, options.GamePort, options.GmPort,
-                options.PvfPath, Database = Path.Combine(options.DataDirectory, "game.db"), options.LogDirectory,
+                options.PvfPath, DatabaseConfiguration = Path.Combine(options.DataDirectory, RuntimeDatabaseConfiguration.FileName), options.LogDirectory,
                 PacketCapture = options.PacketCaptureDirectory ?? "disabled", options.DevelopmentDungeonEntryProbe, options.TeleportPotionGates });
             using var pvf = Load("PVF archive", () => PvfArchive.Open(options.PvfPath));
 
@@ -261,7 +261,22 @@ public static class ServerApplication
             }
 
             if (command.Kind == ServerCommandKind.Gm)
+            {
+                try
+                {
+                    if (RuntimeDatabaseConfiguration.IsMariaDbConfigured(options.DataDirectory))
+                    {
+                        Console.Error.WriteLine("离线GM命令尚未接入MariaDB；请使用MariaDB运行中的GM入口");
+                        return 2;
+                    }
+                }
+                catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine(error.Message);
+                    return 2;
+                }
                 return DevelopmentCommands.RunGm(command.Arguments, options, pvf);
+            }
             var itemResources = Load("Item resources", () => new ItemResources(pvf, StartupStage.DropDiagnostics(log), options.ResourcesDirectory));
             var particularHell = Load("Particular hell party table", () => ParticularHellPartyCatalog.Load(pvf, itemResources.Items.Contains));
             if (particularHell.ItemsByDungeon.Count == 0)
@@ -290,6 +305,15 @@ public static class ServerApplication
                 SaveImportGuard.RequireNoPending(options.DataDirectory);
                 return true;
             });
+            var databaseConfiguration = Load("Database configuration", () => RuntimeDatabaseConfiguration.Read(options.DataDirectory));
+            if (databaseConfiguration.Backend == RuntimeDatabaseProvider.MariaDb &&
+                command.Kind is ServerCommandKind.PrepareCharacter or ServerCommandKind.PrepareBookCharacter or ServerCommandKind.ImportCharacters)
+                throw new InvalidDataException("该离线数据库工具尚未接入MariaDB");
+            if (command.Kind == ServerCommandKind.Serve && databaseConfiguration.Backend == RuntimeDatabaseProvider.Sqlite)
+                SqliteDatabaseBootstrap.EnableRuntimePooling();
+            using var database = Load("Database backend", () => databaseConfiguration.Open(options.DataDirectory));
+            log?.Write("startup", new { Stage = "Database identity", State = "selected", Provider = database.Provider.ToString(),
+                Identity = database.Identity, BusinessVersion = database.BusinessVersion, PhysicalRevision = database.PhysicalRevision });
             if (command.Kind == ServerCommandKind.PrepareCharacter)
             {
                 OfflineCharacterPreparation.Run(options, pvf, towns, command.Arguments[0], command.Arguments[1]);
@@ -310,11 +334,11 @@ public static class ServerApplication
                 Path.Combine(options.ResourcesDirectory, "cash-shop-promotions.json"),
                 ServerRuntime.ReadShippedPromotionConfig(options.ResourcesDirectory), json => ServerRuntime.LoadCashShopPromotions(itemResources, json, hellTicketIds)));
             DfoServer.GameWorld.Items.CashShopPromotionCatalog CurrentPromotions() => promotionConfiguration.Current;
-            if (command.Kind == ServerCommandKind.Serve) SqliteDatabaseBootstrap.EnableRuntimePooling();
-            var repository = Load("Database initialization", () => new CharacterRepository(Path.Combine(options.DataDirectory, "game.db"), quests,
+            var repository = Load("Database initialization", () => new CharacterRepository(database.Database, quests,
                 adventureCatalog, growthCatalog, guildDungeonMileage: itemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions,
                 promotionCommitLease: promotionConfiguration.AcquireCommitLease, rewardItems: itemResources.Items));
-            log?.Write("startup", new { Stage = "Database schema", State = "complete", Version = SqliteMigrations.CurrentVersion,
+            log?.Write("startup", new { Stage = "Database schema", State = "complete", Provider = database.Provider.ToString(),
+                database.Identity, Version = database.BusinessVersion, PhysicalRevision = database.PhysicalRevision,
                 Commit = ServerBuildInfo.ShortCommit });
             if (command.Kind == ServerCommandKind.Serve)
             {
@@ -324,7 +348,8 @@ public static class ServerApplication
             }
             if (command.Kind == ServerCommandKind.PrepareBookCharacter)
             {
-                OfflineBookPreparation.Run(options, characters, towns, repository, learning, growthCatalog, command.Arguments);
+                OfflineBookPreparation.Run(options, characters, towns, repository, new AuthenticationRepository(database.Database),
+                    learning, growthCatalog, command.Arguments);
                 return 0;
             }
             if (command.Kind == ServerCommandKind.ImportCharacters)
@@ -345,7 +370,7 @@ public static class ServerApplication
             {
                 await ServerLifetime.RunAsync(options, pvf, repository, towns, characters, learning, itemResources, quests, log!,
                     adventureCatalog, growthCatalog, promotions: CurrentPromotions, promotionConfiguration: promotionConfiguration,
-                    dungeonCatalog: dungeonCatalog);
+                    dungeonCatalog: dungeonCatalog, database: database.Database);
             }
             finally
             {

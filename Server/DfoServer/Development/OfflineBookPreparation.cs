@@ -17,7 +17,8 @@ internal static class OfflineBookPreparation
     static readonly JsonSerializerOptions Json = new() { WriteIndented = true };
 
     public static void Run(ServerOptions options, CharacterCatalog characters, TownCatalog towns,
-        CharacterRepository repository, SkillLearningCatalog learning, CharacterGrowthCatalog growth, string[] arguments)
+        CharacterRepository repository, AuthenticationRepository credentials, SkillLearningCatalog learning,
+        CharacterGrowthCatalog growth, string[] arguments)
     {
         if (!byte.TryParse(arguments[0], NumberStyles.None, CultureInfo.InvariantCulture, out byte job) || job > 15)
             throw new InvalidDataException("职业必须是0–15");
@@ -38,7 +39,6 @@ internal static class OfflineBookPreparation
                 throw new InvalidDataException("账号无效");
             account = arguments[4].ToLowerInvariant();
         }
-        var credentials = new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db"));
         if (credentials.Find(account) is null)
             new AuthenticationService(credentials).Create(account, LoginCredentials.DevelopmentDigest);
         var profile = characters.Get(job);

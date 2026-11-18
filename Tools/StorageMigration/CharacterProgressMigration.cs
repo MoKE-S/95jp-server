@@ -275,6 +275,11 @@ internal static class CharacterProgressMigration
                 if (Convert.ToInt64(verify.ExecuteScalar()) != value) throw new InvalidDataException("Audit high water differs");
                 auditNext.Add(table,value);
             }
+        if (includeAll)
+        {
+            Execute(db, null, AccountSchemaDefinition.CreateRuntimeFence);
+            Execute(db, null, "INSERT INTO __r95_runtime_writer(id) VALUES(1)");
+        }
         Execute(db, null, "UPDATE __r95_account_schema SET phase='progress_verified' WHERE id=1 AND phase='copying'");
         JsonFiles.Create(receipt, new { State = "progress_verified", Schema = schema, Scope = scope, PhysicalRevision = physical, BusinessVersion = package.UserVersion,
             package.SourceSha256, MappingSha256 = mapping, Tables = results, SourceSequence = sequence, NextId = next,

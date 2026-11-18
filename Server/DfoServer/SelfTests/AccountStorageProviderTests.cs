@@ -14,12 +14,13 @@ namespace DfoServer;
 
 internal static class AccountStorageProviderTests
 {
-    sealed record MariaFixture(string Purpose, string ConnectionString);
+    sealed record MariaFixture(string Purpose, string ConnectionString, string? OtherSchema = null);
 
     internal static async Task RunAsync(string? configPath)
     {
         long started = Stopwatch.GetTimestamp();
         int before = TestCheck.Count;
+        RuntimeConfigurationContract();
         if (configPath is null)
         {
             AuthenticationServiceTests.Run();
@@ -51,10 +52,97 @@ internal static class AccountStorageProviderTests
             string schema = "`" + settings.Database.Replace("`", "``", StringComparison.Ordinal) + "`";
             Execute(admin, "GRANT SELECT,INSERT,UPDATE ON " + schema + ".accounts TO '" + user + "'@'%'");
             Execute(admin, "GRANT SELECT ON " + schema + ".__r95_account_schema TO '" + user + "'@'%'");
+            if (new MariaDbAccountDatabase(settings.ConnectionString).IsFullGameSchema)
+                Execute(admin, "GRANT SELECT ON " + schema + ".__r95_runtime_writer TO '" + user + "'@'%'");
             settings.UserID = user; settings.Password = password;
             try
             {
                 var database = new MariaDbAccountDatabase(settings.ConnectionString);
+                if (settings.Database.StartsWith("r95_accounts_", StringComparison.Ordinal))
+                {
+                    string partialRuntime = Path.Combine(Path.GetTempPath(), "partial-schema-refused-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(partialRuntime);
+                    try
+                    {
+                        bool partialSchemaRefused = false;
+                        try { _ = new RuntimeDatabaseConfiguration(1, "MariaDB", settings.ConnectionString).Open(partialRuntime); }
+                        catch (InvalidDataException error) when (error.Message.Contains("完整游戏schema", StringComparison.Ordinal))
+                        { partialSchemaRefused = true; }
+                        TestCheck.That(partialSchemaRefused && !File.Exists(Path.Combine(partialRuntime, "game.db")),
+                            "MariaDB完整服务配置拒绝账户only profile，不先创建本地SQLite库");
+                    }
+                    finally { TestFiles.DeleteDirectory(partialRuntime, true); }
+                }
+                if (database.IsFullGameSchema)
+                {
+                    string runtimeRoot = Path.Combine(Path.GetTempPath(), "runtime-provider-maria-" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(runtimeRoot);
+                    try
+                    {
+                        var configuration = new RuntimeDatabaseConfiguration(1, "MariaDB", settings.ConnectionString);
+                        using (var selected = configuration.Open(runtimeRoot))
+                        {
+                            TestCheck.That(selected.Provider == RuntimeDatabaseProvider.MariaDb && selected.Identity == settings.Database &&
+                                !File.Exists(Path.Combine(runtimeRoot, "game.db")),
+                                "完整Maria schema的runtime选择保持单后端并且不创建SQLite影子库");
+                            bool secondRefused = false;
+                            try { using var duplicate = configuration.Open(runtimeRoot); }
+                            catch (InvalidOperationException error) when (error.Message == "MariaDB游戏库已有运行实例持有writer锁")
+                            { secondRefused = true; }
+                            TestCheck.That(secondRefused && !File.Exists(Path.Combine(runtimeRoot, "game.db")),
+                                "Maria命名锁等待失败时不打开监听后端或创建本地游戏库");
+                            using var work = selected.Database.Open();
+                            using var activeWrite = selected.Database.BeginWrite(work, "FixtureActiveWriter");
+                            using var parallelWork = selected.Database.Open();
+                            using (var parallel = selected.Database.BeginWrite(parallelWork, "FixtureParallelWriter"))
+                                TestCheck.That(true, "同一实例的写事务共享准入行锁，无须串行等待");
+                            using var lockOwner = admin.CreateCommand();
+                            lockOwner.CommandText = "SELECT IS_USED_LOCK(@name)";
+                            lockOwner.Parameters.AddWithValue("@name", MariaDbAccountDatabase.RuntimeWriterLockName(settings.Database));
+                            long session = Convert.ToInt64(lockOwner.ExecuteScalar());
+                            TestCheck.That(session > 0 && session != admin.ServerThread, "只断开本次隔离夹具的命名锁连接");
+                            Execute(admin, "KILL CONNECTION " + session.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                            bool drainRequired = false;
+                            try { using var duplicate = configuration.Open(runtimeRoot); }
+                            catch (InvalidDataException error) when (error.Message.EndsWith("1205", StringComparison.Ordinal)) { drainRequired = true; }
+                            TestCheck.That(drainRequired, "旧实例锁连接断开后，新实例不能越过仍在途的写事务");
+                            bool oldWriterRefused = false;
+                            try { using var stale = selected.Database.BeginWrite(parallelWork, "FixtureStaleWriter"); }
+                            catch (InvalidOperationException error) when (error.Message.Contains("已失去writer锁", StringComparison.Ordinal))
+                            { oldWriterRefused = true; }
+                            TestCheck.That(oldWriterRefused, "丢失锁的旧实例无法开启新写事务");
+                        }
+                        using (var retry = configuration.Open(runtimeRoot))
+                            TestCheck.That(retry.Identity == settings.Database, "数据库实例锁释放后相同schema可以重新启动");
+                    }
+                    finally { if (Directory.Exists(runtimeRoot)) TestFiles.DeleteDirectory(runtimeRoot, true); }
+                }
+                using (database.AcquireRuntimeWriterLease())
+                {
+                    bool duplicateWriterRefused = false;
+                    try { _ = new MariaDbAccountDatabase(settings.ConnectionString).AcquireRuntimeWriterLease(); }
+                    catch (InvalidOperationException error) when (error.Message == "MariaDB游戏库已有运行实例持有writer锁")
+                    { duplicateWriterRefused = true; }
+                    TestCheck.That(duplicateWriterRefused, "同schema第二MariaDB实例在取得写事务前被唯一writer锁拒绝");
+                    using (var otherLock = admin.CreateCommand())
+                    {
+                        string otherName = MariaDbAccountDatabase.RuntimeWriterLockName(settings.Database + "-separate-schema");
+                        otherLock.CommandText = "SELECT GET_LOCK(@name,0)";
+                        otherLock.Parameters.AddWithValue("@name", otherName);
+                        TestCheck.That(Convert.ToInt32(otherLock.ExecuteScalar()) == 1, "不同schema的独占锁名可同时获得");
+                        otherLock.CommandText = "SELECT RELEASE_LOCK(@name)";
+                        TestCheck.That(Convert.ToInt32(otherLock.ExecuteScalar()) == 1, "不同schema独占锁测试完成后准确释放");
+                    }
+                    if (fixture.OtherSchema is { } otherSchema)
+                    {
+                        var otherSettings = new MySqlConnectionStringBuilder(settings.ConnectionString) { Database = otherSchema };
+                        var otherDatabase = new MariaDbAccountDatabase(otherSettings.ConnectionString);
+                        using var independent = otherDatabase.AcquireRuntimeWriterLease();
+                        TestCheck.That(true, "不同schema的权威实例互不阻挡");
+                    }
+                }
+                using (database.AcquireRuntimeWriterLease())
+                    TestCheck.That(true, "持有者释放后MariaDB writer锁可由后续实例重试获取");
                 using (var runtime = database.Open())
                 {
                     RefusePermission(() => Execute(runtime, "DELETE FROM accounts WHERE account_id=0x00"));
@@ -99,6 +187,38 @@ internal static class AccountStorageProviderTests
         Console.WriteLine(JsonSerializer.Serialize(new { State = "account_storage_passed", Provider = configPath is null ? "SQLite" : "MariaDB",
             Assertions = TestCheck.Count - before, Milliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
             RuntimeGameProviderSelected = false }));
+    }
+
+    static void RuntimeConfigurationContract()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "runtime-db-config-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var absent = RuntimeDatabaseConfiguration.Read(directory);
+            TestCheck.That(absent.Backend == RuntimeDatabaseProvider.Sqlite && absent.ConnectionString is null,
+                "未配置数据库时保留原SQLite默认选择");
+            string path = Path.Combine(directory, RuntimeDatabaseConfiguration.FileName);
+            File.WriteAllText(path, "{\"schema_version\":1,\"provider\":\"SQLite\"}");
+            TestCheck.That(RuntimeDatabaseConfiguration.Read(directory).Backend == RuntimeDatabaseProvider.Sqlite,
+                "显式SQLite配置不改变默认数据库文件身份");
+            File.WriteAllText(path, "{\"schema_version\":1,\"provider\":\"MariaDB\",\"connection_string\":\"Server=127.0.0.1;User ID=fixture;Password=fixture;Database=r95_progress_fixture\"}");
+            TestCheck.That(RuntimeDatabaseConfiguration.Read(directory).Backend == RuntimeDatabaseProvider.MariaDb,
+                "完整MariaDB配置明确选择唯一后端");
+            File.WriteAllText(path, "{\"schema_version\":1,\"provider\":\"MariaDB\"}");
+            bool missingConnection = false;
+            try { using var rejected = RuntimeDatabaseConfiguration.Read(directory).Open(directory); }
+            catch (InvalidDataException error) when (!error.Message.Contains("password", StringComparison.OrdinalIgnoreCase))
+            { missingConnection = true; }
+            TestCheck.That(missingConnection && !File.Exists(Path.Combine(directory, "game.db")),
+                "MariaDB缺少连接串时明确失败且不创建或回落SQLite");
+            File.WriteAllText(path, "{\"schema_version\":1,\"provider\":\"SQLite\",\"secret\":\"do-not-log\"}");
+            bool unknownRejected = false;
+            try { _ = RuntimeDatabaseConfiguration.Read(directory); }
+            catch (InvalidDataException) { unknownRejected = true; }
+            TestCheck.That(unknownRejected, "数据库配置拒绝未识别字段");
+        }
+        finally { Directory.Delete(directory, true); }
     }
 
     internal static async Task RunSqliteContractAsync()

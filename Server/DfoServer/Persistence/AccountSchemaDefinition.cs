@@ -6,6 +6,7 @@ internal static class AccountSchemaDefinition
     internal const int PhysicalRevision = 1;
     internal const int BusinessVersion = 214;
     internal const string Scope = "account_only";
+    internal const string CreateRuntimeFence = "CREATE TABLE __r95_runtime_writer(id INT NOT NULL PRIMARY KEY CHECK(id=1)) ENGINE=InnoDB";
     internal const string SqliteAccountsSha256 = "dd7004961d274f280018dca0b179989bf39e9dd4757a273c57ca7bab0c542dcc";
     internal const string CreateAccounts = """
         CREATE TABLE accounts(

@@ -12,6 +12,9 @@ internal static class ServerDefaultsUpgrade
     internal const int Generation = 1;
 
     internal static bool Apply(string directory, bool epicRoadAvailable)
+        => Apply(directory, epicRoadAvailable, new SqliteAccountDatabase(Path.Combine(directory, "game.db")));
+
+    internal static bool Apply(string directory, bool epicRoadAvailable, AccountDatabase database)
     {
         string upgrade = Path.Combine(directory, ".95jp-upgrades", "server-defaults-" + Generation);
         Directory.CreateDirectory(upgrade);
@@ -26,7 +29,7 @@ internal static class ServerDefaultsUpgrade
         }
         var ids = ServerEventService.Definitions.Select(entry => entry.Id)
             .Where(id => id != ServerEventService.EpicRoadId || epicRoadAvailable).ToArray();
-        var events = new ServerEventRepository(Path.Combine(directory, "game.db"));
+        var events = new ServerEventRepository(database);
         string eventBackup = Path.Combine(upgrade, "events.before.json");
         if (!File.Exists(eventBackup)) WriteNew(eventBackup, JsonSerializer.Serialize(ids.Select(events.Read)));
         foreach (string name in new[] { "gm-raid-windows.json", "support-companions.json" })

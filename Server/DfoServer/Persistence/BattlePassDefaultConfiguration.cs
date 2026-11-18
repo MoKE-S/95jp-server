@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
 
@@ -7,17 +6,20 @@ namespace DfoServer.Persistence;
 internal sealed record BattlePassDefaultConfiguration(string SeasonKey, DateTimeOffset Start)
 {
     internal static BattlePassDefaultConfiguration Resolve(string directory, DateTimeOffset now)
+        => Resolve(new SqliteAccountDatabase(Path.Combine(directory, "game.db")), directory, now);
+
+    internal static BattlePassDefaultConfiguration Resolve(AccountDatabase database, string directory, DateTimeOffset now)
     {
         string path = Path.Combine(directory, "battle-pass-default.json");
         if (File.Exists(path)) return Read(path);
         BattlePassDefaultConfiguration selected;
-        using (var db = new SqliteConnection(new SqliteConnectionStringBuilder
-            { DataSource = Path.Combine(directory, "game.db"), Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString()))
+        using (var db = database.Open())
+        using (var tx = AccountDatabase.ReadSnapshot(db))
         {
-            db.Open();
             using var query = db.CreateCommand();
-            query.CommandText = "SELECT season_key,start_utc FROM battle_pass_season_rules WHERE start_utc <= $now AND end_utc > $now";
-            query.Parameters.AddWithValue("$now", now.ToUnixTimeSeconds());
+            query.Transaction = tx;
+            query.CommandText = "SELECT season_key,start_utc FROM battle_pass_season_rules WHERE start_utc <= @now AND end_utc > @now";
+            AccountDatabase.Bind(query, "@now", now.ToUnixTimeSeconds());
             var candidates = new List<BattlePassDefaultConfiguration>();
             using (var reader = query.ExecuteReader())
                 while (reader.Read()) candidates.Add(new(reader.GetString(0), DateTimeOffset.FromUnixTimeSeconds(reader.GetInt64(1))));

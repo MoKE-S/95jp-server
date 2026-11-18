@@ -113,7 +113,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --help                    显示帮助，不读取资源或创建数据库
         默认及相对路径以服务端程序所在目录为基准；运行参数放在命令之前。
         日志默认在程序目录的 Logs，可用 --log-dir 显式指定；切换存档目录不自动搬迁数据。
-        重复登录固定替换旧连接，不限制客户端来源 IP，不读取 JSON 运行配置。
+        重复登录固定替换旧连接，不限制客户端来源 IP；Serve 默认SQLite，可由Data/database.json显式选择MariaDB。
         """;
 
     public static ServerCommand Parse(string[] args)

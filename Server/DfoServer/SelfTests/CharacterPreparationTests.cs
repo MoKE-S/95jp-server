@@ -119,7 +119,8 @@ internal static class CharacterPreparationTests
             var repository = new CharacterRepository(database);
             var learning = global::DfoServer.Testing.SelfTestCatalogs.SkillLearning(pvf);
             var growth = global::DfoServer.Testing.SelfTestCatalogs.Growth(pvf, learning);
-            OfflineBookPreparation.Run(options, characters, towns, repository, learning, growth,
+            OfflineBookPreparation.Run(options, characters, towns, repository,
+                new AuthenticationRepository(database), learning, growth,
                 ["0", "5", "BookReady", Path.Combine(root, "audit"), "bookprepcheck"]);
             using var owner = new AccountOwners().Acquire("bookprepcheck", () => { });
             var saved = new CharacterRepository(database).List(owner).Single();

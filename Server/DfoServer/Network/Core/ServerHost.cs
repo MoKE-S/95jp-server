@@ -17,7 +17,8 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
     Func<CancellationToken, Task>? runGuildHallWait = null, Func<CancellationToken, Task>? runWorld = null,
     IAsyncDisposable? gameplayTimers = null, int saveVersion = 0,
     Func<ushort, DfoServer.Game.Raids.LukeRaidDisconnectCandidate?>? lukeRejoinCandidate = null, Task? managementReady = null,
-    Func<bool>? rechargeWebAvailable = null)
+    Func<bool>? rechargeWebAvailable = null, string? databaseProvider = null, string? databaseIdentity = null,
+    int? physicalSchemaRevision = null)
 {
     // 本地宿主诊断；没有对应网络路由，返回值不包含可变领域对象。
     internal bool HasLukeRejoinDiagnostics => lukeRejoinCandidate is not null;
@@ -99,10 +100,14 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
                 options.LauncherSession, options.LogicalRoot, options.LogDirectory, options.ResourcesDirectory,
                 ProcessStartedUtc = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("O"),
                 // 构建标识：程序集版本、构建提交号（源码 zip 构建为空）与存档 schema 版本。
-                ServerVersion = ServerBuildInfo.Version, Commit = ServerBuildInfo.Commit, SaveVersion = saveVersion
+                ServerVersion = ServerBuildInfo.Version, Commit = ServerBuildInfo.Commit, SaveVersion = saveVersion,
+                DatabaseProvider = databaseProvider, DatabaseIdentity = databaseIdentity ?? (databaseProvider is null ? null : "unspecified"),
+                PhysicalSchemaRevision = physicalSchemaRevision
             }));
             log.Write("server_ready", new { Pid = Environment.ProcessId, ServerVersion = ServerBuildInfo.Version,
-                Commit = ServerBuildInfo.Commit, SaveVersion = saveVersion });
+                Commit = ServerBuildInfo.Commit, SaveVersion = saveVersion, DatabaseProvider = databaseProvider,
+                DatabaseIdentity = databaseIdentity ?? (databaseProvider is null ? null : "unspecified"),
+                PhysicalSchemaRevision = physicalSchemaRevision });
             starting = "Running listeners";
             if (runWorld is not null) world = runWorld(lifetime.Token);
             listeners = [Accept(channel, channelProtocol, true, lifetime.Token),

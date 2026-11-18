@@ -118,8 +118,9 @@ internal static class ServerRuntime
         Func<int, int>? evildomHiddenDraw = null, Func<CashShopPromotionCatalog>? promotions = null, bool enablePromotionPage = false,
         Random? fiendwarMazeRandom = null, CashShopPromotionConfiguration? promotionConfiguration = null,
         Func<int, ItemTemplate>? promotionItemResolver = null, bool epicRoad2019Enabled = false, DungeonCatalog? dungeonCatalog = null,
-        bool enableMonsterMockBattle = true, SecretShopCatalog? secretShopRules = null)
+        bool enableMonsterMockBattle = true, SecretShopCatalog? secretShopRules = null, AccountDatabase? database = null)
     {
+        database ??= new SqliteAccountDatabase(Path.Combine(options.DataDirectory, "game.db"));
         quests = quests.WithCreatures(itemResources.Creatures).WithItems(itemResources.Items);
         var questStages = QuestStageGraph.Build(quests);
         itemResources.Creatures.PrepareEvolutions();
@@ -165,7 +166,7 @@ internal static class ServerRuntime
             totalTeams: totalTeams, totalRatings: totalRatings, totalSkills: learning, quests: quests);
         // GM notice 的公告出口：与 GM 聊天帧注入共用在线连接目录，帧内编码由 ServerNoticePackets 负责。
         var noticeSender = new GmNoticeSender(online);
-        var accounts = new AuthenticationService(new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db")));
+        var accounts = new AuthenticationService(new AuthenticationRepository(database));
         accounts.EnsureDevelopmentAccount();
         // 网吧身份默认关闭：仅当数据目录 pc-room.json 显式配置 {"enabled":true} 时默认开启；GM 的 pc-room on/off 只改当前进程（不落盘）。
         var supportStore = new Game.Settings.SupportCompanionStore(options.DataDirectory);
@@ -219,7 +220,7 @@ internal static class ServerRuntime
         var creatureTransportMailPolicy = new CreatureTransportMailPolicy(1);
         var titleCatalog = new TitleCatalog(pvf, quests);
         var npcFavor = new NpcFavorCatalog(pvf);
-        var settings = new ClientSettingsService(new ClientSettingsRepository(Path.Combine(options.DataDirectory, "game.db")),
+        var settings = new ClientSettingsService(new ClientSettingsRepository(database),
             CharacterEmotionCatalog.Load(pvf), titleCatalog, npcFavor);
         var chatEmoticons = ChatEmoticonCatalog.Load(pvf, itemResources.Contracts);
         var settingsProjection = new SettingsProjection(settings, chatEmoticons);
@@ -298,7 +299,7 @@ internal static class ServerRuntime
         var serverItemCycles = new ServerItemCycleService(serverItemRules, itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, clock, marriageSupply);
         repository.MarriageResources = marriageCatalog;
         var marriageProjection = new MarriageProjection(repository, marriageCatalog, online, characters.DefaultAppearance, itemResources.Items, clock);
-        var events = new Game.Events.ServerEventService(new ServerEventRepository(Path.Combine(options.DataDirectory, "game.db")), clock);
+        var events = new Game.Events.ServerEventService(new ServerEventRepository(database), clock);
         Game.Events.EndlessAdventurePolicy? endlessAdventure = null;
         if (itemResources.Items.TryGet(Game.Events.EndlessAdventurePolicy.CoinId, out var energyCoin) && energyCoin.AccountMaterial is not null)
         {
@@ -853,7 +854,7 @@ internal static class ServerRuntime
         {
             try
             {
-                var defaults = Persistence.BattlePassDefaultConfiguration.Resolve(options.DataDirectory,
+                var defaults = Persistence.BattlePassDefaultConfiguration.Resolve(database, options.DataDirectory,
                     (clock ?? TimeProvider.System).GetUtcNow());
                 battlePassSeason = defaults.SeasonKey; battlePassStart = defaults.Start;
             }
@@ -1156,10 +1157,10 @@ internal static class ServerRuntime
         var geometrySignatures = GameWorld.Maps.MapGeometryCapabilities.Build(pvf, towns.Geometry, towns.GeometryPaths);
         log.Write("startup", new { Stage = "Common map geometry capability", State = "complete", Maps = geometrySignatures.Count });
         Func<PacketCapture?, CancellationToken, Task> gmWeb = (capture, stop) => GmWebServer.RunWithRechargeAsync(options.GmWebPort, options.RechargeWebPort,
-            new GmWebData(options, startedAt, online, new GmAccountDirectory(Path.Combine(options.DataDirectory, "game.db")),
+            new GmWebData(options, startedAt, online, new GmAccountDirectory(database),
                 DevelopmentCommand, mailbox, itemResources.GoldLimits, new GmAudit(Path.Combine(options.DataDirectory, "gm-audit.jsonl"), options.FileLogsEnabled), raidWindows,
                 new GameWorld.Events.EventResourceCatalog(pvf), promotions, promotionConfiguration, monsterAi, dropControl,
-                new GmAccountManagement(new AuthenticationRepository(Path.Combine(options.DataDirectory, "game.db")), owners),
+                new GmAccountManagement(new AuthenticationRepository(database), owners),
                 new GmProgressManagement(repository, owners, pvpRatingCatalog),
                 new GmSocialManagement(repository, repository, owners, guildNpcCatalog, marriageCatalog, itemResources.Items, guildManagement.Publish),
                 raidStartConfiguration, new GmAppearanceManagement(repository, owners, itemResources.Items, itemResources.Skins, itemResources.GoldLimits, itemResources.EpicPieces)), stop, capture, options,
@@ -1187,9 +1188,12 @@ internal static class ServerRuntime
         // 存档 schema 版本在这里交给宿主写进 ready.json 与启动日志；Network 不直接依赖 Persistence。
         return new ServerHost(options, channel, game, management, OnlineCharacters, Started, log, gameChannels,native,gameCache,
             guildInvitations,guildEconomyProjection,guildTeleportService,guildNpcService,guildHallWait.RunAsync,
-            runWorld: marriageScheduler.RunAsync, gameplayTimers: lukeTimers, saveVersion: SqliteMigrations.CurrentVersion,
+            runWorld: marriageScheduler.RunAsync, gameplayTimers: lukeTimers, saveVersion: database is MariaDbAccountDatabase selectedDatabase ? selectedDatabase.BusinessVersion : SqliteMigrations.CurrentVersion,
             lukeRejoinCandidate: lukeRejoin is null ? null : lukeRejoin.DescribeCandidate, managementReady: webReady.Task,
-            rechargeWebAvailable: () => rechargeWebAvailable);
+            rechargeWebAvailable: () => rechargeWebAvailable,
+            databaseProvider: database is MariaDbAccountDatabase ? "MariaDB" : "SQLite",
+            databaseIdentity: database is MariaDbAccountDatabase selectedSchema ? selectedSchema.Schema : "game.db",
+            physicalSchemaRevision: database is MariaDbAccountDatabase physical ? physical.PhysicalRevision : SqliteMigrations.CurrentVersion);
 
         async Task RunManagement(PacketCapture? capture, CancellationToken stop)
         {

@@ -14,7 +14,8 @@ internal static class ServerLifetime
         SkillLearningCatalog learning, ItemResources itemResources, DfoServer.GameWorld.Quests.QuestCatalog quests, ServerLog log,
         DfoServer.GameWorld.Adventure.AdventureCatalog? adventureCatalog = null,
         CharacterGrowthCatalog? growthCatalog = null, Func<CashShopPromotionCatalog>? promotions = null,
-        CashShopPromotionConfiguration? promotionConfiguration = null, DungeonCatalog? dungeonCatalog = null)
+        CashShopPromotionConfiguration? promotionConfiguration = null, DungeonCatalog? dungeonCatalog = null,
+        AccountDatabase? database = null)
     {
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, args) =>
@@ -27,7 +28,8 @@ internal static class ServerLifetime
         AppDomain.CurrentDomain.ProcessExit += onExit;
         try
         {
-            bool resetDefaults = ServerDefaultsUpgrade.Apply(options.DataDirectory, options.EpicRoad2019Enabled);
+            database ??= new SqliteAccountDatabase(Path.Combine(options.DataDirectory, "game.db"));
+            bool resetDefaults = ServerDefaultsUpgrade.Apply(options.DataDirectory, options.EpicRoad2019Enabled, database);
             log.Write("server_defaults_upgrade", new { ServerDefaultsUpgrade.Generation, Applied = resetDefaults,
                 Activities = "registered-implemented", RaidWindows = "all-supported-all-day", SupportCompanions = "off-on-upgrade" });
             Directory.CreateDirectory(options.LogDirectory);
@@ -55,7 +57,8 @@ internal static class ServerLifetime
                 adventureCatalog: adventureCatalog, growthCatalog: growthCatalog, promotions: promotions,
                 promotionConfiguration: promotionConfiguration,
                 enablePromotionPage: options.EnablePromotionPage,
-                epicRoad2019Enabled: options.EpicRoad2019Enabled, dungeonCatalog: dungeonCatalog).RunAsync(stop.Token);
+                epicRoad2019Enabled: options.EpicRoad2019Enabled, dungeonCatalog: dungeonCatalog,
+                database: database).RunAsync(stop.Token);
         }
         finally
         {
