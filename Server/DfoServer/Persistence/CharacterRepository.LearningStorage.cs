@@ -169,7 +169,7 @@ internal sealed partial class CharacterRepository
         long purchased = 0;
         if (!reader.IsDBNull(1))
         {
-            using var contracts = JsonDocument.Parse(reader.GetString(1));
+            using var contracts = JsonDocument.Parse(DirectoryName(reader, 1));
             if (contracts.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException("账号契约必须是JSON对象");
             // SQLite路径选择第一个同名键；统一解码转义键，避免引擎JSON路径差异改变权益。
             foreach (var property in contracts.RootElement.EnumerateObject())

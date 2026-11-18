@@ -61,7 +61,7 @@ internal sealed partial class CharacterRepository
 
     public MailboxPage LoadMailbox(AccountOwners.Lease owner, ushort characterId, long now) => owner.Execute(() =>
     {
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
         var result = LoadMailboxInTransaction(db, tx, owner, characterId, now); tx.Commit(); return result;
     });
 
@@ -142,7 +142,7 @@ internal sealed partial class CharacterRepository
     public ImmutableArray<MailboxClaim> LoadMailClaims(AccountOwners.Lease owner, ushort characterId, ImmutableArray<uint> ids, long now) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
         RequireMailOwner(db, tx, owner, characterId);
         var claims = ReadClaims(db, tx, characterId, ids, now);
         tx.Commit();
@@ -190,7 +190,7 @@ internal sealed partial class CharacterRepository
         public MailboxResult SendMail(AccountOwners.Lease owner, Character expected, MailboxSendPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.SendMail");
+        using var write = database.BeginWrite(db, "CharacterRepository.SendMail");
         using var tx = write.Transaction;
         var result = SendMailInTransaction(db, tx, owner, expected, plan);
         tx.Commit();
@@ -259,7 +259,7 @@ internal sealed partial class CharacterRepository
         public MailboxResult ClaimMail(AccountOwners.Lease owner, Character expected, MailboxClaimPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ClaimMail");
+        using var write = database.BeginWrite(db, "CharacterRepository.ClaimMail");
         using var tx = write.Transaction;
         var result = ClaimMailInTransaction(db, tx, owner, expected, plan);
         tx.Commit();
@@ -339,7 +339,7 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         RequireMailOwner(db, null, owner, characterId);
         // 已读的重复请求保持只读，不为相同状态申请 writer。
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             var entries = ids.Select(id => ReadMail(db, read, characterId, id)).ToArray();
             if (entries.All(mail => mail is not null && (state == 0 && mail.State == 0 || mail.Available(now) &&
@@ -349,7 +349,7 @@ internal sealed partial class CharacterRepository
                 return new() { Changes = entries.Select(mail => new MailboxStateChange(mail!.Id, mail.State)).ToImmutableArray() };
             }
         }
-        using var write = db.BeginWrite("CharacterRepository.ChangeMailState");
+        using var write = database.BeginWrite(db, "CharacterRepository.ChangeMailState");
         using var tx = write.Transaction;
         var result = ChangeMailStateInTransaction(db, tx, owner, characterId, ids, state, now, force);
         tx.Commit(); return result;
@@ -434,7 +434,7 @@ internal sealed partial class CharacterRepository
         if (ids.Any(id => id >= MailboxAttachment.ClaimFlag))
             return MailboxResult.Reject(MailboxError.InvalidRequest);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ForceDeleteMails");
+        using var write = database.BeginWrite(db, "CharacterRepository.ForceDeleteMails");
         using var tx = write.Transaction;
         var result = ForceDeleteMailsInTransaction(db, tx, owner, characterId, ids, now);
         tx.Commit();
@@ -483,16 +483,16 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         RequireMailOwner(db, null, owner, characterId);
         using var command = db.CreateCommand();
-        command.Parameters.AddWithValue("$id", characterId);
-        command.Parameters.AddWithValue("$now", now);
-        command.CommandText = "SELECT mail_id FROM mailbox_messages WHERE recipient_id=$id AND state IN (1,2) AND expires_at<=$now ORDER BY expires_at,mail_id LIMIT 200";
+        GuildBind(command, "@id", characterId);
+        GuildBind(command, "@now", now);
+        command.CommandText = "SELECT mail_id FROM mailbox_messages WHERE recipient_id=@id AND state IN (1,2) AND expires_at<=@now ORDER BY expires_at,mail_id LIMIT 200";
         var ids = new List<uint>();
         using (var reader = command.ExecuteReader())
             while (reader.Read())
                 ids.Add(checked((uint)reader.GetInt64(0)));
         if (ids.Count == 0)
             return true;
-        using var write = db.BeginWrite("CharacterRepository.ExpireMailbox");
+        using var write = database.BeginWrite(db, "CharacterRepository.ExpireMailbox");
         using var tx = write.Transaction;
         command.Transaction = tx;
         ExpireMailboxInTransaction(db, tx, owner, characterId, now, ids);
@@ -535,7 +535,7 @@ internal sealed partial class CharacterRepository
         if (!ValidDelivery(delivery))
             return MailboxResult.Reject(MailboxError.InvalidRequest);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.DeliverMail");
+        using var write = database.BeginWrite(db, "CharacterRepository.DeliverMail");
         using var tx = write.Transaction;
         var (error, mailId) = DeliverMailInTransaction(db, tx, delivery);
         if (error != MailboxError.None)

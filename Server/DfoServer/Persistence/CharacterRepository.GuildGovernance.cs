@@ -22,7 +22,7 @@ internal sealed partial class CharacterRepository : IGuildGovernanceStore
         {
             if (!actor.IsCurrent()) return new GuildManagementCommit(3);
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.ChangeGuildGovernance");
+            using var write = database.BeginWrite(db, "CharacterRepository.ChangeGuildGovernance");
             using var transaction = write.Transaction;
 
         var result = ChangeGuildGovernanceInTransaction(db, transaction, out bool commit, actor, change, now);

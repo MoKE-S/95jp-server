@@ -85,7 +85,7 @@ internal sealed partial class CharacterRepository
         while (reader.Read())
             active.Add(new(checked((byte)reader.GetInt32(0)), checked((ushort)reader.GetInt32(1)), checked((uint)reader.GetInt64(2)))
             {
-                AcceptanceId = Guid.ParseExact(reader.GetString(3), "N")
+                AcceptanceId = Guid.ParseExact(DirectoryName(reader, 3), "N")
             });
         return active.ToArray();
     }

@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository
             plan.Fatigue != FatigueConsumableService.Recover(expected.Fatigue, plan.Definition.Amount))
             throw new InvalidDataException("疲劳恢复必须绑定原角色、源实例及完整增量");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitFatigueConsumable", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitFatigueConsumable", deferred: true);
         using var tx = write.Transaction;
 
         var participantResult = CommitFatigueConsumableInTransaction(db, tx, out bool commit, owner, plan, now);

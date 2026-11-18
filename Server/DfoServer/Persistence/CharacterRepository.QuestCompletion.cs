@@ -21,7 +21,7 @@ internal sealed partial class CharacterRepository
     {
         ValidateCommitQuestCompletion(owner, plan);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitQuestCompletion", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitQuestCompletion", deferred: true);
         using var tx = write.Transaction;
         var result = CommitQuestCompletionInTransaction(db, tx, owner, plan);
         tx.Commit();

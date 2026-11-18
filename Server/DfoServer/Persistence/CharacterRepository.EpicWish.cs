@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository : IEpicWishStore
         query.Transaction = tx;
         query.CommandText = "SELECT item_ids FROM character_epic_wishes WHERE character_id=@id";
         DirectoryBind(query, "@id", characterId);
-        if (query.ExecuteScalar() is not string json) return EpicWishList.Empty;
+        if (DirectoryScalarText(query.ExecuteScalar()) is not string json) return EpicWishList.Empty;
         var state = new EpicWishList(JsonSerializer.Deserialize<ImmutableArray<int>>(json));
         state.Validate();
         return state;
@@ -26,32 +26,32 @@ internal sealed partial class CharacterRepository : IEpicWishStore
     {
         wishes.Validate();
         using var db = database.Open();
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
             if (ValidateSnapshot(db, read)) return false;
 
-        using var write = db.BeginWrite("CharacterRepository.SaveEpicWish");
+        using var write = database.BeginWrite(db, "CharacterRepository.SaveEpicWish");
         using var tx = write.Transaction;
         if (ValidateSnapshot(db, tx)) return false;
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = """
-            INSERT INTO character_epic_wishes(character_id,account,item_ids) VALUES($id,$account,$items)
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO character_epic_wishes(character_id,account,item_ids) VALUES(@id,@account,@items)
             ON CONFLICT(character_id) DO UPDATE SET item_ids=excluded.item_ids
-            """;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$items", JsonSerializer.Serialize(wishes.Items));
+            """ : "UPDATE character_epic_wishes SET item_ids=@items WHERE character_id=@id; INSERT INTO character_epic_wishes(character_id,account,item_ids) SELECT @id,@account,@items WHERE NOT EXISTS(SELECT 1 FROM character_epic_wishes WHERE character_id=@id)");
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@items", JsonSerializer.Serialize(wishes.Items));
         command.ExecuteNonQuery();
         tx.Commit();
         return true;
 
-        bool ValidateSnapshot(SqliteConnection connection, SqliteTransaction transaction)
+        bool ValidateSnapshot(DbConnection connection, DbTransaction transaction)
         {
             using var query = connection.CreateCommand();
             query.Transaction = transaction;
-            query.CommandText = "SELECT revision FROM characters WHERE id=$id AND account=$account";
-            query.Parameters.AddWithValue("$id", expected.Id);
-            query.Parameters.AddWithValue("$account", owner.Account);
+            query.CommandText = "SELECT revision FROM characters WHERE id=@id AND account=@account";
+            GuildBind(query, "@id", expected.Id);
+            GuildBind(query, "@account", owner.Account);
             if (query.ExecuteScalar() is not long revision || revision != expected.Revision)
                 throw new InvalidOperationException("史诗祈愿角色归属或版本已变化");
             var before = ReadEpicWish(connection, expected.Id, transaction);

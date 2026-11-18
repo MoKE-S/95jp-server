@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
 using DfoServer.Game.Characters;
@@ -59,30 +60,30 @@ internal sealed partial class CharacterRepository
             })
         });
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitTutorialCheckpoint", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitTutorialCheckpoint", deferred: true);
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name);
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id); command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$event", plan.EventId.ToString("N")); command.Parameters.AddWithValue("$kind", plan.Kind);
-        command.Parameters.AddWithValue("$instance", (plan.Identity?.InstanceId ?? Guid.Empty).ToString("N"));
-        command.Parameters.AddWithValue("$attempt", plan.Identity?.TaskAttempt ?? 0); command.Parameters.AddWithValue("$epoch", plan.Identity?.Epoch ?? 0);
-        command.Parameters.AddWithValue("$map", plan.MapId); command.Parameters.AddWithValue("$subject", plan.Subject);
-        command.Parameters.AddWithValue("$experience", plan.Experience); command.Parameters.AddWithValue("$before", expected.Revision);
-        command.Parameters.AddWithValue("$snapshot", snapshot);
+        GuildBind(command, "@id", expected.Id); GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@event", plan.EventId.ToString("N")); GuildBind(command, "@kind", plan.Kind);
+        GuildBind(command, "@instance", (plan.Identity?.InstanceId ?? Guid.Empty).ToString("N"));
+        GuildBind(command, "@attempt", plan.Identity?.TaskAttempt ?? 0); GuildBind(command, "@epoch", plan.Identity?.Epoch ?? 0);
+        GuildBind(command, "@map", plan.MapId); GuildBind(command, "@subject", plan.Subject);
+        GuildBind(command, "@experience", plan.Experience); GuildBind(command, "@before", expected.Revision);
+        GuildBind(command, "@snapshot", snapshot);
         command.CommandText = """
             SELECT account,kind,instance_id,task_attempt,epoch,map_id,subject,experience,before_revision,plan_snapshot
-            FROM character_tutorial_receipts WHERE character_id=$id AND event_id=$event
+            FROM character_tutorial_receipts WHERE character_id=@id AND event_id=@event
             """;
         using (var reader = command.ExecuteReader())
         {
             if (reader.Read())
             {
-                if (reader.GetString(0) != owner.Account || reader.GetString(1) != plan.Kind ||
-                    reader.GetString(2) != (plan.Identity?.InstanceId ?? Guid.Empty).ToString("N") ||
+                if (DirectoryName(reader, 0) != owner.Account || DirectoryName(reader, 1) != plan.Kind ||
+                    DirectoryName(reader, 2) != (plan.Identity?.InstanceId ?? Guid.Empty).ToString("N") ||
                     reader.GetInt64(3) != (plan.Identity?.TaskAttempt ?? 0) || reader.GetInt64(4) != (plan.Identity?.Epoch ?? 0) ||
                     reader.GetInt32(5) != plan.MapId || reader.GetInt64(6) != plan.Subject ||
-                    reader.GetInt64(7) != plan.Experience || reader.GetInt64(8) != expected.Revision || reader.GetString(9) != snapshot)
+                    reader.GetInt64(7) != plan.Experience || reader.GetInt64(8) != expected.Revision || DirectoryName(reader, 9) != snapshot)
                     throw new InvalidDataException("同一训练事件的来源或奖励发生变化");
                 reader.Close();
                 if (plan.Death is { } original) VerifyFrozenDungeonLoot(db, tx, owner, expected.Id, original.Death.EventId, plan.Loot);
@@ -96,15 +97,15 @@ internal sealed partial class CharacterRepository
             current.GrowType != expected.GrowType || current.Position != expected.Position || !SameLearning(current.Learning, expected.Learning))
             throw new InvalidOperationException("训练角色、revision、状态或成长前提已变化");
         current = CommitInventoryInTransaction(db, tx, owner, expected, plan.Inventory);
-        command.Parameters.AddWithValue("$revision", current.Revision);
-        command.Parameters.AddWithValue("$increment", plan.Inventory.Changed ? 0 : 1);
-        command.Parameters.AddWithValue("$level", plan.Growth?.TargetLevel ?? current.Level);
-        command.Parameters.AddWithValue("$targetExperience", checked((long)(plan.Growth?.Learning.Experience ?? current.Learning.Experience)));
+        GuildBind(command, "@revision", current.Revision);
+        GuildBind(command, "@increment", plan.Inventory.Changed ? 0 : 1);
+        GuildBind(command, "@level", plan.Growth?.TargetLevel ?? current.Level);
+        GuildBind(command, "@targetExperience", checked((long)(plan.Growth?.Learning.Experience ?? current.Learning.Experience)));
         Bind(command, "", plan.Position);
         command.CommandText = """
-            UPDATE characters SET revision=revision+$increment,level=$level,experience=$targetExperience,
-              town=$town,area=$area,x=$x,y=$y,direction=$direction
-            WHERE id=$id AND account=$account AND revision=$revision
+            UPDATE characters SET revision=revision+@increment,level=@level,experience=@targetExperience,
+              town=@town,area=@area,x=@x,y=@y,direction=@direction
+            WHERE id=@id AND account=@account AND revision=@revision
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("训练提交角色revision变化");
         uint proficiencyGained = 0;
@@ -132,18 +133,18 @@ internal sealed partial class CharacterRepository
                     DateTimeOffset.UtcNow) is { } credit)
                 adventureCommit = WriteAdventureCredit(db, tx, owner.Account, credit, AdventureCreditSource.Earned, adventureCatalog!);
         }
-        command.Parameters.AddWithValue("$completed", plan.After.Completed); command.Parameters.AddWithValue("$reward", plan.After.RewardReceived);
-        command.CommandText = "UPDATE character_tutorial_state SET completed=$completed,reward_received=$reward WHERE character_id=$id AND account=$account";
+        GuildBind(command, "@completed", plan.After.Completed); GuildBind(command, "@reward", plan.After.RewardReceived);
+        command.CommandText = "UPDATE character_tutorial_state SET completed=@completed,reward_received=@reward WHERE character_id=@id AND account=@account";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("训练状态owner缺失");
         if (plan.Death is { } death)
         {
             WriteDungeonGrowthReceipt(db, tx, owner, expected, death, plan.DeathReward!, plan.Growth!, proficiencyGained);
             SaveFrozenDungeonLoot(db, tx, owner, expected, death, plan.Loot);
         }
-        command.Parameters["$revision"].Value = checked(expected.Revision + 1);
-        command.CommandText = """
-            INSERT INTO character_tutorial_receipts VALUES($id,$account,$event,$kind,$instance,$attempt,$epoch,$map,$subject,$experience,$before,$revision,$snapshot)
-            """;
+        command.Parameters["@revision"].Value = checked(expected.Revision + 1);
+        command.CommandText = (db is SqliteConnection ? """
+            INSERT INTO character_tutorial_receipts VALUES(@id,@account,@event,@kind,@instance,@attempt,@epoch,@map,@subject,@experience,@before,@revision,@snapshot)
+            """ : "INSERT INTO character_tutorial_receipts(character_id,account,event_id,kind,instance_id,task_attempt,epoch,map_id,subject,experience,before_revision,revision,plan_snapshot) VALUES(@id,@account,@event,@kind,@instance,@attempt,@epoch,@map,@subject,@experience,@before,@revision,@snapshot)");
         command.ExecuteNonQuery();
         var committed = Require(db, tx, owner.Account, expected.Name);
         if (committed.Revision != expected.Revision + 1 || committed.Tutorial != plan.After || committed.Position != plan.Position)

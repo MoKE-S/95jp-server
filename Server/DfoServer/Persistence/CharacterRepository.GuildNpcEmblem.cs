@@ -23,7 +23,7 @@ internal sealed partial class CharacterRepository
     public GuildNpcEmblemSnapshot? ReadGuildNpcEmblem(GuildManagementIdentity actor, long now) => actor.Owner.Execute(() =>
     {
         if (!actor.IsCurrent()) return null;
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildNpcEmblemInTransaction(db, tx, actor, now);
         return result;
@@ -43,7 +43,7 @@ internal sealed partial class CharacterRepository
         if (!actor.IsCurrent() || expected.Id != actor.CharacterId || now is <= 0 or > int.MaxValue ||
             inventory.Reason != "emblem_compound" || !ReferenceEquals(inventory.Before, expected.Inventory) ||
             inventory.CharacterPrecondition is null) return new(22);
-        using var db = database.Open(); using var write = db.BeginWrite("GuildNpcEmblem.Compound");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "GuildNpcEmblem.Compound");
         using var tx = write.Transaction;
 
         var result = CommitGuildNpcEmblemInTransaction(db, tx, out bool commit, actor, expected, inventory, selected, npcs, catalog, now);

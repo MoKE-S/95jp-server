@@ -15,7 +15,7 @@ internal sealed partial class CharacterRepository
             if (expected.Guild is not { } guild || !Game.Guild.GuildEconomyService.ValidRequestId(requestId) ||
                 plan.Inventory.Reason != "guild_map_teleport") return new GuildMapTeleportCommit("guild-teleport-unavailable");
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitGuildMapTeleport");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitGuildMapTeleport");
             using var tx = write.Transaction;
 
         var result = CommitGuildMapTeleportInTransaction(db, tx, out bool commit, owner, plan, requestId);

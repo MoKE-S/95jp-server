@@ -12,7 +12,7 @@ internal sealed partial class CharacterRepository : IStrongway2019StatisticsStor
     public Strongway2019Statistics ReadStrongway2019Statistics(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadStrongway2019StatisticsInTransaction(db, tx, owner, characterId);
         tx.Commit();
@@ -32,7 +32,7 @@ internal sealed partial class CharacterRepository : IStrongway2019StatisticsStor
         Strongway2019StatisticsPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitStrongway2019Statistics");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitStrongway2019Statistics");
         using var tx = write.Transaction;
 
         var participantResult = CommitStrongway2019StatisticsInTransaction(db, tx, out bool commit, owner, plan);

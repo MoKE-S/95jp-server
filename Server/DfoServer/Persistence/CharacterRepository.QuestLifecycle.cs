@@ -14,7 +14,7 @@ internal sealed partial class CharacterRepository
     {
         ValidateCommitQuestLifecycle(owner, plan);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitQuestLifecycle", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitQuestLifecycle", deferred: true);
         using var tx = write.Transaction;
         var result = CommitQuestLifecycleInTransaction(db, tx, owner, plan);
         tx.Commit();
@@ -168,7 +168,7 @@ internal sealed partial class CharacterRepository
         ValidateAdvanceQuestCycle(owner, expected, day, daily);
         if (day < expected.QuestCycleDay || day == expected.QuestCycleDay && daily is null) return expected;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.AdvanceQuestCycle", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.AdvanceQuestCycle", deferred: true);
         using var tx = write.Transaction;
         var result = AdvanceQuestCycleInTransaction(db, tx, owner, expected, day, daily);
         tx.Commit();

@@ -114,7 +114,7 @@ internal sealed partial class CharacterRepository : IPvpTotalRatingStore
             plan.Characters.Select(row => row.Claim.CharacterId).Distinct().Count() != plan.Characters.Length)
             throw new InvalidOperationException("总力队伍或角色评分规划无效");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitPvpTotalRating");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitPvpTotalRating");
         using var tx = write.Transaction;
 
         var result = CommitPvpTotalRatingInTransaction(db, tx, out bool commit, owner, plan);

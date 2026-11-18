@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -55,7 +56,7 @@ internal sealed partial class CharacterRepository
             prepared.Identity.TaskAttempt != ground.DeathIdentity.TaskAttempt)
             throw new InvalidDataException("拾取准备不属于本角色实例");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonPickup", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonPickup", deferred: true);
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name, expected.Inventory);
         if (current.Id != expected.Id) throw new InvalidOperationException("拾取角色归属变化");
@@ -70,7 +71,7 @@ internal sealed partial class CharacterRepository
         }
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", current.Id);
+        GuildBind(command, "@id", current.Id);
         if (current.Revision != expected.Revision || !SameInventory(current.Inventory, plan) ||
             plan.CharacterPrecondition?.Matches(current) == false || plan.CharacterPrecondition?.Matches(expected) == false ||
             !SameInventory(plan.After with { Items = plan.Before.Items }, new InventoryPlan(plan.Before, plan.Before, "comparison")) ||
@@ -85,9 +86,9 @@ internal sealed partial class CharacterRepository
                 after.Uid != before.Uid || after.Core != (before.Core with { Value = checked(before.Core.Value + 1) }) ||
                 (before.Core with { Value = 1 }) != ground.Core))
             throw new InvalidDataException("拾取规划没有保留完整核心或单件增量");
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
-        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@revision", expected.Revision);
+        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("拾取revision冲突");
         var inventory = WriteInventory(db, tx, owner, current.Id, plan, plan.After);
         var active = quests is null ? current.ActiveMainQuests : DfoServer.Game.Quests.QuestEventProgress.Inventory(
@@ -106,6 +107,6 @@ internal sealed partial class CharacterRepository
         return new DungeonPickupCommit(character, false, slot, actual.Uid, true, null, ground.Core.Count);
     });
 
-    static void VerifyStoredGround(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, ushort id,
+    static void VerifyStoredGround(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, ushort id,
         DungeonGroundObject ground) => VerifyFrozenGround(db, tx, owner, id, ground);
 }

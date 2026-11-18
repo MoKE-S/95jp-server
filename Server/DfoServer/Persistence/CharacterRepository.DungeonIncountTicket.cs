@@ -17,7 +17,7 @@ internal sealed partial class CharacterRepository : IDungeonIncountTicketStore
             !ReferenceEquals(plan.Inventory.Before, expected.Inventory) || plan.Inventory.Reason != "action_consumable_source")
             throw new InvalidOperationException("追加券的周期、源或角色快照已变化");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonIncountTicket");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonIncountTicket");
         using var tx = write.Transaction;
 
         var participantResult = CommitDungeonIncountTicketInTransaction(db, tx, out bool commit, owner, plan, now);

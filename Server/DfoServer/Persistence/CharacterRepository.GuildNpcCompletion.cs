@@ -18,13 +18,13 @@ internal sealed partial class CharacterRepository
                 SELECT guild_id,npc_id,upgrade_target,upgrade_until FROM guild_npc_progress
                 WHERE upgrade_until>0 AND upgrade_until<=@now ORDER BY upgrade_until,guild_id,npc_id LIMIT 64
                 """;
-            query.Parameters.AddWithValue("@now", now);
+            GuildBind(query, "@now", now);
             using var reader = query.ExecuteReader();
             while (reader.Read()) due.Add((checked((uint)reader.GetInt64(0)), checked((uint)reader.GetInt64(1)),
                 reader.GetInt32(2), reader.GetInt64(3)));
         }
         if (due.Count == 0) return [];
-        using var write = db.BeginWrite("CharacterRepository.CompleteGuildNpcUpgrades");
+        using var write = database.BeginWrite(db, "CharacterRepository.CompleteGuildNpcUpgrades");
         using var tx = write.Transaction;
 
 

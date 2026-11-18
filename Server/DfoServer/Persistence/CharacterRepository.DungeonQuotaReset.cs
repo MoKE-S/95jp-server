@@ -11,7 +11,7 @@ internal sealed partial class CharacterRepository
     {
         var now = DateTimeOffset.UtcNow;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ResetDungeonLimits");
+        using var write = database.BeginWrite(db, "CharacterRepository.ResetDungeonLimits");
         using var tx = write.Transaction;
 
         var participantResult = ResetDungeonLimitsInTransaction(db, tx, out bool commit, owner);

@@ -18,7 +18,7 @@ internal sealed partial class CharacterRepository
         var allowed = plan.Before.State with { Points = plan.After.Points, Purchases = plan.After.Purchases };
         if (!plan.Inventory.Accepted || plan.Inventory.Plan is not { } inventory ||
             JsonSerializer.Serialize(allowed) != JsonSerializer.Serialize(plan.After)) throw new InvalidDataException("冒险团购买计划越界");
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitAdventureShop", deferred: true);
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitAdventureShop", deferred: true);
         using var tx = write.Transaction;
 
         var result = CommitAdventureShopInTransaction(db, tx, out bool commit, owner, plan, catalog, now);

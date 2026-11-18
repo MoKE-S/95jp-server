@@ -53,7 +53,7 @@ internal sealed partial class CharacterRepository : IGuildNpcBenefitStore
     public GuildNpcBenefitState? ReadGuildNpcBenefits(GuildManagementIdentity actor, long now) => actor.Owner.Execute(() =>
     {
         if (!actor.IsCurrent()) return null;
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildNpcBenefitsInTransaction(db, tx, actor, now);
         return result;
@@ -72,7 +72,7 @@ internal sealed partial class CharacterRepository : IGuildNpcBenefitStore
     {
         if (!actor.IsCurrent() || expected.Id != actor.CharacterId || !GuildEconomyService.ValidRequestId(requestId) ||
             now is <= 0 or > int.MaxValue || npcs.Find(definition.NpcId) is not { } npc) return new(14);
-        using var db = database.Open(); using var write = db.BeginWrite("GuildNpcBenefit.Purchase");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "GuildNpcBenefit.Purchase");
         using var tx = write.Transaction;
 
         var result = PurchaseGuildNpcBenefitInTransaction(db, tx, out bool commit, actor, expected, npcs, definition, requestId, now, prepare);
@@ -202,7 +202,7 @@ internal sealed partial class CharacterRepository : IGuildNpcBenefitStore
         var definitions = benefits.Select(catalog.Find).ToArray();
         if (definitions.Any(row => row is null || !GuildNpcBenefitService.Training(row)) ||
             definitions.Select(row => row!.Effect).Distinct().Count() != benefits.Length) return new(14);
-        using var db = database.Open(); using var write = db.BeginWrite("GuildNpcBenefit.SelectTraining");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "GuildNpcBenefit.SelectTraining");
         using var tx = write.Transaction;
 
         var result = SelectGuildNpcTrainingInTransaction(db, tx, out bool commit, actor, catalog, benefits, requestId, now);
@@ -232,7 +232,7 @@ internal sealed partial class CharacterRepository : IGuildNpcBenefitStore
         {
             command.CommandText = "SELECT selection FROM guild_npc_training_receipts WHERE request_id=@request";
             GuildBind(command, "@request", requestId);
-            return replay.Success && command.ExecuteScalar() as string == selection ? replay : new(14);
+            return replay.Success && DirectoryScalarText(command.ExecuteScalar()) as string == selection ? replay : new(14);
         }
         if (!state.Npcs.Any(row => row.NpcId == 400001064 && row.ContractUntil > now)) return new(14);
         command.CommandText = """

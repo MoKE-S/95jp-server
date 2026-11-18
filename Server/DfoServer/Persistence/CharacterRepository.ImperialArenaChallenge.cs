@@ -15,7 +15,7 @@ internal sealed partial class CharacterRepository : IImperialArenaChallengeStore
     public ImperialArenaChallenge ReadImperialArenaChallenge(AccountOwners.Lease owner, ImperialArenaCatalog catalog, ImperialArenaPeriod period) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadImperialArenaChallengeInTransaction(db, tx, owner, catalog, period);
         tx.Commit();
@@ -74,7 +74,7 @@ internal sealed partial class CharacterRepository : IImperialArenaChallengeStore
             ImperialArenaPeriod.At(DateTimeOffset.FromUnixTimeSeconds(claim.Created)) != claim.Challenge.Period)
             throw new InvalidDataException("帝国每周领奖缺少合法本周成绩及完整荣誉道具");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ClaimImperialArenaChallenge");
+        using var write = database.BeginWrite(db, "CharacterRepository.ClaimImperialArenaChallenge");
         using var tx = write.Transaction;
 
         var participantResult = ClaimImperialArenaChallengeInTransaction(db, tx, out bool commit, owner, catalog, claim);

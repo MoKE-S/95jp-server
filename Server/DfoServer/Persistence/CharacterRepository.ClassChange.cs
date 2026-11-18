@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using Microsoft.Data.Sqlite;
@@ -19,7 +20,7 @@ internal sealed partial class CharacterRepository
             plan.Completed.Any(id => id is <= 0 or >= 30000) || plan.Completed.Distinct().Count() != plan.Completed.Length)
             throw new InvalidDataException("职业互转计划改变了未授权字段");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitClassChange");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitClassChange");
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name);
         var source = current.Inventory.Find(new(DfoServer.Game.Inventory.Models.InventoryListType.Main, plan.Request.Slot));
@@ -33,23 +34,23 @@ internal sealed partial class CharacterRepository
         var committed = CommitInventoryInTransaction(db, tx, owner, expected, plan.Inventory);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", expected.Revision + 1);
-        command.Parameters.AddWithValue("$grow", plan.GrowType);
-        command.CommandText = "UPDATE characters SET grow_type=$grow WHERE id=$id AND account=$account AND revision=$revision";
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@revision", expected.Revision + 1);
+        GuildBind(command, "@grow", plan.GrowType);
+        command.CommandText = "UPDATE characters SET grow_type=@grow WHERE id=@id AND account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("职业互转的提交版本已变化");
         WriteLearning(db, tx, expected.Id, plan.Learning);
         WriteCanonicalSkills(db, tx, expected.Id, plan.Learning);
         ResetSkillSwitchProfession(db, tx, expected.Id, expected.GrowType, plan.GrowType);
         foreach (int id in plan.Completed)
         {
-            command.Parameters.AddWithValue("$quest", id);
-            command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period) VALUES($id,$quest,0)";
+            GuildBind(command, "@quest", id);
+            command.CommandText = "INSERT INTO character_completed_quests(character_id,quest_id,daily_period) VALUES(@id,@quest,0)";
             command.ExecuteNonQuery();
-            command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=$id AND quest_id=$quest";
+            command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=@id AND quest_id=@quest";
             command.ExecuteNonQuery();
-            command.Parameters.RemoveAt("$quest");
+            command.Parameters.RemoveAt("@quest");
         }
         committed = Require(db, tx, owner.Account, expected.Name);
         InvalidateQuestStages(db, tx, expected.Id, "class_change");

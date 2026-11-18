@@ -15,7 +15,7 @@ internal sealed partial class CharacterRepository
     {
         ValidateCommitQuestQuickClear(owner, plan);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitQuestQuickClear", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitQuestQuickClear", deferred: true);
         using var tx = write.Transaction;
         var result = CommitQuestQuickClearInTransaction(db, tx, owner, plan);
         tx.Commit();

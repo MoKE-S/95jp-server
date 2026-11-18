@@ -53,7 +53,7 @@ internal sealed partial class CharacterRepository
     public Character ClearOperationHopeAcceptances(AccountOwners.Lease owner,Character expected,OperationHopeCatalog catalog,
         IReadOnlyList<ActiveMainQuest> removals) => owner.Execute(() =>
     {
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.ClearOperationHopeAcceptances",deferred: true);
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.ClearOperationHopeAcceptances",deferred: true);
         using var tx = write.Transaction;
 
         var participantResult = ClearOperationHopeAcceptancesInTransaction(db, tx, out bool commit, owner, expected, catalog, removals);

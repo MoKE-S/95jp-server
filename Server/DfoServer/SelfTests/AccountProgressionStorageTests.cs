@@ -1,5 +1,7 @@
 using System.Collections.Immutable;
 using System.Data.Common;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
@@ -22,7 +24,8 @@ namespace DfoServer;
 
 internal static class AccountProgressionStorageTests
 {
-    sealed record Fixture(string Purpose, string PvfPath, string? ConnectionString);
+    sealed record Fixture(string Purpose, string PvfPath, string? ConnectionString, string? OpeningReceipt = null, bool VerifyOpeningOnly = false);
+    sealed record OpeningReceipt(string Snapshot, DateTimeOffset At);
     sealed class Clock(DateTimeOffset now) : TimeProvider { public override DateTimeOffset GetUtcNow() => now; }
     delegate T Work<T>(DbConnection db, DbTransaction tx, out bool commit);
 
@@ -46,24 +49,58 @@ internal static class AccountProgressionStorageTests
                 storage = new MariaDbAccountDatabase(fixture.ConnectionString);
             }
             var adventure = AdventureCoreTests.SyntheticCatalog();
-            var repository = new CharacterRepository(control, adventureCatalog: adventure, growthCatalog: growth);
-            Contract(storage, repository, adventure, growth, new AdventureCatalog(pvf));
-            if (fixture.ConnectionString is null)
+            var repository = new CharacterRepository(storage, adventureCatalog: adventure, growthCatalog: growth);
+            if (!fixture.VerifyOpeningOnly)
+                Contract(storage, repository, adventure, growth, new AdventureCatalog(pvf));
+            if (fixture.OpeningReceipt is not null)
+                PublicOpening(storage, new AdventureCatalog(pvf), growth, fixture.OpeningReceipt, fixture.VerifyOpeningOnly);
+            if (fixture.ConnectionString is null && !fixture.VerifyOpeningOnly)
             {
                 BattlePassRewardTests.RunCore(); BattlePassMissionTests.RunCore(); BattlePassCertificateTests.RunCore();
                 AdventureGmTests.RunCore(); AdventureLedgerTests.Run(pvf);
             }
             else
             {
-                using var db = new SqliteConnection("Data Source=" + control + ";Pooling=False"); db.Open();
-                using var command = db.CreateCommand(); command.CommandText = "SELECT count(*) FROM characters";
-                TestCheck.That(Convert.ToInt64(command.ExecuteScalar()) == 0, "显式Maria账号进度不暗写默认SQLite");
+                TestCheck.That(!File.Exists(control), "显式Maria账号进度未创建SQLite对照库");
             }
         }
         finally { TestFiles.DeleteDirectory(root, true); }
         Console.WriteLine(JsonSerializer.Serialize(new { State = "account_progression_passed", Provider = fixture.ConnectionString is null ? "SQLite" : "MariaDB",
             Assertions = TestCheck.Count - before, FullGameRuntime = false }));
         return Task.CompletedTask;
+    }
+
+    static void PublicOpening(AccountDatabase storage, AdventureCatalog catalog, CharacterGrowthCatalog growth, string receiptPath, bool reopen)
+    {
+        string Snapshot()
+        {
+            using var db = storage.Open(); using var tx = AccountDatabase.ReadSnapshot(db); var rows = new List<string[]>();
+            foreach (var (table, order) in new[] { ("account_adventures", "account"), ("character_adventure_credits", "character_id"), ("adventure_ledger_meta", "`key`") })
+            {
+                using var query = db.CreateCommand(); query.Transaction = tx; query.CommandText = "SELECT * FROM " + table + " ORDER BY " + order;
+                using var reader = query.ExecuteReader();
+                while (reader.Read()) rows.Add(Enumerable.Range(0, reader.FieldCount).Select(i => reader.IsDBNull(i) ? "null" : reader.GetValue(i) is byte[] bytes ? Convert.ToBase64String(bytes) : Convert.ToString(reader.GetValue(i), System.Globalization.CultureInfo.InvariantCulture)!).ToArray());
+            }
+            return Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(rows))));
+        }
+        var repository = new CharacterRepository(storage, adventureCatalog: catalog, growthCatalog: growth);
+        if (reopen)
+        {
+            var expected = JsonSerializer.Deserialize<OpeningReceipt>(File.ReadAllText(receiptPath)) ?? throw new InvalidDataException("Opening receipt missing");
+            TestCheck.That(Snapshot() == expected.Snapshot, "数据库冷重开后全部开启值、角色里程与标记逐值摘要保持");
+            TestCheck.That(!repository.OpenAdventureLedger(expected.At).Ran && Snapshot() == expected.Snapshot,
+                "公开启动入口冷重开不重复补发开启账本或改写版本");
+            return;
+        }
+        using (var db = storage.Open()) using (var write = storage.BeginWrite(db, "Progression.PublicOpeningReset"))
+        {
+            using var command = db.CreateCommand(); command.Transaction = write.Transaction;
+            command.CommandText = "DELETE FROM adventure_ledger_meta WHERE `key`='opening'"; command.ExecuteNonQuery(); write.Transaction.Commit();
+        }
+        var now = DateTimeOffset.UtcNow; var opened = repository.OpenAdventureLedger(now); string after = Snapshot();
+        TestCheck.That(opened.Ran && opened.Accounts > 0 && opened.Characters > 0 && !repository.OpenAdventureLedger(now).Ran && Snapshot() == after,
+            "公开开启入口真实COMMIT并在新连接精确防重");
+        File.WriteAllText(receiptPath, JsonSerializer.Serialize(new OpeningReceipt(after, now)));
     }
 
     static void Contract(AccountDatabase storage, CharacterRepository repository, AdventureCatalog adventure,

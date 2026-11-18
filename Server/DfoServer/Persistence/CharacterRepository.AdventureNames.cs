@@ -62,7 +62,7 @@ internal sealed partial class CharacterRepository
         bool changed = plan.After != plan.Before.State;
         using var db = database.Open();
         // 名称占用复验与写入共享同一writer；先查询再独立提交会允许两个账号抢到相同名称。
-        using var write = db.BeginWrite("CharacterRepository.CommitAdventureName", deferred: !changed);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitAdventureName", deferred: !changed);
         using var tx = write.Transaction;
 
         var result = CommitAdventureNameInTransaction(db, tx, out bool commit, owner, plan, catalog, now);

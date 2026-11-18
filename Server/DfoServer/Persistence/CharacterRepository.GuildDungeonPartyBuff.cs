@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Guild;
 
@@ -10,9 +11,9 @@ internal sealed partial class CharacterRepository
     {
         if (frozen.Count is < 2 or > 4 || active.Count is < 2 or > 4 || !active.Contains(characterId) ||
             frozen.Select(row => row.CharacterId).Distinct().Count() != frozen.Count) return 0;
-        using var db = database.Open(); using var tx = db.BeginRead();
-        using var query = ManagementCommand(db, tx, "SELECT 1 FROM characters WHERE id=$id AND account=$account",
-            ("$id", characterId), ("$account", owner.Account));
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
+        using var query = ManagementCommand(db, tx, "SELECT 1 FROM characters WHERE id=@id AND account=@account",
+            ("@id", characterId), ("@account", owner.Account));
         if (query.ExecuteScalar() is null) return 0;
         var own = frozen.SingleOrDefault(row => row.CharacterId == characterId);
         if (own is null || own.GuildId == 0 || ReadDungeonGuildMembership(db, tx, characterId) != own) return 0;

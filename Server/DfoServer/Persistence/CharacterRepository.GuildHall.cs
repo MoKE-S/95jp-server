@@ -12,7 +12,7 @@ internal sealed partial class CharacterRepository : IGuildHallStore
         owner.Execute(() =>
         {
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.SaveGuildHallPosition");
+            using var write = database.BeginWrite(db, "CharacterRepository.SaveGuildHallPosition");
             using var transaction = write.Transaction;
 
         var result = SaveGuildHallPositionInTransaction(db, transaction, out bool commit, owner, expected, position, returnPoint, entry);

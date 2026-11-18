@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -19,7 +20,7 @@ internal sealed partial class CharacterRepository
             SELECT b.checkpoint_json FROM character_evildom_war_seats s
             JOIN evildom_war_battles b ON b.battle_id=s.battle_id
             JOIN characters c ON c.id=s.character_id AND c.account=s.account
-            WHERE s.character_id=$id AND s.account=$account
+            WHERE s.character_id=@id AND s.account=@account
               AND json_type(b.checkpoint_json,'$.HiddenCompletion')='object'
               AND NOT EXISTS(SELECT 1 FROM character_evildom_war_hidden_rewards r
                 WHERE r.character_id=s.character_id AND r.battle_id=s.battle_id)
@@ -29,7 +30,7 @@ internal sealed partial class CharacterRepository
         var result = ImmutableArray.CreateBuilder<EvildomWarCompletion>();
         while (rows.Read())
         {
-            var checkpoint = ReadWarJson<EvildomWarCheckpoint>(rows.GetString(0));
+            var checkpoint = ReadWarJson<EvildomWarCheckpoint>(DirectoryName(rows, 0));
             checkpoint.Validate();
             if (checkpoint.HiddenCompletion is { } completion && completion.Facts.Any(fact => fact.Identity.CharacterId == characterId))
                 result.Add(completion);
@@ -46,13 +47,13 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("魔界实验室奖励缺少本人终点事实");
         string content = JsonSerializer.Serialize(snapshot);
         using var db = database.Open();
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             var duplicate = ReadEvildomWarHiddenReward(db, read, owner.Account, characterId, snapshot.Completion.BattleId, content);
             read.Commit();
             if (duplicate is not null) return duplicate;
         }
-        using var write = db.BeginWrite("CharacterRepository.CommitEvildomWarHiddenReward");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitEvildomWarHiddenReward");
         using var tx = write.Transaction;
         if (ReadEvildomWarHiddenReward(db, tx, owner.Account, characterId, snapshot.Completion.BattleId, content) is { } repeated)
         { tx.Commit(); return repeated; }
@@ -61,7 +62,7 @@ internal sealed partial class CharacterRepository
             SELECT b.checkpoint_json FROM character_evildom_war_seats s
             JOIN evildom_war_battles b ON b.battle_id=s.battle_id
             JOIN characters c ON c.id=s.character_id AND c.account=s.account
-            WHERE s.character_id=$id AND s.account=$account AND s.battle_id=$battle
+            WHERE s.character_id=@id AND s.account=@account AND s.battle_id=@battle
             """;
         string json = (string?)command.ExecuteScalar() ?? throw new InvalidOperationException("魔界实验室奖励角色或战役不匹配");
         var checkpoint = ReadWarJson<EvildomWarCheckpoint>(json);
@@ -69,37 +70,37 @@ internal sealed partial class CharacterRepository
         if (checkpoint.HiddenCompletion is null ||
             JsonSerializer.Serialize(checkpoint.HiddenCompletion) != JsonSerializer.Serialize(snapshot.Completion))
             throw new InvalidOperationException("魔界实验室奖励缺少原持久物件完成事实");
-        command.CommandText = "SELECT reward_json FROM character_evildom_war_rewards WHERE character_id=$id AND battle_id=$battle";
-        bool accounted = command.ExecuteScalar() is string finalJson &&
+        command.CommandText = "SELECT reward_json FROM character_evildom_war_rewards WHERE character_id=@id AND battle_id=@battle";
+        bool accounted = DirectoryScalarText(command.ExecuteScalar()) is string finalJson &&
             ReadWarJson<EvildomWarRewardSnapshot>(finalJson) is { } final &&
             final.Reward.Items.Any(item => item.Group == 1);
         var granted = accounted ? null : GrantClearRewardInTransaction(db, tx, owner, characterId, snapshot.Items,
             $"evildom-war-hidden:{snapshot.Completion.BattleId:N}:{characterId}", "魔界大战实验室",
             snapshot.Completion.Created.ToUnixTimeSeconds());
         var result = granted?.MailIds ?? [];
-        command.Parameters.AddWithValue("$reward", content);
-        command.Parameters.AddWithValue("$mails", JsonSerializer.Serialize(result));
+        GuildBind(command, "@reward", content);
+        GuildBind(command, "@mails", JsonSerializer.Serialize(result));
         command.CommandText = """
             INSERT INTO character_evildom_war_hidden_rewards(character_id,account,battle_id,reward_json,mail_ids)
-            VALUES($id,$account,$battle,$reward,$mails)
+            VALUES(@id,@account,@battle,@reward,@mails)
             """;
         command.ExecuteNonQuery(); tx.Commit();
         return new EvildomWarHiddenRewardCommit(result, accounted) { Delivery = granted };
     });
 
-    static EvildomWarHiddenRewardCommit? ReadEvildomWarHiddenReward(SqliteConnection db, SqliteTransaction tx, string account,
+    static EvildomWarHiddenRewardCommit? ReadEvildomWarHiddenReward(DbConnection db, DbTransaction tx, string account,
         ushort characterId, Guid battleId, string content)
     {
         using var command = WarCommand(db, tx, account, characterId, battleId);
         command.CommandText = """
             SELECT r.account,r.reward_json,r.mail_ids FROM character_evildom_war_hidden_rewards r
             JOIN characters c ON c.id=r.character_id AND c.account=r.account
-            WHERE r.character_id=$id AND r.battle_id=$battle
+            WHERE r.character_id=@id AND r.battle_id=@battle
             """;
         using var row = command.ExecuteReader();
         if (!row.Read()) return null;
-        if (row.GetString(0) != account || row.GetString(1) != content)
+        if (DirectoryName(row, 0) != account || DirectoryName(row, 1) != content)
             throw new InvalidDataException("同一魔界实验室的冻结奖励发生变化");
-        return new(ReadWarJson<ImmutableArray<uint>>(row.GetString(2)), true);
+        return new(ReadWarJson<ImmutableArray<uint>>(DirectoryName(row, 2)), true);
     }
 }

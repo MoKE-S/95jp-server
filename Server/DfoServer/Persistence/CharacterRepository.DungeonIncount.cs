@@ -106,7 +106,7 @@ internal sealed partial class CharacterRepository
         owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonIncountEntry");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonIncountEntry");
         using var tx = write.Transaction;
 
         var participantResult = CommitDungeonIncountEntryInTransaction(db, tx, out bool commit, owner, expected, dungeon, now, row, consumption, account, increment, check);
@@ -186,7 +186,7 @@ internal sealed partial class CharacterRepository
     public DungeonEntryResetResult ResetDungeonEntries(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ResetDungeonEntries");
+        using var write = database.BeginWrite(db, "CharacterRepository.ResetDungeonEntries");
         using var tx = write.Transaction;
 
         var participantResult = ResetDungeonEntriesInTransaction(db, tx, out bool commit, owner);

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -23,20 +24,20 @@ internal sealed partial class CharacterRepository
         string rewardJson = JsonSerializer.Serialize(prepared.Reward);
         string deathsJson = JsonSerializer.Serialize(fact.DeathEvents);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonAltarSettlement", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonAltarSettlement", deferred: true);
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.DungeonState?.LastAttempt != fact.Identity.TaskAttempt)
             throw new InvalidOperationException("祭坛结算角色或尝试已变化");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$instance", fact.Identity.InstanceId.ToString("N"));
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@instance", fact.Identity.InstanceId.ToString("N"));
         command.CommandText = """
             SELECT event_id,task_attempt,epoch,dungeon_id,completed_rounds,maximum_rounds,play_milliseconds,
               cleared,death_events,reward_json,gained_experience,proficiency_gained
-            FROM dungeon_altar_clear_receipts WHERE character_id=$id AND account=$account AND instance_id=$instance
+            FROM dungeon_altar_clear_receipts WHERE character_id=@id AND account=@account AND instance_id=@instance
             """;
         bool duplicate;
         uint gained = 0, proficiency = 0;
@@ -46,11 +47,11 @@ internal sealed partial class CharacterRepository
             duplicate = reader.Read();
             if (duplicate)
             {
-                if (reader.GetString(0) != prepared.EventId.ToString("N") || reader.GetInt64(1) != fact.Identity.TaskAttempt ||
+                if (DirectoryName(reader, 0) != prepared.EventId.ToString("N") || reader.GetInt64(1) != fact.Identity.TaskAttempt ||
                     reader.GetInt64(2) != fact.Identity.Epoch || reader.GetInt64(3) != fact.DungeonId ||
                     reader.GetInt64(4) != fact.CompletedRounds || reader.GetInt64(5) != fact.MaximumRounds ||
                     reader.GetInt64(6) != fact.PlayMilliseconds || reader.GetBoolean(7) != fact.Cleared ||
-                    reader.GetString(8) != deathsJson || reader.GetString(9) != rewardJson)
+                    DirectoryName(reader, 8) != deathsJson || DirectoryName(reader, 9) != rewardJson)
                     throw new InvalidDataException("同一祭坛实例的冻结奖励被修改");
                 gained = checked((uint)reader.GetInt64(10));
                 proficiency = checked((uint)reader.GetInt64(11));
@@ -63,12 +64,12 @@ internal sealed partial class CharacterRepository
                 current.GrowType != expected.GrowType || !current.Skills.OrderBy(row => row.Id).SequenceEqual(expected.Skills.OrderBy(row => row.Id)))
                 throw new InvalidOperationException("祭坛结算完整成长前提变化");
             command.CommandText = """
-                SELECT count(*) FROM dungeon_special_entry_receipts WHERE character_id=$id AND account=$account AND
-                  instance_id=$instance AND task_attempt=$attempt AND dungeon_id=$dungeon AND kind=$kind
+                SELECT count(*) FROM dungeon_special_entry_receipts WHERE character_id=@id AND account=@account AND
+                  instance_id=@instance AND task_attempt=@attempt AND dungeon_id=@dungeon AND kind=@kind
                 """;
-            command.Parameters.AddWithValue("$attempt", fact.Identity.TaskAttempt);
-            command.Parameters.AddWithValue("$dungeon", fact.DungeonId);
-            command.Parameters.AddWithValue("$kind", fact.DungeonId == 11006 ? 1 : 2);
+            GuildBind(command, "@attempt", fact.Identity.TaskAttempt);
+            GuildBind(command, "@dungeon", fact.DungeonId);
+            GuildBind(command, "@kind", fact.DungeonId == 11006 ? 1 : 2);
             if (Convert.ToInt64(command.ExecuteScalar()) != 1) throw new InvalidOperationException("祭坛结算缺少已提交入场事实");
             // 复用库存唯一写入入口，包含金币、UID、宠物/装扮detail、溢出邮件与任务刷新；事务由本次结算持有。
             var assets = CommitInventoryInTransaction(db, tx, owner, current, expected, prepared.Inventory);
@@ -76,12 +77,12 @@ internal sealed partial class CharacterRepository
             {
                 var result = CharacterGrowthPlan.AddExperience(assets, prepared.Reward.Experience, growth);
                 if (!result.Success || result.Plan is not { } plan) throw new InvalidOperationException("祭坛成长规划失败");
-                command.Parameters.AddWithValue("$revision", assets.Revision);
-                command.Parameters.AddWithValue("$level", plan.TargetLevel);
-                command.Parameters.AddWithValue("$experience", checked((long)plan.Learning.Experience));
+                GuildBind(command, "@revision", assets.Revision);
+                GuildBind(command, "@level", plan.TargetLevel);
+                GuildBind(command, "@experience", checked((long)plan.Learning.Experience));
                 command.CommandText = """
-                    UPDATE characters SET level=$level,experience=$experience,revision=revision+1
-                    WHERE id=$id AND account=$account AND revision=$revision
+                    UPDATE characters SET level=@level,experience=@experience,revision=revision+1
+                    WHERE id=@id AND account=@account AND revision=@revision
                     """;
                 if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("祭坛结算revision变化");
                 WriteLearning(db, tx, expected.Id, plan.Learning);
@@ -104,29 +105,29 @@ internal sealed partial class CharacterRepository
                     adventureCommit = WriteAdventureCredit(db, tx, owner.Account, credit, Game.Adventure.AdventureCreditSource.Earned, adventureCatalog!);
                 gained = checked((uint)plan.GainedExperience);
             }
-            command.Parameters.AddWithValue("$event", prepared.EventId.ToString("N"));
-            command.Parameters.AddWithValue("$epoch", fact.Identity.Epoch);
-            command.Parameters.AddWithValue("$rounds", fact.CompletedRounds);
-            command.Parameters.AddWithValue("$maximum", fact.MaximumRounds);
-            command.Parameters.AddWithValue("$milliseconds", (long)fact.PlayMilliseconds);
-            command.Parameters.AddWithValue("$cleared", fact.Cleared ? 1 : 0);
-            command.Parameters.AddWithValue("$deaths", deathsJson);
-            command.Parameters.AddWithValue("$reward", rewardJson);
-            command.Parameters.AddWithValue("$gained", gained);
-            command.Parameters.AddWithValue("$proficiency", proficiency);
+            GuildBind(command, "@event", prepared.EventId.ToString("N"));
+            GuildBind(command, "@epoch", fact.Identity.Epoch);
+            GuildBind(command, "@rounds", fact.CompletedRounds);
+            GuildBind(command, "@maximum", fact.MaximumRounds);
+            GuildBind(command, "@milliseconds", (long)fact.PlayMilliseconds);
+            GuildBind(command, "@cleared", fact.Cleared ? 1 : 0);
+            GuildBind(command, "@deaths", deathsJson);
+            GuildBind(command, "@reward", rewardJson);
+            GuildBind(command, "@gained", gained);
+            GuildBind(command, "@proficiency", proficiency);
             command.CommandText = """
                 INSERT INTO dungeon_altar_clear_receipts(character_id,account,instance_id,event_id,task_attempt,epoch,dungeon_id,
                   completed_rounds,maximum_rounds,play_milliseconds,cleared,death_events,reward_json,gained_experience,proficiency_gained)
-                VALUES($id,$account,$instance,$event,$attempt,$epoch,$dungeon,$rounds,$maximum,$milliseconds,$cleared,$deaths,$reward,$gained,$proficiency)
+                VALUES(@id,@account,@instance,@event,@attempt,@epoch,@dungeon,@rounds,@maximum,@milliseconds,@cleared,@deaths,@reward,@gained,@proficiency)
                 """;
             command.ExecuteNonQuery();
             current = Require(db, tx, owner.Account, expected.Name);
         }
         command.CommandText = """
-            SELECT play_milliseconds,completed_rounds FROM dungeon_altar_clear_receipts WHERE character_id=$id AND account=$account
-              AND dungeon_id=$dungeon ORDER BY completed_rounds DESC,play_milliseconds ASC LIMIT 1
+            SELECT play_milliseconds,completed_rounds FROM dungeon_altar_clear_receipts WHERE character_id=@id AND account=@account
+              AND dungeon_id=@dungeon ORDER BY completed_rounds DESC,play_milliseconds ASC LIMIT 1
             """;
-        if (!command.Parameters.Contains("$dungeon")) command.Parameters.AddWithValue("$dungeon", fact.DungeonId);
+        if (!command.Parameters.Contains("@dungeon")) GuildBind(command, "@dungeon", fact.DungeonId);
         uint bestTime;
         int bestRounds;
         using (var reader = command.ExecuteReader())

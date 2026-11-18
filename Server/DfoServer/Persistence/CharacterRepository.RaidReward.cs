@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -24,25 +25,25 @@ internal sealed partial class CharacterRepository : IRaidRewardStore
         ValidateInventoryPlan(expected, inventory);
         int week = prepared.Week;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitRaidReward");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitRaidReward");
         using var tx = write.Transaction;
         using var command = db.CreateCommand(); command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id); command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$instance", instance); command.Parameters.AddWithValue("$phase", prepared.Phase);
-        command.Parameters.AddWithValue("$kind", prepared.Kind);
-        command.Parameters.AddWithValue("$type", (byte)prepared.RaidType);
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM character_raid_reward_receipts WHERE instance_id=$instance AND raid_type<>$type) OR EXISTS(SELECT 1 FROM character_raid_runs WHERE instance_id=$instance AND raid_type<>$type)";
+        GuildBind(command, "@id", expected.Id); GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@instance", instance); GuildBind(command, "@phase", prepared.Phase);
+        GuildBind(command, "@kind", prepared.Kind);
+        GuildBind(command, "@type", (byte)prepared.RaidType);
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM character_raid_reward_receipts WHERE instance_id=@instance AND raid_type<>@type) OR EXISTS(SELECT 1 FROM character_raid_runs WHERE instance_id=@instance AND raid_type<>@type)";
         if (Convert.ToInt32(command.ExecuteScalar()) != 0) throw new InvalidDataException("攻坚实例类型不可改变");
-        command.CommandText = "SELECT plan_json,mail_ids,raid_type,account FROM character_raid_reward_receipts WHERE character_id=$id AND instance_id=$instance AND phase=$phase AND kind=$kind";
+        command.CommandText = "SELECT plan_json,mail_ids,raid_type,account FROM character_raid_reward_receipts WHERE character_id=@id AND instance_id=@instance AND phase=@phase AND kind=@kind";
         using (var reader = command.ExecuteReader())
         {
             if (reader.Read())
             {
-                string storedPlan = reader.GetString(0);
-                if (reader.GetInt32(2) != (int)prepared.RaidType || reader.GetString(3) != owner.Account ||
+                string storedPlan = DirectoryName(reader, 0);
+                if (reader.GetInt32(2) != (int)prepared.RaidType || DirectoryName(reader, 3) != owner.Account ||
                     !RaidRewardPlanMatches(storedPlan, plan, prepared.RaidType))
                     throw new InvalidDataException("同次攻坚奖励的牌面或规则已变化");
-                var mails = JsonSerializer.Deserialize<ImmutableArray<uint>>(reader.GetString(1));
+                var mails = JsonSerializer.Deserialize<ImmutableArray<uint>>(DirectoryName(reader, 1));
                 reader.Close();
                 var replay = Require(db, tx, owner.Account, expected.Name);
                 var settled = JsonSerializer.Deserialize<PreparedRaidReward>(storedPlan);
@@ -51,14 +52,14 @@ internal sealed partial class CharacterRepository : IRaidRewardStore
                 tx.Commit(); return new RaidRewardCommit(replay, true, mails) { SettledGrants = grants };
             }
         }
-        command.Parameters.AddWithValue("$week", week);
+        GuildBind(command, "@week", week);
         var runQuota = ReadRaidRunQuotaEpochs(db, tx, owner.Account, expected.Id, prepared.Instance, prepared.RaidType);
         if (runQuota is null && (prepared.RaidType != RaidKind.Anton || AntonResourceRewards.IsFormalSource(prepared.Source))) return null;
         long rewardEpoch = runQuota?.Reward ?? ReadRaidQuotaEpochs(db, tx, owner.Account, prepared.RaidType).Reward;
-        command.Parameters.AddWithValue("$rewardEpoch", rewardEpoch);
+        GuildBind(command, "@rewardEpoch", rewardEpoch);
         // 产品规格KB-20261026T064659-c2fb533dc5：每角色每周2次，周四06:00。
         // 用完最终奖励次数后，另一实例的第一阶段也不能继续领奖；同一实例的后续牌种不再占一次。
-        command.CommandText = "SELECT COUNT(DISTINCT instance_id) FROM character_raid_reward_receipts WHERE character_id=$id AND week_key=$week AND reward_epoch=$rewardEpoch AND final_phase=1 AND instance_id<>$instance";
+        command.CommandText = "SELECT COUNT(DISTINCT instance_id) FROM character_raid_reward_receipts WHERE character_id=@id AND week_key=@week AND reward_epoch=@rewardEpoch AND final_phase=1 AND instance_id<>@instance";
         if (prepared.RaidType == RaidKind.Anton)
         {
             command.CommandText += " AND raid_type=0";
@@ -67,8 +68,8 @@ internal sealed partial class CharacterRepository : IRaidRewardStore
             {
                 if (prepared.Phase is not (0 or 1) || prepared.FinalPhase != (prepared.Phase == 1)) return null;
                 string prefix = prepared.Phase == 0 ? "phase0" : "phase1";
-                command.CommandText = $"SELECT {prefix}_receipt FROM character_raid_runs WHERE character_id=$id AND account=$account AND instance_id=$instance AND raid_type=0";
-                if (command.ExecuteScalar() is not string json || JsonSerializer.Deserialize<RaidPhaseEligibility>(json) is not { Eligible: true } eligibility ||
+                command.CommandText = $"SELECT {prefix}_receipt FROM character_raid_runs WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=0";
+                if (DirectoryScalarText(command.ExecuteScalar()) is not string json || JsonSerializer.Deserialize<RaidPhaseEligibility>(json) is not { Eligible: true } eligibility ||
                     eligibility.Instance != prepared.Instance || eligibility.Character != expected.Id || eligibility.Phase != prepared.Phase ||
                     eligibility.RaidType != RaidKind.Anton || eligibility.Week != prepared.Week || eligibility.Source != prepared.Source ||
                     prepared.Card > 3 ||
@@ -82,13 +83,13 @@ internal sealed partial class CharacterRepository : IRaidRewardStore
             if (prepared.RaidType == RaidKind.Fiendwar ? prepared.Phase != 0 || !prepared.FinalPhase :
                 prepared.Phase is not (0 or 1) || prepared.FinalPhase != (prepared.Phase == 1)) return null;
             string prefix = prepared.Phase == 0 ? "phase0" : "phase1";
-            command.CommandText = $"SELECT {prefix}_receipt,{prefix}_event,{prefix}_anchor FROM character_raid_runs WHERE character_id=$id AND account=$account AND instance_id=$instance AND raid_type=$type";
+            command.CommandText = $"SELECT {prefix}_receipt,{prefix}_event,{prefix}_anchor FROM character_raid_runs WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=@type";
             using var eligibilityRow = command.ExecuteReader();
             if (!eligibilityRow.Read() || eligibilityRow.IsDBNull(0) ||
-                JsonSerializer.Deserialize<RaidPhaseEligibility>(eligibilityRow.GetString(0)) is not { Eligible: true } eligibility ||
+                JsonSerializer.Deserialize<RaidPhaseEligibility>(DirectoryName(eligibilityRow, 0)) is not { Eligible: true } eligibility ||
                 eligibility.Character != expected.Id || eligibility.Week != prepared.Week || eligibility.Source != prepared.Source ||
                 eligibility.Instance != prepared.Instance || eligibility.RaidType != prepared.RaidType || eligibility.Phase != prepared.Phase ||
-                eligibility.Event == Guid.Empty || eligibility.Event.ToString("N") != eligibilityRow.GetString(1) ||
+                eligibility.Event == Guid.Empty || eligibility.Event.ToString("N") != DirectoryName(eligibilityRow, 1) ||
                 eligibility.Anchor != eligibilityRow.GetInt64(2) || eligibility.Offers.IsDefault ||
                 (prepared.RaidType == RaidKind.Luke && LukeResourceRewards.IsFormalSource(prepared.Source) || prepared.RaidType == RaidKind.Fiendwar) && prepared.Card > 3 ||
                 eligibility.Offers.SingleOrDefault(offer => offer.Kind == prepared.Kind && offer.Card ==
@@ -132,18 +133,18 @@ internal sealed partial class CharacterRepository : IRaidRewardStore
         var mailIds = ImmutableArray.CreateBuilder<uint>();
         for (int offset = 0; offset < inventory.OverflowItems.Length; offset += 10)
         {
-            command.CommandText = "SELECT mail_id FROM mailbox_messages WHERE delivery_key=$key";
-            if (command.Parameters.Contains("$key")) command.Parameters.RemoveAt("$key");
-            command.Parameters.AddWithValue("$key", $"inventory-overflow:{expected.Id}:{expected.Revision + 1}:{offset / 10}");
+            command.CommandText = "SELECT mail_id FROM mailbox_messages WHERE delivery_key=@key";
+            if (command.Parameters.Contains("@key")) command.Parameters.RemoveAt("@key");
+            GuildBind(command, "@key", $"inventory-overflow:{expected.Id}:{expected.Revision + 1}:{offset / 10}");
             mailIds.Add(checked((uint)Convert.ToInt64(command.ExecuteScalar())));
         }
         command.CommandText = """
             INSERT INTO character_raid_reward_receipts(character_id,account,instance_id,phase,kind,card,week_key,final_phase,plan_json,mail_ids,created_at,raid_type,reward_epoch)
-            VALUES($id,$account,$instance,$phase,$kind,$card,$week,$final,$plan,$mails,$now,$type,$rewardEpoch)
+            VALUES(@id,@account,@instance,@phase,@kind,@card,@week,@final,@plan,@mails,@now,@type,@rewardEpoch)
             """;
-        command.Parameters.AddWithValue("$card", prepared.Card); command.Parameters.AddWithValue("$final", prepared.FinalPhase ? 1 : 0);
-        command.Parameters.AddWithValue("$plan", plan); command.Parameters.AddWithValue("$mails", JsonSerializer.Serialize(mailIds.ToImmutable()));
-        command.Parameters.AddWithValue("$now", now.ToUnixTimeSeconds()); command.ExecuteNonQuery();
+        GuildBind(command, "@card", prepared.Card); GuildBind(command, "@final", prepared.FinalPhase ? 1 : 0);
+        GuildBind(command, "@plan", plan); GuildBind(command, "@mails", JsonSerializer.Serialize(mailIds.ToImmutable()));
+        GuildBind(command, "@now", now.ToUnixTimeSeconds()); command.ExecuteNonQuery();
         // 原资格、库存与奖励回执同事务内，只按本笔真实入包材料推进任务。
         ApplyBattlePassUndefeatedSong(db, tx, owner.Account, settledPrepared, settledPlan, now,
             songAdjusted ? RaidSongQuota.PositiveAmount(settledPrepared.Grants) : null);
@@ -167,17 +168,17 @@ internal sealed partial class CharacterRepository : IRaidRewardStore
         return RaidSongQuota.IsSongCapSettlement(stored, expected);
     }
 
-    static void UpdateRaidSongEligibility(SqliteConnection db, SqliteTransaction tx, string account, ushort character, PreparedRaidReward prepared)
+    static void UpdateRaidSongEligibility(DbConnection db, DbTransaction tx, string account, ushort character, PreparedRaidReward prepared)
     {
         string prefix = prepared.Phase == 0 ? "phase0" : "phase1";
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", character);
-        command.Parameters.AddWithValue("$account", account);
-        command.Parameters.AddWithValue("$instance", prepared.Instance.ToString("N"));
-        command.Parameters.AddWithValue("$type", (byte)prepared.RaidType);
-        command.CommandText = $"SELECT {prefix}_receipt FROM character_raid_runs WHERE character_id=$id AND account=$account AND instance_id=$instance AND raid_type=$type";
-        if (command.ExecuteScalar() is not string json)
+        GuildBind(command, "@id", character);
+        GuildBind(command, "@account", account);
+        GuildBind(command, "@instance", prepared.Instance.ToString("N"));
+        GuildBind(command, "@type", (byte)prepared.RaidType);
+        command.CommandText = $"SELECT {prefix}_receipt FROM character_raid_runs WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=@type";
+        if (DirectoryScalarText(command.ExecuteScalar()) is not string json)
             throw new InvalidDataException("不渝之咏额度结算缺少原阶段资格");
         var eligibility = JsonSerializer.Deserialize<RaidPhaseEligibility>(json)
             ?? throw new InvalidDataException("不渝之咏额度结算资格为空");
@@ -192,8 +193,8 @@ internal sealed partial class CharacterRepository : IRaidRewardStore
             return RaidSongQuota.ApplyGrants(offer, prepared.Grants);
         }).ToImmutableArray();
         if (!found) throw new InvalidDataException("不渝之咏额度结算未命中原牌面");
-        command.Parameters.AddWithValue("$receipt", JsonSerializer.Serialize(eligibility with { Offers = offers }));
-        command.CommandText = $"UPDATE character_raid_runs SET {prefix}_receipt=$receipt WHERE character_id=$id AND account=$account AND instance_id=$instance AND raid_type=$type";
+        GuildBind(command, "@receipt", JsonSerializer.Serialize(eligibility with { Offers = offers }));
+        command.CommandText = $"UPDATE character_raid_runs SET {prefix}_receipt=@receipt WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=@type";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("不渝之咏额度结算未写回原阶段资格");
     }
 }

@@ -21,7 +21,7 @@ internal sealed partial class CharacterRepository
             Rule = prepared.Reward is null ? null : DungeonDespairRewardPlan.RuleId, Progress = prepared.Title?.Progress,
             Sections = prepared.Title?.Sections.Order().ToArray(), Postals = prepared.Title?.Postals, Items = prepared.Title?.PostalItems });
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonDespairClear", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonDespairClear", deferred: true);
         using var tx = write.Transaction;
 
         var participantResult = CommitDungeonDespairClearInTransaction(db, tx, out bool commit, owner, run, prepared);

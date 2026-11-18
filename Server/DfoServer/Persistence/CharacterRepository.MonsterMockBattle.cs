@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
     public MockBattleAccount? ReadMockBattle(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
         return ReadMockBattle(db, tx, owner.Account);
     });
 
@@ -44,7 +44,7 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
     public MockBattleCommit CommitMockBattle(AccountOwners.Lease owner, Character expected, MockBattlePlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitMockBattle");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitMockBattle");
         using var tx = write.Transaction;
         var actual = ReadMockBattle(db, tx, owner.Account);
         if ((actual?.Revision ?? 0) != plan.Before.Revision)
@@ -153,7 +153,7 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
         if (limit is < 1 or > 3 || stars is < 0 or > 25 || name?.Length > 32)
             throw new ArgumentOutOfRangeException(nameof(limit));
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
         var opponents = ImmutableArray.CreateBuilder<MockBattleOpponent>();
         var selected = new HashSet<string>(StringComparer.Ordinal);
         void Query(int bucket, string? cursor)
@@ -163,23 +163,28 @@ internal sealed partial class CharacterRepository : IMonsterMockBattleStore
             command.CommandText = name is not null ? """
                 SELECT m.account,a.name,m.revision,m.state FROM account_adventures a
                 JOIN account_monster_mock_battle m ON m.account=a.account
-                WHERE m.account<>$account AND m.lineup_stars>0 AND a.name_initialized=1
-                  AND a.name=$name COLLATE NOCASE ORDER BY m.account LIMIT $limit
+                WHERE m.account<>@account AND m.lineup_stars>0 AND a.name_initialized=1
+                  AND a.name=@name COLLATE NOCASE ORDER BY m.account LIMIT @limit
                 """ : """
                 SELECT m.account,a.name,m.revision,m.state FROM account_monster_mock_battle m
                 JOIN account_adventures a ON a.account=m.account
-                WHERE m.account<>$account AND m.lineup_stars=$stars AND m.account>$after AND a.name_initialized=1
-                ORDER BY m.account LIMIT $limit
+                WHERE m.account<>@account AND m.lineup_stars=@stars AND m.account>@after AND a.name_initialized=1
+                ORDER BY m.account LIMIT @limit
                 """;
-            command.Parameters.AddWithValue("$account", account);
-            command.Parameters.AddWithValue("$stars", bucket);
-            command.Parameters.AddWithValue("$after", cursor ?? "");
-            command.Parameters.AddWithValue("$name", name ?? "");
-            command.Parameters.AddWithValue("$limit", limit);
+            if (db is not SqliteConnection && name is not null)
+                command.CommandText = "SELECT m.account,a.name,m.revision,m.state FROM account_adventures a " +
+                    "JOIN account_monster_mock_battle m ON m.account=a.account " +
+                    "WHERE m.account<>@account AND m.lineup_stars>0 AND a.name_initialized=1 AND " +
+                    GuildAsciiLower("a.name") + "=" + GuildAsciiLower("@name") + " ORDER BY m.account LIMIT @limit";
+            GuildBind(command, "@account", account);
+            GuildBind(command, "@stars", bucket);
+            GuildBind(command, "@after", cursor ?? "");
+            GuildBind(command, "@name", name ?? "");
+            GuildBind(command, "@limit", limit);
             using var reader = command.ExecuteReader();
             while (reader.Read() && opponents.Count < limit)
-                if (selected.Add(reader.GetString(0))) opponents.Add(new(reader.GetString(0), reader.GetString(1),
-                    ReadMockBattle(reader.GetInt64(2), reader.GetString(3))));
+                if (selected.Add(DirectoryName(reader, 0))) opponents.Add(new(DirectoryName(reader, 0), DirectoryName(reader, 1),
+                    ReadMockBattle(reader.GetInt64(2), DirectoryName(reader, 3))));
         }
         if (name is not null) Query(0, null);
         else

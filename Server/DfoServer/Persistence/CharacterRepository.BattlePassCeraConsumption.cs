@@ -21,7 +21,7 @@ internal sealed partial class CharacterRepository
         using var command = db.CreateCommand(); command.Transaction = tx;
         DirectoryBind(command, "@account", DirectoryText(db, account)); DirectoryBind(command, "@season", policy.SeasonKey);
         command.CommandText = "SELECT rules_json FROM battle_pass_season_rules WHERE season_key=@season";
-        if (command.ExecuteScalar() is not string rules || rules != policy.RulesJson)
+        if (DirectoryScalarText(command.ExecuteScalar()) is not string rules || rules != policy.RulesJson)
             throw new InvalidDataException("商城消费的战令规则已变化");
         command.CommandText = (db is SqliteConnection ? "INSERT INTO account_battle_pass_seasons(account,season_key) VALUES(@account,@season) ON CONFLICT(account,season_key) DO NOTHING" : "INSERT INTO account_battle_pass_seasons(account,season_key) SELECT @account,@season WHERE NOT EXISTS(SELECT 1 FROM account_battle_pass_seasons WHERE account=@account AND season_key=@season)");
         command.ExecuteNonQuery();

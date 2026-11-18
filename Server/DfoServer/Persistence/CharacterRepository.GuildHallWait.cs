@@ -42,7 +42,7 @@ internal sealed partial class CharacterRepository : IGuildHallWaitStore
             credit.Periods > rules.DailyMaximum / (long)rules.Points + 1 ||
             !credit.EventId.StartsWith($"hall:{actor.CharacterId}:", StringComparison.Ordinal) || credit.EventId.Length > 256)
             throw new InvalidDataException("公会大厅等待贡献事件无效");
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CreditGuildHallWait");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CreditGuildHallWait");
         using var tx = write.Transaction;
 
         var result = CreditGuildHallWaitInTransaction(db, tx, out bool commit, actor, credit, rules, now);

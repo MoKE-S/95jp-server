@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -40,7 +41,7 @@ internal sealed partial class CharacterRepository
         if (!SameInventory(plan.Inventory.After with { Items = plan.Inventory.Before.Items }, plan.Inventory))
             throw new InvalidDataException("地面丢弃包含无关资产变化");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonDiscard", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonDiscard", deferred: true);
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name, expected.Inventory);
         string action = InventoryGroundAction("discard", ground);
@@ -61,12 +62,12 @@ internal sealed partial class CharacterRepository
         var committed = CommitInventoryInTransaction(db, tx, owner, current, expected, inventory);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$next", reservedThrough);
-        command.Parameters.AddWithValue("$oldKey", state.NextObjectKey);
-        command.Parameters.AddWithValue("$attempt", state.LastAttempt);
-        command.CommandText = "UPDATE character_dungeon_state SET next_object_key=$next WHERE character_id=$id AND account=$account AND next_object_key=$oldKey AND last_attempt=$attempt";
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@next", reservedThrough);
+        GuildBind(command, "@oldKey", state.NextObjectKey);
+        GuildBind(command, "@attempt", state.LastAttempt);
+        command.CommandText = "UPDATE character_dungeon_state SET next_object_key=@next WHERE character_id=@id AND account=@account AND next_object_key=@oldKey AND last_attempt=@attempt";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("地面丢弃key预留失去原owner");
         var itemRead = ReadInventoryItemRevision(db, tx, owner.Account, committed.Id);
         tx.Commit();
@@ -79,15 +80,15 @@ internal sealed partial class CharacterRepository
         $"dungeon_inventory_{kind}:{ground.DeathEventId:N}:{ground.Reservation.GroundKey}";
 
     // 复用已有库存审计确定结果不明的提交，不增加地面表或伪造怪物奖励回执。
-    static bool HasInventoryGroundCommit(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner, ushort id, string action)
+    static bool HasInventoryGroundCommit(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, ushort id, string action)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$id", id);
-        command.Parameters.AddWithValue("$generation", owner.Generation);
-        command.Parameters.AddWithValue("$action", action);
-        command.CommandText = "SELECT count(*) FROM inventory_audit_log WHERE account=$account AND character_id=$id AND generation=$generation AND action_name=$action";
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@id", id);
+        GuildBind(command, "@generation", owner.Generation);
+        GuildBind(command, "@action", action);
+        command.CommandText = "SELECT count(*) FROM inventory_audit_log WHERE account=@account AND character_id=@id AND generation=@generation AND action_name=@action";
         long count = Convert.ToInt64(command.ExecuteScalar());
         if (count > 1) throw new InvalidDataException("单槽地面操作出现重复库存审计");
         return count == 1;
@@ -116,7 +117,7 @@ internal sealed partial class CharacterRepository
                 (before.Core with { Value = ground.Core.Value, SortLockFlag = ground.Core.SortLockFlag }) != ground.Core))
             throw new InvalidDataException("丢弃拾取没有保留完整核心或正确数量");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDiscardPickup", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDiscardPickup", deferred: true);
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name, expected.Inventory);
         string action = InventoryGroundAction("pickup", ground);

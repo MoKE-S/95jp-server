@@ -13,7 +13,7 @@ internal sealed partial class CharacterRepository
         uint dungeonId, GuildDungeonCatalog catalog) => owner.Execute<GuildDungeonAdmission?>(() =>
     {
         if (catalog.Find(dungeonId) is null) return null;
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = PrepareGuildDungeonEntryInTransaction(db, tx, owner, characterId, dungeonId, catalog);
         return result;

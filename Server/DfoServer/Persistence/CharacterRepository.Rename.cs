@@ -13,7 +13,7 @@ internal sealed partial class CharacterRepository : ICharacterRenamer
     {
         if (!CharacterName.IsValid(newName)) throw new InvalidDataException("新角色名无效");
         using (var db = database.Open())
-        using (var write = db.BeginWrite("CharacterRepository.Rename"))
+        using (var write = database.BeginWrite(db, "CharacterRepository.Rename"))
         using (var tx = write.Transaction)
         {
             RenameInTransaction(db, tx, owner, expected, newName);

@@ -17,7 +17,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
     public WeeklyAttendanceSeason? ReadWeeklyAttendanceSeason()
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadWeeklyAttendanceSeasonInTransaction(db, tx);
         return participantResult;
@@ -37,7 +37,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
         DateTimeOffset now, WeeklyAttendanceCatalog catalog) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             RequireWeeklyAttendanceCharacter(db, read, owner, expected);
             if (ReadWeeklyAttendanceSeason(db, read) is { } existing)
@@ -47,7 +47,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
             }
             RequireWeeklyAttendanceEnabled(db, read, now);
         }
-        using var write = db.BeginWrite("WeeklyAttendance.Activate");
+        using var write = database.BeginWrite(db, "WeeklyAttendance.Activate");
         using var tx = write.Transaction;
         var result = ActivateWeeklyAttendanceInTransaction(db, tx, out bool commit, owner, expected, now, catalog);
         if (commit) tx.Commit();
@@ -96,7 +96,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
         WeeklyAttendanceCatalog catalog) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadWeeklyAttendanceInTransaction(db, tx, owner, season, catalog);
         return participantResult;
@@ -113,7 +113,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
         IReadOnlyList<ImmutableArray<InventoryItem>> attachments) => owner.Execute<WeeklyAttendanceCommit>(() =>
     {
         using var db = database.Open();
-        using (var tx = db.BeginRead())
+        using (var tx = AccountDatabase.ReadSnapshot(db))
         {
             RequireWeeklyAttendanceCharacter(db, tx, owner, expected);
             RequireWeeklyAttendanceEnabled(db, tx, now);
@@ -128,7 +128,7 @@ internal sealed partial class CharacterRepository : IWeeklyAttendanceStore
                     attachments[i].Sum(item => (long)item.Core.Count) != rewards[i].Count)
                     throw new InvalidDataException("周签到邮件附件与目录不符");
         }
-        using var write = db.BeginWrite("WeeklyAttendance.Claim");
+        using var write = database.BeginWrite(db, "WeeklyAttendance.Claim");
         using var transaction = write.Transaction;
         var result = CommitWeeklyAttendanceInTransaction(db, transaction, out bool commit, owner, expected, season, now, catalog, claim, bonus, attachments);
         if (commit) transaction.Commit();

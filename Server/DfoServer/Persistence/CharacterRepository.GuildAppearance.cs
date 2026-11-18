@@ -22,7 +22,7 @@ internal sealed partial class CharacterRepository : IGuildAppearanceStore
     public GuildAppearance? ReadGuildAppearance(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildAppearanceInTransaction(db, tx, owner, characterId);
         return result;
@@ -47,7 +47,7 @@ internal sealed partial class CharacterRepository : IGuildAppearanceStore
             change.LegacyMark ? !catalog.ValidLegacyMark(change.Mark) : !catalog.ValidPackedMark(change.Mark))
             return new(34);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ChangeGuildAppearance");
+        using var write = database.BeginWrite(db, "CharacterRepository.ChangeGuildAppearance");
         using var tx = write.Transaction;
 
         var result = ChangeGuildAppearanceInTransaction(db, tx, out bool commit, actor, change, catalog);

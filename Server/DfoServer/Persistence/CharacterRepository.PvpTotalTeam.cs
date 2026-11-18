@@ -64,7 +64,7 @@ internal sealed partial class CharacterRepository : IPvpTotalTeamStore
             expected is not null && (desired.Id != expected.Id || desired.Name != expected.Name))
             throw new InvalidOperationException("总力编队规划身份无效");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.SavePvpTotalTeam");
+        using var write = database.BeginWrite(db, "CharacterRepository.SavePvpTotalTeam");
         using var tx = write.Transaction;
 
         var result = SavePvpTotalTeamInTransaction(db, tx, out bool commit, owner, expected, desired, characters);

@@ -11,7 +11,7 @@ internal sealed partial class CharacterRepository
     public GriefTowerProgress ReadGriefTower(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
         return ReadGriefTower(db, tx, owner.Account, characterId);
     });
 

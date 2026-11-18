@@ -106,7 +106,7 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
     public Character? LoadCharacterById(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var transaction = db.BeginRead();
+        using var transaction = AccountDatabase.ReadSnapshot(db);
 
         var result = LoadCharacterByIdInTransaction(db, transaction, owner, characterId);
         return result;
@@ -145,7 +145,7 @@ internal sealed partial class CharacterRepository : IGuildDirectoryStore
         owner.Execute(() =>
         {
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CreateGuild");
+            using var write = database.BeginWrite(db, "CharacterRepository.CreateGuild");
             using var transaction = write.Transaction;
 
         var result = CreateGuildInTransaction(db, transaction, out bool commit, owner, expected, plan);

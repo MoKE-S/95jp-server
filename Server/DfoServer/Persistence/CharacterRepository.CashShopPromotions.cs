@@ -18,7 +18,7 @@ internal sealed partial class CharacterRepository
     public PromotionProgress Read(AccountOwners.Lease owner, PromotionScope scope) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadInTransaction(db, tx, owner, scope);
         return participantResult;
@@ -35,7 +35,7 @@ internal sealed partial class CharacterRepository
         var policy = entry.Policy ?? throw new InvalidOperationException("促销策略无效");
         policy.Validate(entry.Configuration.Rules);
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadInTransaction(db, tx, owner, entry);
         return participantResult;
@@ -57,7 +57,7 @@ internal sealed partial class CharacterRepository
     {
         if (orderId == Guid.Empty) return null;
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = RestoreCommittedInTransaction(db, tx, owner, orderId);
         return participantResult;
@@ -91,7 +91,7 @@ internal sealed partial class CharacterRepository
             throw new InvalidOperationException("促销订单身份与当前账号角色不一致");
         using var db = database.Open();
         // 恢复只读原事实；不重新结算、分配UID，运行开关和进程修订不改变已提交事实。
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             var replay = ReadPromotionOrder(db, read, owner.Account, order.Id,
                 () => PromotionBusinessSnapshot(plan, CashShopPromotionCatalog.RuleSnapshot(plan.Rules, plan.EffectivePolicy)));
@@ -103,7 +103,7 @@ internal sealed partial class CharacterRepository
         ValidatePromotionCatalog(plan, rules);
         ValidatePromotionPurchase(plan, now);
         // 唯一外层写事务；库存与每封邮件只参与同一连接，不调用独立提交入口。
-        using var write = db.BeginWrite("CharacterRepository.CashShopPromotions.Commit");
+        using var write = database.BeginWrite(db, "CharacterRepository.CashShopPromotions.Commit");
         using var tx = write.Transaction;
 
         var result = CommitInTransaction(db, tx, out bool commit, owner, plan, now);

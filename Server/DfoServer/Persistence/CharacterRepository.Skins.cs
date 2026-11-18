@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository
         DirectoryBind(command, "@account", DirectoryText(db, account));
         using var reader = command.ExecuteReader();
         return reader.Read()
-            ? JsonSerializer.Deserialize<SkinStorageState>(reader.GetString(0)) ?? throw new InvalidDataException("账号皮肤仓状态缺失")
+            ? JsonSerializer.Deserialize<SkinStorageState>(DirectoryName(reader, 0)) ?? throw new InvalidDataException("账号皮肤仓状态缺失")
             : SkinStorageState.Empty;
     }
 

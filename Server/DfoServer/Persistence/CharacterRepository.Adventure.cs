@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository
 {
     public AdventureSnapshot ReadAdventure(AccountOwners.Lease owner, AdventureCatalog catalog, DateTimeOffset now) => owner.Execute(() =>
     {
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadAdventureInTransaction(db, tx, owner, catalog, now);
         return result;
@@ -102,7 +102,8 @@ internal sealed partial class CharacterRepository
     public void WriteAdventureWeeklyConfig(AccountOwners.Lease owner, ImmutableArray<byte> slots) => owner.Execute(() =>
     {
         AdventureWeekly.Validate(slots);
-        using var db = database.Open(); using var tx = db.BeginTransaction();
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.WriteAdventureWeeklyConfig");
+        using var tx = write.Transaction;
 
         var result = WriteAdventureWeeklyConfigInTransaction(db, tx, out bool commit, owner, slots);
         if (commit) tx.Commit();
@@ -148,14 +149,14 @@ internal sealed partial class CharacterRepository
     {
         using var db = database.Open();
         int day = AdventurePeriod.LoginDay(now);
-        using var query = db.CreateCommand(); query.Parameters.AddWithValue("@account", owner.Account);
+        using var query = db.CreateCommand(); GuildBind(query, "@account", owner.Account);
         query.CommandText = "SELECT login_streak_days,last_login_day FROM account_adventures WHERE account=@account";
         bool exists = false; int streak = 0, lastDay = 0;
         using (var reader = query.ExecuteReader())
             if (reader.Read()) { exists = true; streak = reader.GetInt32(0); lastDay = reader.GetInt32(1); }
         // 冒险团和当前战令日来源均已初始化时保持只读；时钟回拨不新增旧日来源。
         if (exists && day <= lastDay && !BattlePassDailyLoginPending(db, null, owner.Account, lastDay, day, now)) return true;
-        using var write = db.BeginWrite("CharacterRepository.InitializeAdventure");
+        using var write = database.BeginWrite(db, "CharacterRepository.InitializeAdventure");
         using var tx = write.Transaction;
         var result = InitializeAdventureInTransaction(db, tx, out bool commit, owner, catalog, now);
         if (commit) tx.Commit();

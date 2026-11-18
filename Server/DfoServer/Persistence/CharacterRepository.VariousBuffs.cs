@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return [];
         if (DirectoryName(reader, 0) != account) throw new InvalidDataException("通用Buff账号归属损坏");
-        var rows = JsonSerializer.Deserialize<ImmutableArray<VariousBuffState>>(reader.GetString(1));
+        var rows = JsonSerializer.Deserialize<ImmutableArray<VariousBuffState>>(DirectoryName(reader, 1));
         VariousBuffState.Validate(rows);
         return rows;
     }

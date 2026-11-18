@@ -7,7 +7,7 @@ using MySqlConnector;
 
 namespace DfoServer.Persistence;
 
-// 本批只替换凭据链路的ADO边界；默认路径仍由原SQLite引导/闸门负责。
+// 同一运行仓储显式共享ADO后端；路径兼容入口仍由原SQLite引导/闸门负责。
 internal abstract class AccountDatabase
 {
     internal abstract DbConnection Open();
@@ -40,6 +40,7 @@ internal abstract class AccountDatabase
 internal sealed class SqliteAccountDatabase(string path) : AccountDatabase
 {
     readonly SqliteGameDatabase database = new(path);
+    internal ImmediateConnection OpenImmediate() => database.OpenImmediate();
     internal override DbConnection Open() => database.Open();
     internal override object AccountValue(string account) => account;
     internal override AccountWriteLease BeginWrite(DbConnection connection, string action)

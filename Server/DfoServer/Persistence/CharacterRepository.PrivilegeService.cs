@@ -15,9 +15,9 @@ internal sealed partial class CharacterRepository : IPrivilegeServiceRoster
         command.CommandText = """
             SELECT c.slot,COALESCE(p.expires_at,0) FROM characters c
             LEFT JOIN character_privilege_service p ON p.character_id=c.id
-            WHERE c.account=$account ORDER BY c.slot;
+            WHERE c.account=@account ORDER BY c.slot;
             """;
-        command.Parameters.AddWithValue("$account", owner.Account);
+        GuildBind(command, "@account", owner.Account);
         var result = ImmutableArray.CreateBuilder<PrivilegeServiceRosterEntry>();
         using var reader = command.ExecuteReader();
         while (reader.Read()) result.Add(new(checked((ushort)reader.GetInt32(0)), reader.GetInt64(1)));

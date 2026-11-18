@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Guild;
 using DfoServer.Game.Raids;
@@ -7,7 +8,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    void CommitRaidGuildContribution(SqliteConnection db, SqliteTransaction tx, Guid instance, RaidKind kind,
+    void CommitRaidGuildContribution(DbConnection db, DbTransaction tx, Guid instance, RaidKind kind,
         IReadOnlyCollection<RaidPhaseEligibility> receipts,
         ImmutableDictionary<ushort, ImmutableArray<ushort>> parties, long now)
     {
@@ -19,10 +20,10 @@ internal sealed partial class CharacterRepository
             SELECT r.character_id,r.account,r.guild_id,r.guild_joined_at,
                 EXISTS(SELECT 1 FROM guild_members m WHERE m.character_id=r.character_id
                     AND m.guild_id=r.guild_id AND m.joined_at_unix=r.guild_joined_at)
-            FROM character_raid_runs r WHERE r.instance_id=$instance AND r.raid_type=$type
+            FROM character_raid_runs r WHERE r.instance_id=@instance AND r.raid_type=@type
             """;
-        command.Parameters.AddWithValue("$instance", instance.ToString("N"));
-        command.Parameters.AddWithValue("$type", (byte)kind);
+        GuildBind(command, "@instance", instance.ToString("N"));
+        GuildBind(command, "@type", (byte)kind);
         var members = new Dictionary<ushort, (string Account, GuildDungeonMembership Frozen, bool Current)>();
         using (var reader = command.ExecuteReader())
             while (reader.Read())
@@ -30,7 +31,7 @@ internal sealed partial class CharacterRepository
                 // 旧run没有原入场会籍，不能按当前关系补造或追发贡献。
                 if (reader.IsDBNull(2) || reader.IsDBNull(3)) continue;
                 ushort id = checked((ushort)reader.GetInt32(0));
-                members.Add(id, (reader.GetString(1), new(id, checked((uint)reader.GetInt64(2)), reader.GetInt64(3)), reader.GetBoolean(4)));
+                members.Add(id, (DirectoryName(reader, 1), new(id, checked((uint)reader.GetInt64(2)), reader.GetInt64(3)), reader.GetBoolean(4)));
             }
         foreach (ushort id in eligible.Order())
         {

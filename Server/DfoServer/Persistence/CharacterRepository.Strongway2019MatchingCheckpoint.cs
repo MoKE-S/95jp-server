@@ -30,7 +30,7 @@ internal sealed partial class CharacterRepository
         item.ValidateDetails(allocating: true);
         var period = Strongway2019RewardPeriod.At(DateTimeOffset.FromUnixTimeSeconds(terminal.Created));
         string rewardJson = JsonSerializer.Serialize(new { Item = item });
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.FreezeStrongway2019MatchingCheckpoint");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.FreezeStrongway2019MatchingCheckpoint");
         using var tx = write.Transaction;
 
         var participantResult = FreezeStrongway2019MatchingCheckpointInTransaction(db, tx, out bool commit, reporter, competition, members, item);
@@ -105,7 +105,7 @@ internal sealed partial class CharacterRepository
 
     bool ClaimStrongway2019MatchingFacts(AccountOwners.Lease owner, ushort character)
     {
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.ClaimStrongway2019MatchingFacts");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.ClaimStrongway2019MatchingFacts");
         using var tx = write.Transaction;
 
         var participantResult = ClaimStrongway2019MatchingFactsInTransaction(db, tx, out bool commit, owner, character);

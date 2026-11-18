@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.GameWorld.Items;
@@ -17,7 +18,7 @@ internal sealed partial class CharacterRepository
             (long)plan.Inventory.After.ReviveCoins - expected.Inventory.ReviveCoins != plan.Definition.Amount)
             throw new InvalidDataException("旧状态道具必须绑定原角色、源实例及对应的消费结果");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitLegacyStatusConsumable", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitLegacyStatusConsumable", deferred: true);
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Level != expected.Level || current.Job != expected.Job || current.GrowType != expected.GrowType ||

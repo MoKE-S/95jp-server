@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository : IDailyAttendanceStore
     {
         PcRoomTimePointDay.Validate(day);
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadDailyAttendanceInTransaction(db, tx, owner, day);
         return participantResult;
@@ -33,12 +33,12 @@ internal sealed partial class CharacterRepository : IDailyAttendanceStore
     {
         using var db = database.Open();
         // 无可领档位与关闭状态不申请writer；真正领取在事务内重验账号、角色及活动版本。
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             var before = ReadDailyAttendance(db, read, owner.Account, plan.Before.Day);
             if (before != plan.Before || !DailyAttendanceActive(db, read, plan)) return new DailyAttendanceCommit(before);
         }
-        using var write = db.BeginWrite("CharacterRepository.ClaimDailyAttendance");
+        using var write = database.BeginWrite(db, "CharacterRepository.ClaimDailyAttendance");
         using var tx = write.Transaction;
 
         var participantResult = ClaimDailyAttendanceInTransaction(db, tx, out bool commit, owner, expected, plan);

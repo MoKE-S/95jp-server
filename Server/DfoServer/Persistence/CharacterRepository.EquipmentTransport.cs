@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Creatures;
 using DfoServer.Game.Inventory.Services;
@@ -17,7 +18,7 @@ internal sealed partial class CharacterRepository
                 !split && plan.Inventory.AfterIndex.FindUid(plan.Target.Uid) is not null))
             throw new InvalidOperationException("装备跨界计划与原实例不符");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.EquipmentTransport");
+        using var write = database.BeginWrite(db, "CharacterRepository.EquipmentTransport");
         using var tx = write.Transaction;
         var recipient = plan.Recipient is null ? null : FindMailRecipientById(db, tx, plan.Recipient.Id);
         if (plan.Recipient is not null && (recipient is null || recipient.Id == plan.Character.Id ||

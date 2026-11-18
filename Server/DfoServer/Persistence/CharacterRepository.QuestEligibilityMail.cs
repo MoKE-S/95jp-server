@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Mailbox;
@@ -12,7 +13,7 @@ internal sealed partial class CharacterRepository
         if (plan.Mails.IsEmpty) return ImmutableArray<uint>.Empty;
         if (quests is null) throw new InvalidOperationException("任务资格邮件缺少权威任务目录");
         using var db=database.Open();
-        using var write=db.BeginWrite("CharacterRepository.CommitQuestEligibilityMail",deferred:true);
+        using var write=database.BeginWrite(db, "CharacterRepository.CommitQuestEligibilityMail",deferred:true);
         using var tx=write.Transaction;
         var expected=plan.Expected;
         var current=Require(db,tx,owner.Account,expected.Name);
@@ -30,19 +31,19 @@ internal sealed partial class CharacterRepository
                 throw new InvalidOperationException("首次资格邮件的接取条件已变化");
             int scope=quest.Definition!.AccountQuest ? 0 : current.Id;
             using var command=db.CreateCommand(); command.Transaction=tx;
-            command.Parameters.AddWithValue("$account",owner.Account);
-            command.Parameters.AddWithValue("$scope",scope);
-            command.Parameters.AddWithValue("$quest",quest.Id);
-            command.CommandText="SELECT mail_id FROM quest_eligibility_mail_dispatches WHERE account=$account AND scope_character_id=$scope AND quest_id=$quest";
+            GuildBind(command, "@account",owner.Account);
+            GuildBind(command, "@scope",scope);
+            GuildBind(command, "@quest",quest.Id);
+            command.CommandText="SELECT mail_id FROM quest_eligibility_mail_dispatches WHERE account=@account AND scope_character_id=@scope AND quest_id=@quest";
             if (command.ExecuteScalar() is not null) continue;
             var delivery=new MailboxDelivery("quest-invitation:"+Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(owner.Account)))+":"+scope+":"+quest.Id,
                 new(current.Id,owner.Account,current.Name,current.Job,current.GrowType,current.Level),
                 QuestMailPlan.Sender,mail.Declaration.Body,0,[],mail.FrozenAt.ToUnixTimeSeconds());
             var (error,id)=DeliverMailInTransaction(db,tx,delivery);
             if (error!=MailboxError.None) throw new InvalidOperationException("首次资格邮件投递失败："+error);
-            command.Parameters.AddWithValue("$recipient",current.Id);command.Parameters.AddWithValue("$mail",id);
-            command.Parameters.AddWithValue("$resource",mail.ResourcePath);command.Parameters.AddWithValue("$at",mail.FrozenAt.ToUnixTimeSeconds());
-            command.CommandText="INSERT INTO quest_eligibility_mail_dispatches(account,scope_character_id,quest_id,recipient_id,mail_id,resource_path,dispatched_at) VALUES($account,$scope,$quest,$recipient,$mail,$resource,$at)";
+            GuildBind(command, "@recipient",current.Id);GuildBind(command, "@mail",id);
+            GuildBind(command, "@resource",mail.ResourcePath);GuildBind(command, "@at",mail.FrozenAt.ToUnixTimeSeconds());
+            command.CommandText="INSERT INTO quest_eligibility_mail_dispatches(account,scope_character_id,quest_id,recipient_id,mail_id,resource_path,dispatched_at) VALUES(@account,@scope,@quest,@recipient,@mail,@resource,@at)";
             command.ExecuteNonQuery();delivered.Add(id);
         }
         tx.Commit();return delivered.ToImmutable();

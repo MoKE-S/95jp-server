@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository : IBattlePassAltarDeathStore
             !fact.MatchesAltarNonTarget(run,prepared,expected,quests))
             throw new InvalidDataException("祭坛独立战令提交需要原已发布非目标死亡、角色与接取目录的冻结事实");
         using var db=database.Open();
-        using var write=db.BeginWrite("CharacterRepository.CommitBattlePassAltarDeath",deferred:true);
+        using var write=database.BeginWrite(db, "CharacterRepository.CommitBattlePassAltarDeath",deferred:true);
         using var tx=write.Transaction;
 
         var result = CommitBattlePassAltarDeathInTransaction(db, tx, out bool commit, owner, expected, run, prepared);

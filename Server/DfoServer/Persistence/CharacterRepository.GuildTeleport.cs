@@ -50,7 +50,7 @@ internal sealed partial class CharacterRepository : IGuildTeleportStore
             if (!GuildEconomyService.ValidRequestId(plan.RequestId) || plan.Positions.Length is < 1 or > 4 || !plan.IsCurrent() ||
                 plan.Positions.Select(position => position.Expected.Id).Distinct().Count() != plan.Positions.Length ||
                 plan.Positions.Any(position => position.Destination != plan.Positions[0].Destination)) return new GuildTeleportCommit(7);
-            using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitGuildTeleport");
+            using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitGuildTeleport");
             using var tx = write.Transaction;
 
         var result = CommitGuildTeleportInTransaction(db, tx, out bool commit, plan);

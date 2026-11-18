@@ -22,8 +22,8 @@ internal sealed partial class CharacterRepository
         if (!reader.Read())
             return EpicPieceBook.Empty;
         long revision = reader.GetInt64(0);
-        string orderHash = reader.GetString(1);
-        string rawCounts = reader.GetString(2);
+        string orderHash = DirectoryName(reader, 1);
+        string rawCounts = DirectoryName(reader, 2);
         if (reuse is not null && reuse.Revision == revision && reuse.OrderHash == orderHash &&
             epicPieceCountsJson.TryGetValue(reuse, out string? cachedCounts) && cachedCounts == rawCounts)
             return reuse;

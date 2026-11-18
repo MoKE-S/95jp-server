@@ -20,13 +20,13 @@ internal sealed partial class CharacterRepository : ITagEvildomClearStore
         string content = JsonSerializer.Serialize(new { plan.Reward, plan.Items });
         using var db = database.Open();
         // 零变化历史回放只读，不申请全库writer；首次写入仍在writer事务内复验同一准入/回执。
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             var restored = ReadTagEvildomClearReceipt(db, read, owner.Account, plan, content);
             read.Commit();
             if (restored is { } mail) return new TagEvildomClearCommit(plan, mail, true);
         }
-        using var write = db.BeginWrite("CharacterRepository.CommitTagEvildomClear");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitTagEvildomClear");
         using var tx = write.Transaction;
 
         var participantResult = CommitTagEvildomClearInTransaction(db, tx, out bool commit, owner, plan);

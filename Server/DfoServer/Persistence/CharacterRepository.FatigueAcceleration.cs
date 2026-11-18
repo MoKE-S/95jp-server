@@ -34,7 +34,7 @@ internal sealed partial class CharacterRepository : IFatigueAccelerationStore
     {
         if (ReadFatigueAcceleration(owner, characterId) == enabled) return true;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.SaveFatigueAcceleration");
+        using var write = database.BeginWrite(db, "CharacterRepository.SaveFatigueAcceleration");
         using var tx = write.Transaction;
 
         var participantResult = SaveFatigueAccelerationInTransaction(db, tx, out bool commit, owner, characterId, enabled);

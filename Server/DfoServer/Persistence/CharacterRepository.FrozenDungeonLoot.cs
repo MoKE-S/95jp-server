@@ -179,7 +179,7 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("同一死亡的持久冻结身份、完整集合或Core被修改");
     }
 
-    static void VerifyFrozenGround(SqliteConnection db, SqliteTransaction tx, AccountOwners.Lease owner,
+    static void VerifyFrozenGround(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         ushort characterId, DungeonGroundObject ground)
     {
         var stored = ReadFrozenDungeonLoot(db, tx, owner, characterId, ground.DeathEventId, ground.Reservation.GroundKey);

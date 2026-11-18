@@ -31,7 +31,7 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
         AccountOwners.Lease.ExecuteGroup(plans.Select(row => (row.Owner, row.Plan.Expected.Id)).ToArray(), () =>
         {
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.FreezeStrongway2019Completions");
+            using var write = database.BeginWrite(db, "CharacterRepository.FreezeStrongway2019Completions");
             using var tx = write.Transaction;
 
         var participantResult = FreezeStrongway2019CompletionsInTransaction(db, tx, out bool commit, plans);
@@ -141,14 +141,14 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
         bool changed = ClaimStrongway2019MatchingFacts(owner, character);
         var pending = new List<Strongway2019StoredCompletion>();
         using (var db = database.Open())
-        using (var tx = db.BeginRead())
+        using (var tx = AccountDatabase.ReadSnapshot(db))
         {
             RequireStrongway2019StatisticsOwner(db, tx, owner.Account, character);
             using var command = db.CreateCommand(); command.Transaction = tx;
-            command.CommandText = "SELECT instance_id FROM character_strongway2019_completions WHERE account=$account AND character_id=$character AND state=0 ORDER BY created_at,instance_id";
-            command.Parameters.AddWithValue("$account", owner.Account); command.Parameters.AddWithValue("$character", character);
+            command.CommandText = "SELECT instance_id FROM character_strongway2019_completions WHERE account=@account AND character_id=@character AND state=0 ORDER BY created_at,instance_id";
+            GuildBind(command, "@account", owner.Account); GuildBind(command, "@character", character);
             var ids = new List<Guid>();
-            using (var reader = command.ExecuteReader()) while (reader.Read()) ids.Add(Guid.ParseExact(reader.GetString(0), "N"));
+            using (var reader = command.ExecuteReader()) while (reader.Read()) ids.Add(Guid.ParseExact(DirectoryName(reader, 0), "N"));
             foreach (var id in ids) pending.Add(ReadStrongway2019Completion(db, tx, owner.Account, id)!);
             tx.Commit();
         }
@@ -168,7 +168,7 @@ internal sealed partial class CharacterRepository : IStrongway2019CompletionStor
 
     Strongway2019RewardCommit DeliverStrongway2019Completion(AccountOwners.Lease owner, Strongway2019StoredCompletion expected)
     {
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.DeliverStrongway2019Completion");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.DeliverStrongway2019Completion");
         using var tx = write.Transaction;
 
         var participantResult = DeliverStrongway2019CompletionInTransaction(db, tx, out bool commit, owner, expected);

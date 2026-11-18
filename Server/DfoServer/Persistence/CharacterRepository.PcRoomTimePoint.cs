@@ -19,7 +19,7 @@ internal sealed partial class CharacterRepository : IPcRoomTimePointStore
         ArgumentNullException.ThrowIfNull(catalog);
         PcRoomTimePointDay.Validate(day);
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
         return ReadPcRoomTimePoint(db, tx, owner.Account, day);
     });
 
@@ -46,44 +46,44 @@ internal sealed partial class CharacterRepository : IPcRoomTimePointStore
         // 关闭活动、相同水位与重复领取先走只读；需要变更时在 writer 内完整重读。
         for (bool writing = false; ; writing = true)
         {
-            using var write = writing ? db.BeginWrite("CharacterRepository.PcRoomTimePoint") : null;
-            using var tx = write?.Transaction ?? db.BeginRead();
+            using var write = writing ? database.BeginWrite(db, "CharacterRepository.PcRoomTimePoint") : null;
+            using var tx = write?.Transaction ?? AccountDatabase.ReadSnapshot(db);
             using var command = db.CreateCommand();
             command.Transaction = tx;
-            command.CommandText = "SELECT revision FROM characters WHERE id=$id AND account=$account AND name=$name";
-            command.Parameters.AddWithValue("$id", expected.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$name", expected.Name);
+            command.CommandText = "SELECT revision FROM characters WHERE id=@id AND account=@account AND name=@name";
+            GuildBind(command, "@id", expected.Id);
+            GuildBind(command, "@account", owner.Account);
+            GuildBind(command, "@name", expected.Name);
             if (command.ExecuteScalar() is not long revision || revision != expected.Revision)
                 throw new InvalidOperationException("累计在线角色快照已失效");
             bool pendingProgress = false;
             foreach (var row in segmentTotals)
             {
                 command.Parameters.Clear();
-                command.Parameters.AddWithValue("$account", owner.Account);
-                command.Parameters.AddWithValue("$segment", segmentId.ToString("N"));
-                command.Parameters.AddWithValue("$day", row.Day);
-                command.CommandText = "SELECT total_ms FROM account_pcroom_timepoint_segments WHERE account=$account AND segment_id=$segment AND day=$day";
+                GuildBind(command, "@account", owner.Account);
+                GuildBind(command, "@segment", segmentId.ToString("N"));
+                GuildBind(command, "@day", row.Day);
+                command.CommandText = "SELECT total_ms FROM account_pcroom_timepoint_segments WHERE account=@account AND segment_id=@segment AND day=@day";
                 long previous = command.ExecuteScalar() is long value ? value : 0;
                 if (row.Milliseconds <= previous) continue;
                 if (!writing) { pendingProgress = true; break; }
                 long delta = checked(row.Milliseconds - previous);
-                command.Parameters.AddWithValue("$total", row.Milliseconds);
-                command.CommandText = """
-                    INSERT INTO account_pcroom_timepoint_segments(account,segment_id,day,total_ms) VALUES($account,$segment,$day,$total)
+                GuildBind(command, "@total", row.Milliseconds);
+                command.CommandText = (db is SqliteConnection ? """
+                    INSERT INTO account_pcroom_timepoint_segments(account,segment_id,day,total_ms) VALUES(@account,@segment,@day,@total)
                     ON CONFLICT(account,segment_id,day) DO UPDATE SET total_ms=excluded.total_ms;
-                    """;
+                    """ : "UPDATE account_pcroom_timepoint_segments SET total_ms=@total WHERE account=@account AND segment_id=@segment AND day=@day; INSERT INTO account_pcroom_timepoint_segments(account,segment_id,day,total_ms) SELECT @account,@segment,@day,@total WHERE NOT EXISTS(SELECT 1 FROM account_pcroom_timepoint_segments WHERE account=@account AND segment_id=@segment AND day=@day)");
                 command.ExecuteNonQuery();
-                command.Parameters.AddWithValue("$delta", delta);
-                command.Parameters.AddWithValue("$threshold", catalog.Daily[^1].RequiredMilliseconds);
-                command.CommandText = """
+                GuildBind(command, "@delta", delta);
+                GuildBind(command, "@threshold", catalog.Daily[^1].RequiredMilliseconds);
+                command.CommandText = (db is SqliteConnection ? """
                     INSERT INTO account_pcroom_timepoint_days(account,day,elapsed_ms,qualified)
-                    VALUES($account,$day,$delta,CASE WHEN $delta >= $threshold THEN 1 ELSE 0 END)
+                    VALUES(@account,@day,@delta,CASE WHEN @delta >= @threshold THEN 1 ELSE 0 END)
                     ON CONFLICT(account,day) DO UPDATE SET
                       elapsed_ms=account_pcroom_timepoint_days.elapsed_ms+excluded.elapsed_ms,
                       qualified=CASE WHEN account_pcroom_timepoint_days.qualified=1 OR
-                        account_pcroom_timepoint_days.elapsed_ms+excluded.elapsed_ms >= $threshold THEN 1 ELSE 0 END;
-                    """;
+                        account_pcroom_timepoint_days.elapsed_ms+excluded.elapsed_ms >= @threshold THEN 1 ELSE 0 END;
+                    """ : "UPDATE account_pcroom_timepoint_days SET qualified=CASE WHEN account_pcroom_timepoint_days.qualified=1 OR account_pcroom_timepoint_days.elapsed_ms+@delta >= @threshold THEN 1 ELSE 0 END, elapsed_ms=account_pcroom_timepoint_days.elapsed_ms+@delta WHERE account=@account AND day=@day; INSERT INTO account_pcroom_timepoint_days(account,day,elapsed_ms,qualified) SELECT @account,@day,@delta,CASE WHEN @delta >= @threshold THEN 1 ELSE 0 END WHERE NOT EXISTS(SELECT 1 FROM account_pcroom_timepoint_days WHERE account=@account AND day=@day)");
                 command.ExecuteNonQuery();
             }
             if (pendingProgress) continue;
@@ -94,11 +94,11 @@ internal sealed partial class CharacterRepository : IPcRoomTimePointStore
             {
                 int scopeDay = claim.Kind == 0 ? day : 0;
                 command.Parameters.Clear();
-                command.Parameters.AddWithValue("$account", owner.Account);
-                command.Parameters.AddWithValue("$kind", claim.Kind);
-                command.Parameters.AddWithValue("$day", scopeDay);
-                command.Parameters.AddWithValue("$index", claim.Index);
-                command.CommandText = "SELECT mail_id FROM account_pcroom_timepoint_claims WHERE account=$account AND kind=$kind AND day=$day AND reward_index=$index";
+                GuildBind(command, "@account", owner.Account);
+                GuildBind(command, "@kind", claim.Kind);
+                GuildBind(command, "@day", scopeDay);
+                GuildBind(command, "@index", claim.Index);
+                command.CommandText = "SELECT mail_id FROM account_pcroom_timepoint_claims WHERE account=@account AND kind=@kind AND day=@day AND reward_index=@index";
                 if (command.ExecuteScalar() is long prior)
                 {
                     // 邮件领取或删除不删除这条事实；重放不再次校验新资源或重建附件。
@@ -112,7 +112,7 @@ internal sealed partial class CharacterRepository : IPcRoomTimePointStore
                     {
                         if (claim.Index >= catalog.Daily.Length) throw new InvalidDataException("累计在线每日档位无效");
                         var reward = catalog.Daily[claim.Index];
-                        command.CommandText = "SELECT elapsed_ms FROM account_pcroom_timepoint_days WHERE account=$account AND day=$day";
+                        command.CommandText = "SELECT elapsed_ms FROM account_pcroom_timepoint_days WHERE account=@account AND day=@day";
                         long milliseconds = command.ExecuteScalar() is long elapsed ? elapsed : 0;
                         if (milliseconds < reward.RequiredMilliseconds) throw new PcRoomTimePointClaimRejectedException("累计在线每日时长不足");
                         itemId = reward.ItemId; count = reward.Count;
@@ -139,14 +139,14 @@ internal sealed partial class CharacterRepository : IPcRoomTimePointStore
                     var (error, delivered) = DeliverMailInTransaction(db, tx, delivery);
                     if (error != MailboxError.None) throw new InvalidOperationException("累计在线奖励邮件投递失败：" + error);
                     mailId = delivered;
-                    command.Parameters.AddWithValue("$recipient", expected.Id);
-                    command.Parameters.AddWithValue("$mail", mailId);
-                    command.Parameters.AddWithValue("$item", itemId);
-                    command.Parameters.AddWithValue("$count", count);
-                    command.Parameters.AddWithValue("$at", now.ToUnixTimeSeconds());
+                    GuildBind(command, "@recipient", expected.Id);
+                    GuildBind(command, "@mail", mailId);
+                    GuildBind(command, "@item", itemId);
+                    GuildBind(command, "@count", count);
+                    GuildBind(command, "@at", now.ToUnixTimeSeconds());
                     command.CommandText = """
                         INSERT INTO account_pcroom_timepoint_claims(account,kind,day,reward_index,recipient_id,mail_id,item_id,item_count,claimed_at)
-                        VALUES($account,$kind,$day,$index,$recipient,$mail,$item,$count,$at);
+                        VALUES(@account,@kind,@day,@index,@recipient,@mail,@item,@count,@at);
                         """;
                     command.ExecuteNonQuery();
                     claimed = true;

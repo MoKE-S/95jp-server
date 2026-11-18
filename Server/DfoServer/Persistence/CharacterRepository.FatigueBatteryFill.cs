@@ -13,8 +13,8 @@ public FatigueBatteryFillResult FillFatigueBatteries(AccountOwners.Lease owner, 
         var rows = new List<(ushort Id, long Revision, int Level)>();
         using (var query = db.CreateCommand())
         {
-            query.CommandText = "SELECT id,revision,level FROM characters WHERE account=$account ORDER BY id";
-            query.Parameters.AddWithValue("$account", owner.Account);
+            query.CommandText = "SELECT id,revision,level FROM characters WHERE account=@account ORDER BY id";
+            GuildBind(query, "@account", owner.Account);
             using var reader = query.ExecuteReader();
             while (reader.Read()) rows.Add((checked((ushort)reader.GetInt32(0)), reader.GetInt64(1), reader.GetInt32(2)));
         }
@@ -34,7 +34,7 @@ public FatigueBatteryFillResult FillFatigueBatteries(AccountOwners.Lease owner, 
         }).ToArray();
         int changed = after.Where((row, index) => row != before[index]).Count();
         if (changed == 0) return new FatigueBatteryFillResult(after, 0);
-        using var write = db.BeginWrite("CharacterRepository.FillFatigueBatteries");
+        using var write = database.BeginWrite(db, "CharacterRepository.FillFatigueBatteries");
         using var tx = write.Transaction;
 
         var participantResult = FillFatigueBatteriesInTransaction(db, tx, out bool commit, owner, expected);

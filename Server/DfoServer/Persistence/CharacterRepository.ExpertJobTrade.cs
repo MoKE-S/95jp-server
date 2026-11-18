@@ -28,7 +28,7 @@ internal sealed partial class CharacterRepository
         ValidateInventoryPlan(customer, debit);
         ValidateInventoryPlan(owner, credit);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitExpertJobTrade");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitExpertJobTrade");
         using var transaction = write.Transaction;
 
         var participantResult = CommitExpertJobTradeInTransaction(db, transaction, out bool commit, customerLease, ownerLease, plan);

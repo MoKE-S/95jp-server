@@ -91,7 +91,7 @@ internal sealed partial class CharacterRepository
     public CharacterDeletion Delete(AccountOwners.Lease owner, CharacterDeletion expected) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.Delete");
+        using var write = database.BeginWrite(db, "CharacterRepository.Delete");
         using var tx = write.Transaction;
 
         var result = DeleteInTransaction(db, tx, out bool commit, owner, expected);
@@ -161,7 +161,7 @@ internal sealed partial class CharacterRepository
                 decimal contribution = level < AdventureCredit.CountingLevel ? 0
                     : AdventureCredit.Value(position, cap, rate) - AdventureCredit.Value(baseline, cap, rate);
                 command.CommandText = "SELECT opening_experience FROM account_adventures WHERE account=@account";
-                decimal opening = command.ExecuteScalar() is string text
+                decimal opening = DirectoryScalarText(command.ExecuteScalar()) is string text
                     ? decimal.Parse(text, System.Globalization.CultureInfo.InvariantCulture) : 0;
                 command.CommandText = "UPDATE account_adventures SET opening_experience=@opening WHERE account=@account";
                 GuildBind(command, "@opening", (opening + contribution).ToString(System.Globalization.CultureInfo.InvariantCulture));

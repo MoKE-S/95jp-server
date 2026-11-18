@@ -13,12 +13,12 @@ internal sealed partial class CharacterRepository : IAdventureGmStore
         var catalog = adventureCatalog ?? throw new InvalidOperationException("冒险团资源未装配");
         using var db = database.Open();
         AdventureState before;
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
             before = ReadAdventureState(db, read, owner.Account, catalog, now) ?? throw new InvalidOperationException("请先登录一次以初始化冒险团");
         if (before.Revision != revision) throw new InvalidOperationException("冒险团状态已变化，请刷新后重试");
         var after = AdventureAdministration.Prepare(before, catalog, level, name);
         if (after == before) return before;
-        using var write = db.BeginWrite("CharacterRepository.SetAdventure");
+        using var write = database.BeginWrite(db, "CharacterRepository.SetAdventure");
         using var tx = write.Transaction;
         var result = SetAdventureInTransaction(db, tx, out bool commit, owner, before, level, name, now);
         if (commit) tx.Commit();

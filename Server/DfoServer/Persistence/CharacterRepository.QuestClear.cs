@@ -17,7 +17,7 @@ internal sealed partial class CharacterRepository
         if (active is not { ConditionState: 0 } || active.AcceptanceId == Guid.Empty)
             return null;
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.Revision != expected.Revision ||
             !current.ActiveMainQuests.SequenceEqual(expected.ActiveMainQuests) ||
@@ -25,11 +25,11 @@ internal sealed partial class CharacterRepository
             throw new InvalidOperationException("任务查询的角色revision或接取状态已变化");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", current.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$acceptance", active.AcceptanceId.ToString("N"));
-        command.Parameters.AddWithValue("$slot", active.Slot);
-        command.Parameters.AddWithValue("$quest", questId);
+        GuildBind(command, "@id", current.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@acceptance", active.AcceptanceId.ToString("N"));
+        GuildBind(command, "@slot", active.Slot);
+        GuildBind(command, "@quest", questId);
         command.CommandText = """
             SELECT r.event_id,r.instance_id,r.task_attempt,r.epoch,r.revision,r.dungeon_id,r.map_id,r.source_type
             FROM character_quest_clear_receipts r LEFT JOIN character_dungeon_growth_receipts g
@@ -38,8 +38,8 @@ internal sealed partial class CharacterRepository
             ON s.character_id=r.character_id AND s.operation_id=r.scene_operation_id AND s.account=r.account
             LEFT JOIN character_quest_lifecycle_receipts l
             ON l.character_id=s.character_id AND l.operation_id=s.operation_id AND l.account=s.account
-            WHERE r.character_id=$id AND r.account=$account AND r.acceptance_id=$acceptance
-              AND r.quest_id=$quest AND r.quest_slot=$slot
+            WHERE r.character_id=@id AND r.account=@account AND r.acceptance_id=@acceptance
+              AND r.quest_id=@quest AND r.quest_slot=@slot
               AND ((r.source_type='MonsterDeath' AND g.event_id=r.event_id AND r.scene_operation_id IS NULL
                 AND g.instance_id=r.instance_id AND g.task_attempt=r.task_attempt
                 AND g.map_id=r.map_id AND g.epoch+1=r.epoch AND g.revision=r.revision)
@@ -54,9 +54,9 @@ internal sealed partial class CharacterRepository
         long revision = reader.GetInt64(4);
         if (revision > current.Revision)
             throw new InvalidDataException("持久清图revision晚于实际角色");
-        var receipt = new QuestClearReceipt(active.AcceptanceId, questId, active.Slot, Guid.ParseExact(reader.GetString(0), "N"),
-            Guid.ParseExact(reader.GetString(1), "N"), reader.GetInt64(2), reader.GetInt64(3), revision)
-            { DungeonId = reader.GetInt32(5), MapId = reader.GetInt32(6), SourceType = Enum.Parse<QuestClearSourceType>(reader.GetString(7)) };
+        var receipt = new QuestClearReceipt(active.AcceptanceId, questId, active.Slot, Guid.ParseExact(DirectoryName(reader, 0), "N"),
+            Guid.ParseExact(DirectoryName(reader, 1), "N"), reader.GetInt64(2), reader.GetInt64(3), revision)
+            { DungeonId = reader.GetInt32(5), MapId = reader.GetInt32(6), SourceType = Enum.Parse<QuestClearSourceType>(DirectoryName(reader, 7)) };
         reader.Close();
         if (receipt.SourceType == QuestClearSourceType.PassiveObject)
             VerifySceneDeathLedger(db,tx,owner.Account,current.Id,receipt.EventId,receipt.InstanceId,receipt.TaskAttempt);

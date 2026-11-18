@@ -17,7 +17,7 @@ internal sealed partial class CharacterRepository
         if (!plan.Changed)
             return plan.Before;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitSkillSwitchInventory");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitSkillSwitchInventory");
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, plan.Before.Name);
         if (current.Id != plan.Before.Id || current.Revision != plan.Before.Revision ||
@@ -32,11 +32,11 @@ internal sealed partial class CharacterRepository
             command.Transaction = tx;
             command.CommandText = """
                 UPDATE characters SET revision=revision+1
-                WHERE id=$id AND account=$account AND revision=$revision
+                WHERE id=@id AND account=@account AND revision=@revision
                 """;
-            command.Parameters.AddWithValue("$id", current.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$revision", current.Revision);
+            GuildBind(command, "@id", current.Id);
+            GuildBind(command, "@account", owner.Account);
+            GuildBind(command, "@revision", current.Revision);
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException("Buff强化登记角色版本已变化");
         }

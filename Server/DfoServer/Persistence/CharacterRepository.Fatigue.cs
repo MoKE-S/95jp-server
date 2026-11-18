@@ -22,7 +22,7 @@ internal sealed partial class CharacterRepository
         if (expected.Fatigue is not { } before || day <= before.ResetDay) return expected;
         var target = FatigueDailyReset.Restore(before, day, expected.BlackDiamondExpiresAt > now.ToUnixTimeSeconds());
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ResetDailyFatigue", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.ResetDailyFatigue", deferred: true);
         using var tx = write.Transaction;
 
         var participantResult = ResetDailyFatigueInTransaction(db, tx, out bool commit, owner, expected, day, now);
@@ -81,7 +81,7 @@ internal sealed partial class CharacterRepository
         if (expected.BlackDiamondExpiresAt <= now.ToUnixTimeSeconds() ||
             !expand && expected.Inventory.StaminaUntil == 0) return expected;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.GrantBlackDiamondFatigue", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.GrantBlackDiamondFatigue", deferred: true);
         using var tx = write.Transaction;
 
         var participantResult = GrantBlackDiamondFatigueInTransaction(db, tx, out bool commit, owner, expected, now);
@@ -138,15 +138,15 @@ internal sealed partial class CharacterRepository
             identity.InstanceId == Guid.Empty || identity.TaskAttempt != expected.DungeonState?.LastAttempt)
             throw new InvalidDataException("疲劳扣点需要本服已准入实例的真实首次房间加载");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ConsumeDungeonRoomFatigue", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.ConsumeDungeonRoomFatigue", deferred: true);
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.DungeonState != expected.DungeonState)
             throw new InvalidOperationException("扣点实例或角色已变化");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
         var receipts = DungeonTransientReceipts.Get(owner, identity);
         if (receipts.Fatigue.TryGetValue(snapshot.CurrentMap.Id, out var saved) && saved.Committed)
         {
@@ -167,14 +167,14 @@ internal sealed partial class CharacterRepository
             current = CommitInventoryInTransaction(db, tx, owner, current, expected, energy);
         else
         {
-            command.Parameters.AddWithValue("$revision", expected.Revision);
-            command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
+            GuildBind(command, "@revision", expected.Revision);
+            command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException("首次房间扣点revision冲突");
         }
-        command.Parameters.AddWithValue("$used", target.Used);
-        command.Parameters.AddWithValue("$remaining", target.Remaining);
-        command.CommandText = "UPDATE character_fatigue SET used=$used,remaining=$remaining WHERE character_id=$id AND account=$account";
+        GuildBind(command, "@used", target.Used);
+        GuildBind(command, "@remaining", target.Remaining);
+        command.CommandText = "UPDATE character_fatigue SET used=@used,remaining=@remaining WHERE character_id=@id AND account=@account";
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("首次房间扣点缺少原疲劳owner");
         WriteFatigueBattery(db, tx, owner.Account, expected.Id, target);

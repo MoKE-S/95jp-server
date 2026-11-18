@@ -22,7 +22,7 @@ internal sealed partial class CharacterRepository
         {
             var transfer = PreparePlayerTrade(firstOwner, secondOwner, first, second, firstPlan, secondPlan, firstTransfers, secondTransfers, ticket, items);
             using var connection = database.Open();
-            using var write = connection.BeginWrite("CharacterRepository.CommitPlayerTrade");
+            using var write = database.BeginWrite(connection, "CharacterRepository.CommitPlayerTrade");
             using var transaction = write.Transaction;
             var saved = ApplyPlayerTradeInTransaction(connection, transaction, firstOwner, secondOwner, first, second, firstPlan, secondPlan, transfer, ticket);
             try { transaction.Commit(); }

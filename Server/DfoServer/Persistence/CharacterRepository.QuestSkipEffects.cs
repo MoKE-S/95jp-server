@@ -50,7 +50,7 @@ internal sealed partial class CharacterRepository
         using var command=db.CreateCommand(); command.Transaction=tx;
         DirectoryBind(command, "@id",expected.Id); DirectoryBind(command, "@operation",operation.ToString("N"));
         command.CommandText="SELECT changed_items FROM character_quest_effect_receipts WHERE character_id=@id AND operation_id=@operation";
-        if(command.ExecuteScalar() is not string json) return after;
+        if(DirectoryScalarText(command.ExecuteScalar()) is not string json) return after;
         var changed=JsonSerializer.Deserialize<InventoryItem[]>(json)!.ToDictionary(item=>item.Position);
         return after with { Items=after.Items.Select(item=>changed.GetValueOrDefault(item.Position,item)).ToImmutableArray() };
     }

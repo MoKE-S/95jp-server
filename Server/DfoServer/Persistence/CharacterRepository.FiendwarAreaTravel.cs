@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Raids;
@@ -13,7 +14,7 @@ internal sealed partial class CharacterRepository : IFiendwarAreaTravelStore
             if (!current() || reservations.Any(row => !row.Actor.Session.MatchesFiendwarAreaTravel(row)))
                 return [];
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitFiendwarAreaTravel");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitFiendwarAreaTravel");
             using var tx = write.Transaction;
             var committed = reservations.Select(row => SaveInTransaction(db, tx, row.Actor.Owner,
                 row.Expected, row.Plan.Position!, row.Plan.Return, null)).ToArray();

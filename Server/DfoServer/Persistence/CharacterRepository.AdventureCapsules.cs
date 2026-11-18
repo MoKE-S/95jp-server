@@ -24,7 +24,7 @@ internal sealed partial class CharacterRepository
             plan.Before.State.CapsuleExperience < catalog.Capsule.GaugeExperience ||
             plan.After.CapsuleExperience != plan.Before.State.CapsuleExperience - catalog.Capsule.GaugeExperience)
             throw new InvalidDataException("胶囊计划的账号扣除或角色成长越界");
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitAdventureCapsule", deferred: true);
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitAdventureCapsule", deferred: true);
         using var tx = write.Transaction;
 
         var result = CommitAdventureCapsuleInTransaction(db, tx, out bool commit, owner, plan, catalog, now);

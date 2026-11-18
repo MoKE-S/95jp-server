@@ -12,7 +12,7 @@ internal sealed partial class CharacterRepository : IGuildHongbaoStore
     public GuildHongbaoList? ReadGuildHongbao(AccountOwners.Lease owner, ushort character, long now) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildHongbaoInTransaction(db, tx, owner, character, now);
         return result;
@@ -47,7 +47,7 @@ internal sealed partial class CharacterRepository : IGuildHongbaoStore
     public GuildHongbaoClaim[]? ReadGuildHongbaoHistory(AccountOwners.Lease owner, ushort character, uint id) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildHongbaoHistoryInTransaction(db, tx, owner, character, id);
         return result;
@@ -75,7 +75,7 @@ internal sealed partial class CharacterRepository : IGuildHongbaoStore
             definition.Cera < count || now is <= 0 or > int.MaxValue - GuildHongbaoService.LifetimeSeconds)
             return new GuildHongbaoCommit(7);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.IssueGuildHongbao");
+        using var write = database.BeginWrite(db, "CharacterRepository.IssueGuildHongbao");
         using var tx = write.Transaction;
 
         var result = IssueGuildHongbaoInTransaction(db, tx, out bool commit, actor, expected, definition, count, now, prepare);
@@ -124,7 +124,7 @@ internal sealed partial class CharacterRepository : IGuildHongbaoStore
         if (!actor.IsCurrent() || actor.CharacterId != expected.Id || dailyLimit <= 0 || now is <= 0 or > int.MaxValue)
             return new GuildHongbaoCommit(7);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.TakeGuildHongbao");
+        using var write = database.BeginWrite(db, "CharacterRepository.TakeGuildHongbao");
         using var tx = write.Transaction;
 
         var result = TakeGuildHongbaoInTransaction(db, tx, out bool commit, actor, expected, id, dailyLimit, now, prepare);
@@ -192,7 +192,7 @@ internal sealed partial class CharacterRepository : IGuildHongbaoStore
             """, ("@account", actor.Owner.Account), ("@now", now));
         // 没有待退余额时保持纯查询；有余额才申请writer，并复验领取竞争后的真实余额。
         if (Convert.ToInt64(command.ExecuteScalar()) == 0) return new(0);
-        using var write = db.BeginWrite("CharacterRepository.RefundGuildHongbao");
+        using var write = database.BeginWrite(db, "CharacterRepository.RefundGuildHongbao");
         using var tx = write.Transaction;
 
 

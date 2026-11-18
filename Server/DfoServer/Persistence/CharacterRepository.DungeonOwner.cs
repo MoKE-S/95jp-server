@@ -18,7 +18,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         if (state.GrowthCapsuleExperience < requiredExperience)
             throw new InvalidOperationException("成长胶囊经验未满");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ClaimGrowthCapsule");
+        using var write = database.BeginWrite(db, "CharacterRepository.ClaimGrowthCapsule");
         using var tx = write.Transaction;
 
         var participantResult = ClaimGrowthCapsuleInTransaction(db, tx, out bool commit, owner, expected, requiredExperience);
@@ -63,7 +63,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
     {
         var state = ReservationState(expected, nextObjectKey);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ReserveDungeonAttempt");
+        using var write = database.BeginWrite(db, "CharacterRepository.ReserveDungeonAttempt");
         using var tx = write.Transaction;
 
         var participantResult = ReserveDungeonEntryInTransaction(db, tx, out bool commit, owner, expected, nextObjectKey, weekly);
@@ -90,7 +90,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             throw new InvalidOperationException("夫妻副本只能通过双方原子入场");
         if (charge.IsEmpty) throw new InvalidDataException("单人无费用入场使用原对象预留合同");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonEntry");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonEntry");
         using var tx = write.Transaction;
         var committed = CommitDungeonEntryInTransaction(db, tx, owner, expected, nextObjectKey, charge, out var cachedFatigue);
         // SQL等待也可能跨06:00，真正提交前再次检查，旧日整笔回滚。
@@ -233,7 +233,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         return AccountOwners.Lease.ExecuteGroup(reservations.Select(r => (r.Owner, r.Expected.Id)).ToArray(), () =>
         {
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitPartyDungeonEntry");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitPartyDungeonEntry");
             using var tx = write.Transaction;
             var result = CommitPartyDungeonEntryInTransaction(db, tx, reservations, out var fatigue);
             if (fiendwarCommit is null) tx.Commit();
@@ -295,7 +295,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         {
             using var db = database.Open();
             if (reservations.All(r => !r.Changed)) return CommitPartyDungeonExitInTransaction(db, null, reservations);
-            using var write = db.BeginWrite("CharacterRepository.CommitPartyDungeonExit");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitPartyDungeonExit");
             using var tx = write.Transaction;
             var result = CommitPartyDungeonExitInTransaction(db, tx, reservations);
             tx.Commit();

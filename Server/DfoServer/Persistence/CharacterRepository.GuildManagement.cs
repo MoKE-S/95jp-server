@@ -11,7 +11,7 @@ internal sealed partial class CharacterRepository : IGuildManagementStore
     public GuildManagementState? ReadGuildManagement(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var transaction = db.BeginRead();
+        using var transaction = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildManagementInTransaction(db, transaction, owner, characterId);
         return result;
@@ -130,7 +130,7 @@ internal sealed partial class CharacterRepository : IGuildManagementStore
         {
             if (!actor.IsCurrent()) return new GuildManagementCommit(3);
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.ChangeGuildManagement");
+            using var write = database.BeginWrite(db, "CharacterRepository.ChangeGuildManagement");
             using var transaction = write.Transaction;
 
         var result = ChangeGuildManagementInTransaction(db, transaction, out bool commit, actor, change, now);
@@ -224,7 +224,7 @@ internal sealed partial class CharacterRepository : IGuildManagementStore
     {
         if (!inviter.IsCurrent() || !target.IsCurrent() || inviter.Channel != target.Channel) return new GuildManagementCommit(3);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.JoinGuildInvitation");
+        using var write = database.BeginWrite(db, "CharacterRepository.JoinGuildInvitation");
         using var transaction = write.Transaction;
 
         var result = JoinGuildInvitationInTransaction(db, transaction, out bool commit, inviter, target, expectedGuild, deadline, capacity, now);

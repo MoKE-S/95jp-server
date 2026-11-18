@@ -69,7 +69,7 @@ internal sealed partial class CharacterRepository : IGuildExperienceStore
         actor.Owner.Execute<GuildExperienceCommit?>(() =>
         {
             if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue) return new(19);
-            using var db = database.Open(); using var tx = db.BeginRead();
+            using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReplayGuildExperienceGiftInTransaction(db, tx, actor, requestId, slot, now);
         return result;
@@ -92,7 +92,7 @@ internal sealed partial class CharacterRepository : IGuildExperienceStore
             plan.Expected.Inventory.Find(plan.Source.Position) != plan.Source || plan.Source.Core.ItemId != plan.Definition.Item.Id ||
             plan.Definition.Amount <= 0 || !ReferenceEquals(plan.Expected.Inventory, plan.Inventory.Before) ||
             plan.Inventory.Reason != "guild_experience_gift") return new(19);
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitGuildExperienceGift");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitGuildExperienceGift");
         using var tx = write.Transaction;
 
         var result = CommitGuildExperienceGiftInTransaction(db, tx, out bool commit, actor, plan, parameters, requestId, now);

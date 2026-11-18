@@ -11,7 +11,7 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
     public bool MatchesTagEvildomCharacters(AccountOwners.Lease owner, TagEvildomCharacters expected) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginTransaction(deferred: true);
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = MatchesTagEvildomCharactersInTransaction(db, tx, out bool commit, owner, expected);
         if (commit) tx.Commit();
@@ -64,11 +64,10 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
     public TagEvildomState ReadTagEvildomState(AccountOwners.Lease owner, TagEvildomPeriod period) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginTransaction(deferred: true);
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadTagEvildomStateInTransaction(db, tx, out bool commit, owner, period);
         if (commit) tx.Commit();
-        tx.Commit();
         return participantResult;
     });
 
@@ -138,7 +137,7 @@ internal sealed partial class CharacterRepository : ITagEvildomConfigurationStor
         RequireTagEvildomConfiguration(current, expected);
         // 合法重复保存仍核对 owner 和配置版本，但不占写锁、不推进角色或配置 revision。
         if (current.SameAssignments(desired)) return current;
-        using var write = db.BeginWrite("CharacterRepository.CommitTagEvildomConfiguration");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitTagEvildomConfiguration");
         using var tx = write.Transaction;
 
         var participantResult = CommitTagEvildomConfigurationInTransaction(db, tx, out bool commit, owner, expected, desired, period);

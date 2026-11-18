@@ -29,7 +29,7 @@ internal sealed partial class CharacterRepository
         command.CommandText = "SELECT plan_snapshot FROM character_quest_drop_receipts WHERE character_id=@id AND account=@account AND event_id=@event";
         DirectoryBind(command, "@id",characterId); DirectoryBind(command, "@account", DirectoryText(db, account));
         DirectoryBind(command, "@event",eventId.ToString("N"));
-        string? saved = command.ExecuteScalar() as string;
+        string? saved = DirectoryScalarText(command.ExecuteScalar()) as string;
         if (saved != plan?.Snapshot) throw new InvalidDataException("同一死亡事件的任务掉落结果发生变化");
     }
 }

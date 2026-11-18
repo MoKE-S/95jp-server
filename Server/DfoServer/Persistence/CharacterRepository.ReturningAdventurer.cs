@@ -33,13 +33,13 @@ internal sealed partial class CharacterRepository : IReturningAdventurerStore
         var observed = ObservedReturningMissions(expected);
         int day = PcRoomTimePointDay.At(returningClock.GetUtcNow());
         using var db = database.Open();
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             var before = ReadReturningState(db, read, owner.Account, expected, until, day);
             if (observed.All(id => before.Missions.Single(row => row.Id == id).Progress >=
                 returningCatalog.Missions.Single(row => row.Id == id).Count)) return before;
         }
-        using var write = db.BeginWrite("CharacterRepository.ObserveReturningAdventurer");
+        using var write = database.BeginWrite(db, "CharacterRepository.ObserveReturningAdventurer");
         using var tx = write.Transaction;
 
         var participantResult = ReadReturningAdventurerInTransaction(db, tx, out bool commit, owner, expected);
@@ -93,7 +93,7 @@ internal sealed partial class CharacterRepository : IReturningAdventurerStore
     {
         if (returningCatalog is null || ReturningPeriod(owner.Account) != claim.Until) return new ReturningAdventurerCommit(false);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ClaimReturningAdventurer");
+        using var write = database.BeginWrite(db, "CharacterRepository.ClaimReturningAdventurer");
         using var tx = write.Transaction;
 
         var participantResult = ClaimReturningAdventurerInTransaction(db, tx, out bool commit, owner, expected, claim);

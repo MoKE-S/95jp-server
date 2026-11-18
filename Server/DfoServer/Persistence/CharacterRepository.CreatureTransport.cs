@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Creatures;
 using DfoServer.Game.Inventory.Models;
@@ -22,7 +23,7 @@ internal sealed partial class CharacterRepository
             plan.Inventory.AfterIndex.FindUid(plan.Stone.Uid) != remainingStone)
             throw new InvalidOperationException("宠物跨界计划未准确消费原跨界石");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CreatureTransport");
+        using var write = database.BeginWrite(db, "CharacterRepository.CreatureTransport");
         using var tx = write.Transaction;
         var recipient = FindMailRecipientById(db, tx, plan.Recipient.Id);
         if (recipient is null || recipient.Id == plan.Character.Id || recipient.Account != owner.Account || recipient.Name != plan.Recipient.Name)
@@ -30,8 +31,8 @@ internal sealed partial class CharacterRepository
         using (var identity = db.CreateCommand())
         {
             identity.Transaction = tx;
-            identity.CommandText = "SELECT slot FROM characters WHERE id=$id";
-            identity.Parameters.AddWithValue("$id", recipient.Id);
+            identity.CommandText = "SELECT slot FROM characters WHERE id=@id";
+            GuildBind(identity, "@id", recipient.Id);
             if (Convert.ToInt32(identity.ExecuteScalar()) != plan.Recipient.Slot)
                 throw new InvalidOperationException("宠物跨界收件角色名册槽位已变化");
         }

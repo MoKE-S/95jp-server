@@ -15,7 +15,7 @@ internal sealed partial class CharacterRepository
         command.CommandText = "SELECT knight_shield_deck FROM characters WHERE id=@id AND account=@account";
         DirectoryBind(command, "@id", id);
         DirectoryBind(command, "@account", DirectoryText(db, account));
-        if (command.ExecuteScalar() is not string json) throw new InvalidDataException("守护者盾牌角色归属不存在");
+        if (DirectoryScalarText(command.ExecuteScalar()) is not string json) throw new InvalidDataException("守护者盾牌角色归属不存在");
         var state = new KnightShieldDeck(JsonSerializer.Deserialize<ImmutableArray<int>>(json));
         state.Validate();
         return state;

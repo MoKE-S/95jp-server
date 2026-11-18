@@ -41,30 +41,21 @@ internal static class CharacterWriteStorageTests
                     throw new InvalidDataException("Explicit isolated write fixture required");
                 storage = new MariaDbAccountDatabase(fixture.ConnectionString);
             }
-            var repository = new CharacterRepository(control);
+            var repository = new CharacterRepository(storage);
             var at = new DateTimeOffset(2026, 10, 29, 7, 0, 0, TimeSpan.FromHours(8));
             var clock = new Clock(at);
             var policy = new BattlePassMissionPolicy("write-" + Guid.NewGuid().ToString("N"), at.AddHours(-1),
                 BattlePassMissionTests.Catalog(weeklyGroups: 1, repair: true));
-            // 现有装配入口仍属默认SQLite；隔离夹具为所传事务准备相同冻结规则。
             repository.ConfigureBattlePassMissions(policy, clock);
-            using (var db = storage.Open()) using (var write = storage.BeginWrite(db, "WriteStorage.Rules"))
-            {
-                Execute(db, write.Transaction, "INSERT INTO battle_pass_season_rules(season_key,start_utc,end_utc,rules_json) SELECT @season,@start,@end,@rules WHERE NOT EXISTS(SELECT 1 FROM battle_pass_season_rules WHERE season_key=@season)",
-                    ("@season", policy.SeasonKey), ("@start", policy.Start.ToUnixTimeSeconds()), ("@end", policy.End.ToUnixTimeSeconds()), ("@rules", policy.RulesJson));
-                write.Transaction.Commit();
-            }
             Contract(storage, repository, policy, clock);
             if (config is not null)
             {
-                using var db = new SqliteConnection("Data Source=" + control + ";Pooling=False"); db.Open();
-                using var command = db.CreateCommand(); command.CommandText = "SELECT count(*) FROM characters";
-                TestCheck.That(Convert.ToInt64(command.ExecuteScalar()) == 0, "显式Maria资产事务未写默认SQLite角色库");
+                TestCheck.That(!File.Exists(control), "显式Maria仓储未创建SQLite对照库");
             }
         }
         finally { TestFiles.DeleteDirectory(root, true); }
         Console.WriteLine(JsonSerializer.Serialize(new { State = "character_write_passed", Provider = config is null ? "SQLite" : "MariaDB",
-            Assertions = TestCheck.Count - before, CreateSaveInventoryParticipants = true, FullGameRuntime = false }));
+            Assertions = TestCheck.Count - before, PublicCreateSaveInventory = true, FullGameRuntime = false }));
         return Task.CompletedTask;
     }
 
@@ -84,19 +75,10 @@ internal static class CharacterWriteStorageTests
         Character Create(NewCharacter role)
         {
             role.Validate();
-            return Write((db, tx) => repository.CreateInTransaction(db, tx, owner, role));
+            return repository.Create(owner, role);
         }
-        Character Write(Func<DbConnection, DbTransaction, Character> operation) => owner.Execute(() =>
-        {
-            using var db = storage.Open(); using var write = storage.BeginWrite(db, "WriteStorage.Contract");
-            var role = operation(db, write.Transaction); write.Transaction.Commit(); return role;
-        });
-        Character Load(ushort slot)
-        {
-            using var db = storage.Open(); using var read = Read(db);
-            return CharacterRepository.ReadProgress(db, CharacterRepository.ListDirectory(db, read, account).Single(role => role.Slot == slot), read);
-        }
-        Character Commit(Character expected, InventoryPlan plan) => Write((db, tx) => repository.CommitInventoryInTransaction(db, tx, owner, expected, plan));
+        Character Load(ushort slot) => repository.LoadCharacter(owner, slot);
+        Character Commit(Character expected, InventoryPlan plan) => repository.CommitInventory(owner, expected, plan);
         var created = Create(Role("A"));
         var first = Load(created.Slot);
         TestCheck.That(first.Id == created.Id && first.Inventory.Items.All(item => item.Uid > 0) && first.Inventory.Items.Length == 3 &&
@@ -151,7 +133,7 @@ internal static class CharacterWriteStorageTests
             "已有行upsert更新仍按单行成功处理，普通失败后可恢复");
         Reject<InvalidOperationException>(() => Commit(stable, new(stable.Inventory, stable.Inventory with { Gold = 899 }, "stale")), "旧角色revision不能覆盖已提交资产");
         Reject<InvalidOperationException>(() => Commit(second, new(second.Inventory, second.Inventory with { Gold = 999 }, "stale.shared")), "另一角色的旧共享快照不能覆盖账号资产");
-        var saved = Write((db, tx) => repository.SaveInTransaction(db, tx, owner, first, first.Position with { X = 11 }, first.Return, null));
+        var saved = repository.Save(owner, first, first.Position with { X = 11 }, first.Return);
         first = Load(first.Slot);
         TestCheck.That(first.Position.X == 11 && first.Revision == saved.Revision && first.Inventory.Gold == 900, "普通位置保存保留资产并推进同角色CAS");
         var equipment = first.Inventory.Items.Single(item => item.Core.Kind == ItemKind.Equipment);
@@ -183,6 +165,76 @@ internal static class CharacterWriteStorageTests
         var pvp = Create(privateRole);
         TestCheck.That(Load(pvp.Slot).PvpPrivate?.RecreateDays == 1, "专用建角的账号资格与账本共享原事务");
         Reject<InvalidOperationException>(() => Create(privateRole with { Name = account + "D" }), "同转职专用角色重复创建被拒绝");
+        PublicEntryContract(storage, repository, owner, Load(first.Slot));
+    }
+
+    static void PublicEntryContract(AccountDatabase storage, CharacterRepository repository, AccountOwners.Lease owner, Character character)
+    {
+        TestCheck.That(repository.NameExists(character.Name.ToUpperInvariant()) && repository.List(owner).Any(row => row.Id == character.Id),
+            "公开仓储名册与ASCII名称查重读取同一provider");
+        var gm = repository.ReadGmProgress(owner.Account, character.Name.ToUpperInvariant());
+        TestCheck.That(gm.CharacterId == character.Id && gm.Revision == character.Revision, "GM窄仓储查询保留完整NOCASE角色身份");
+        var wishes = new DfoServer.Game.EpicWish.EpicWishList([1001, 1002]);
+        TestCheck.That(repository.SaveEpicWish(owner, character, wishes), "公开史诗祈愿提交到显式provider");
+        character = repository.LoadCharacter(owner, character.Slot);
+        TestCheck.That(character.EpicWishes.Same(wishes) && !repository.SaveEpicWish(owner, character, wishes),
+            "二进制JSON祈愿重读完整，零变化不重复保存");
+        TestCheck.That(repository.ReadOfficialGuildRank(uint.MaxValue, 202610) == 0 &&
+            repository.LoadRevisedBeastBestRecords(owner, character.Id, 1, 0).IsEmpty &&
+            repository.LoadRevisedBeastRewardUsage(owner, character.Id, new(20261029, 20261026)).DailyUsed == 0,
+            "公会JSON数组与魔兽整数JSON/派生查询在同一provider可执行");
+        var online = new DfoServer.GameWorld.OnlineEvents.PcRoomTimePointCatalog(new PvfLib.PcRoomTimePointFile(false, true, 1, 1,
+            [new(1, 50001, 1, 4000, true, true)], [new(1, 50001, 1, 1, true)], "ui/fixture.xui", []));
+        var now = new DateTimeOffset(2026, 10, 29, 12, 0, 0, TimeSpan.FromHours(8));
+        int day = DfoServer.Game.Events.PcRoomTimePointDay.At(now); var segment = Guid.NewGuid();
+        repository.Update(owner, character, segment, [new(day, 1000)], now, online);
+        var partial = repository.Update(owner, character, segment, [new(day, 3000)], now, online);
+        var qualified = repository.Update(owner, character, segment, [new(day, 4000)], now, online);
+        TestCheck.That(partial.Snapshot.Seconds == 3 && partial.Snapshot.QualifiedDays == 0 && qualified.Snapshot.QualifiedDays == 1,
+            "同段累计仅加增量，Maria赋值顺序不使合格日提前");
+        using (var blocker = storage.Open())
+        using (var write = storage.BeginWrite(blocker, "WriteStorage.ImmediateBlocker"))
+        {
+            Execute(blocker, write.Transaction, "UPDATE characters SET revision=revision WHERE id=@id", ("@id", character.Id));
+            int calls = 0, reported = 0;
+            var result = SqliteBusyRetry.TryExecuteAsync(() =>
+            {
+                calls++;
+                return Task.FromResult(repository.SaveTownImmediate(owner, character, character.Position with { X = 19 }, character.Return));
+            }, CancellationToken.None, (_, attempts) => reported = attempts).GetAwaiter().GetResult();
+            TestCheck.That(!result.Completed && calls == (storage is MariaDbAccountDatabase ? 1 : SqliteBusyRetry.MaxAttempts) && reported == calls,
+                "即时保存忙锁不提交或永久拒绝，Maria不自动重放整业务");
+        }
+        var reloaded = repository.LoadCharacterImmediate(owner, character.Slot);
+        TestCheck.That(reloaded.Revision == character.Revision && reloaded.Position == character.Position, "失败即时保存不泄漏位置或版本");
+        character = repository.SaveTownImmediate(owner, reloaded, reloaded.Position with { X = 19 }, reloaded.Return);
+        TestCheck.That(repository.LoadCharacter(owner, character.Slot).Revision == character.Revision && character.Position.X == 19,
+            "行锁释放后同账号可再次正常提交即时保存");
+        using (var db = storage.Open()) using (var write = storage.BeginWrite(db, "WriteStorage.FullRoster"))
+        {
+            var occupied = new HashSet<int>();
+            using (var query = db.CreateCommand())
+            {
+                query.Transaction = write.Transaction;
+                query.CommandText = "SELECT slot FROM characters WHERE account=@account";
+                AccountDatabase.Bind(query, "@account", storage.AccountValue(owner.Account));
+                using var reader = query.ExecuteReader();
+                while (reader.Read()) occupied.Add(reader.GetInt32(0));
+            }
+            for (int slot = 0; slot < 62; slot++)
+                if (!occupied.Contains(slot))
+                    CharacterRepository.InsertDirectory(db, write.Transaction, owner.Account, slot,
+                        new(owner.Account + "S" + slot, character.Position, null));
+            write.Transaction.Commit();
+        }
+        ushort otherSlot = character.Slot == 0 ? (ushort)1 : (ushort)0;
+        repository.SwapSlots(owner, character.Slot, otherSlot);
+        var moved = repository.LoadCharacter(owner, otherSlot);
+        TestCheck.That(moved.Id == character.Id && moved.Revision == character.Revision + 2,
+            "62格满名册经临时槽原子交换，原角色与版本保持");
+        using (var db = storage.Open()) using (var read = Read(db))
+            TestCheck.That(Scalar(db, read, "SELECT count(*) FROM characters WHERE account=@account AND slot<0", ("@account", storage.AccountValue(owner.Account))) == 0,
+                "交换提交后无临时负槽残留");
     }
 
     static void SchemaContract(AccountDatabase storage, string account)

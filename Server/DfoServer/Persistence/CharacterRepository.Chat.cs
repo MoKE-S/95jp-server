@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Chat;
 
 namespace DfoServer.Persistence;
@@ -14,9 +15,9 @@ internal sealed partial class CharacterRepository : IChatDirectoryStore
     {
         using var db = database.Open();
         using var command = db.CreateCommand();
-        command.CommandText = "SELECT account FROM characters WHERE id=$id";
-        command.Parameters.AddWithValue("$id", characterId);
-        return command.ExecuteScalar() as string;
+        command.CommandText = "SELECT account FROM characters WHERE id=@id";
+        GuildBind(command, "@id", characterId);
+        return DirectoryScalarText(command.ExecuteScalar());
     }
 
     /// <summary>
@@ -29,13 +30,13 @@ internal sealed partial class CharacterRepository : IChatDirectoryStore
         using var command = db.CreateCommand();
         command.CommandText = """
             SELECT c.account FROM guild_members m JOIN characters c ON c.id=m.character_id
-            WHERE m.guild_id=$guild ORDER BY c.account
+            WHERE m.guild_id=@guild ORDER BY c.account
             """;
-        command.Parameters.AddWithValue("$guild", guildId);
+        GuildBind(command, "@guild", guildId);
         using var reader = command.ExecuteReader();
         var accounts = new List<string>();
         while (reader.Read())
-            accounts.Add(reader.GetString(0));
+            accounts.Add(DirectoryName(reader, 0));
         return accounts.ToArray();
     }
 }

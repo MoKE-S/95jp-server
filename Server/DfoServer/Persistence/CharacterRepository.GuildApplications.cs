@@ -62,7 +62,7 @@ internal sealed partial class CharacterRepository : IGuildApplicationsStore
     {
         if (!filter.IsValid) throw new InvalidDataException("Invalid guild search filter");
         using var db = database.Open();
-        using var transaction = db.BeginRead();
+        using var transaction = AccountDatabase.ReadSnapshot(db);
 
         var result = SearchGuildsInTransaction(db, transaction, filter);
         return result;
@@ -97,7 +97,7 @@ internal sealed partial class CharacterRepository : IGuildApplicationsStore
         owner.Execute(() =>
         {
             using var db = database.Open();
-            using var transaction = db.BeginRead();
+            using var transaction = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadAccountGuildDirectoryInTransaction(db, transaction, owner, selectedId, region);
         return result;
@@ -138,7 +138,7 @@ internal sealed partial class CharacterRepository : IGuildApplicationsStore
     {
         if (!actor.IsCurrent()) return new GuildApplicationList(36, []);
         using var db = database.Open();
-        using var transaction = db.BeginRead();
+        using var transaction = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildApplicationsInTransaction(db, transaction, actor);
         return result;
@@ -170,7 +170,7 @@ internal sealed partial class CharacterRepository : IGuildApplicationsStore
         if (!actor.IsCurrent() || region != actor.Channel.ServerIndex || region >= 250 || !GuildApplications.ValidMessage(message))
             return new GuildApplicationCommit(23);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ApplyToGuild");
+        using var write = database.BeginWrite(db, "CharacterRepository.ApplyToGuild");
         using var transaction = write.Transaction;
 
         var result = ApplyToGuildInTransaction(db, transaction, out bool commit, actor, name, message, region, now, memberLimit);
@@ -240,7 +240,7 @@ internal sealed partial class CharacterRepository : IGuildApplicationsStore
     {
         if (!actor.IsCurrent()) return new GuildApplicationCommit(3);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CancelGuildApplication");
+        using var write = database.BeginWrite(db, "CharacterRepository.CancelGuildApplication");
         using var transaction = write.Transaction;
 
         var result = CancelGuildApplicationInTransaction(db, transaction, out bool commit, actor, guildId);
@@ -270,7 +270,7 @@ internal sealed partial class CharacterRepository : IGuildApplicationsStore
     {
         if (!actor.IsCurrent()) return new GuildApplicationCommit(3);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.DecideGuildApplication");
+        using var write = database.BeginWrite(db, "CharacterRepository.DecideGuildApplication");
         using var transaction = write.Transaction;
 
         var result = DecideGuildApplicationInTransaction(db, transaction, out bool commit, actor, targetId, region, approve, now, memberLimit);

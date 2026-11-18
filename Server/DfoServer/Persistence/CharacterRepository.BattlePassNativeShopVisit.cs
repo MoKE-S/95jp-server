@@ -20,7 +20,7 @@ internal sealed partial class CharacterRepository
             row.Key.Id == 11 && BattlePassMissionPolicy.IsNativeShopVisit(row.Definition));
         if (requested is null) return BattlePassMissionCommit.Reject();
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitNativeShopVisit");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitNativeShopVisit");
         using var tx = write.Transaction;
 
         var result = CommitNativeShopVisitInTransaction(db, tx, out bool commit, owner, expected, seasonRevision, sampledAt, key, reportedCount, auxiliary, clock);

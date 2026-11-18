@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository
     {
         ValidateCommitAltarQuestDeath(owner, expected, run, prepared, reward, growth, questDrops);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitAltarQuestDeath", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitAltarQuestDeath", deferred: true);
         using var tx = write.Transaction;
         var result = CommitAltarQuestDeathInTransaction(db, tx, owner, expected, run, prepared, reward, growth, questDrops);
         tx.Commit();

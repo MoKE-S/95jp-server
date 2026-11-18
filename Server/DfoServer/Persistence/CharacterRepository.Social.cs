@@ -40,7 +40,7 @@ internal sealed partial class CharacterRepository : ISocialStore
         actor.Execute(() =>
         {
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.SaveAccountGroups");
+            using var write = database.BeginWrite(db, "CharacterRepository.SaveAccountGroups");
             using var tx = write.Transaction;
 
         var result = SaveAccountGroupsInTransaction(db, tx, out bool commit, actor, groups);
@@ -125,7 +125,7 @@ internal sealed partial class CharacterRepository : ISocialStore
     public SocialResult ChangeCharacterLink(SocialActor actor, string name, bool blocked, bool remove, string memo, DateTimeOffset now) => actor.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ChangeCharacterLink");
+        using var write = database.BeginWrite(db, "CharacterRepository.ChangeCharacterLink");
         using var tx = write.Transaction;
 
         var result = ChangeCharacterLinkInTransaction(db, tx, out bool commit, actor, name, blocked, remove, memo, now);
@@ -253,7 +253,7 @@ internal sealed partial class CharacterRepository : ISocialStore
     {
         if (group > 4) return new SocialResult(3);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.RequestAccountFriend");
+        using var write = database.BeginWrite(db, "CharacterRepository.RequestAccountFriend");
         using var tx = write.Transaction;
 
         var result = RequestAccountFriendInTransaction(db, tx, out bool commit, actor, adventure, message, group, memo, now);
@@ -300,7 +300,7 @@ internal sealed partial class CharacterRepository : ISocialStore
     {
         if (group > 4) return new SocialResult(3);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ResolveAccountFriend");
+        using var write = database.BeginWrite(db, "CharacterRepository.ResolveAccountFriend");
         using var tx = write.Transaction;
 
         var result = ResolveAccountFriendInTransaction(db, tx, out bool commit, actor, adventure, accept, remove, cancel, memo, group);
@@ -360,7 +360,7 @@ internal sealed partial class CharacterRepository : ISocialStore
     {
         if (!blocked && group > 4) return new SocialResult(3);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.UpdateSocialMemo");
+        using var write = database.BeginWrite(db, "CharacterRepository.UpdateSocialMemo");
         using var tx = write.Transaction;
 
         var result = UpdateSocialMemoInTransaction(db, tx, out bool commit, actor, name, memo, blocked, group);

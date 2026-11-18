@@ -14,7 +14,7 @@ internal sealed partial class CharacterRepository
         using var command=db.CreateCommand();command.Transaction=transaction;
         command.CommandText="SELECT state_json FROM character_pvp_training_skills WHERE character_id=@id";
         DirectoryBind(command, "@id",id);
-        if(command.ExecuteScalar() is not string json) return null;
+        if(DirectoryScalarText(command.ExecuteScalar()) is not string json) return null;
         var state=JsonSerializer.Deserialize<PvpTrainingSkills>(json) ?? throw new InvalidDataException("空训练技能快照");
         state.Validate();
         return state with {Learning=Freeze(state.Learning),Arena=state.Arena is null ? null : Freeze(state.Arena)};
@@ -42,7 +42,7 @@ internal sealed partial class CharacterRepository
                 !DfoServer.Game.Quests.QuestEligibility.Completed(expected).Contains(source.QuestId)) ||
             plan.After.Learning.Experience!=expected.Learning.Experience)
             throw new InvalidDataException("训练技能事务身份或规划无效");
-        using var db=database.Open();using var write=db.BeginWrite("CharacterRepository.CommitPvpTrainingSkills");
+        using var db=database.Open();using var write=database.BeginWrite(db, "CharacterRepository.CommitPvpTrainingSkills");
         using var tx=write.Transaction;
 
         var result = CommitPvpTrainingSkillsInTransaction(db, tx, out bool commit, owner, plan);

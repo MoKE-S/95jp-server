@@ -21,7 +21,7 @@ internal sealed partial class CharacterRepository
     {
         ValidateCommitDungeonSettlement(owner, expected, run, prepared, catalog, cardInventory, mailCardItem, premiumDelivery, grantLuckyStar, luckyStarLimit, recommendedClear);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonSettlement", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonSettlement", deferred: true);
         using var tx = write.Transaction;
         var result = CommitDungeonSettlementInTransaction(db, tx, owner, expected, run, prepared, catalog, cardInventory, mailCardItem, premiumDelivery, grantLuckyStar, luckyStarLimit, recommendedClear);
         tx.Commit();
@@ -375,10 +375,10 @@ internal sealed partial class CharacterRepository
         {
             query.CommandText = "SELECT options_json,black_diamond_reward_json FROM character_dungeon_card_options WHERE character_id=@id AND instance_id=@instance";
             using var extra = query.ExecuteReader();
-            if (!extra.Read() || extra.GetString(0) != JsonSerializer.Serialize(options)) throw new InvalidDataException("付费及会员冻结计划缺失或变化");
+            if (!extra.Read() || DirectoryName(extra, 0) != JsonSerializer.Serialize(options)) throw new InvalidDataException("付费及会员冻结计划缺失或变化");
             if (!extra.IsDBNull(1))
             {
-                bonus = JsonSerializer.Deserialize<DungeonCardReward>(extra.GetString(1)) ?? throw new InvalidDataException("黑钻回执为空");
+                bonus = JsonSerializer.Deserialize<DungeonCardReward>(DirectoryName(extra, 1)) ?? throw new InvalidDataException("黑钻回执为空");
                 VerifyActualCard(bonus,options.BlackDiamond ?? throw new InvalidDataException("没有黑钻冻结资格"));
             }
         }
@@ -418,12 +418,12 @@ internal sealed partial class CharacterRepository
         if (limit.Dungeons.IsEmpty) return default;
         using var db = database.Open();
         using var command = db.CreateCommand();
-        command.Parameters.AddWithValue("$id", characterId);
-        command.Parameters.AddWithValue("$account", owner.Account);
+        GuildBind(command, "@id", characterId);
+        GuildBind(command, "@account", owner.Account);
         string dungeonIn = string.Join(",", limit.Dungeons.Select((id, idx) =>
         {
-            string name = "$d" + idx;
-            command.Parameters.AddWithValue(name, id);
+            string name = "@d" + idx;
+            GuildBind(command, name, id);
             return name;
         }));
         command.CommandText = $"""
@@ -431,7 +431,7 @@ internal sealed partial class CharacterRepository
             FROM character_dungeon_card_rewards r
             JOIN character_dungeon_settlement_receipts s
               ON s.character_id=r.character_id AND s.instance_id=r.instance_id
-            WHERE r.character_id=$id AND r.account=$account AND s.dungeon_id IN({dungeonIn})
+            WHERE r.character_id=@id AND r.account=@account AND s.dungeon_id IN({dungeonIn})
               AND NOT EXISTS(SELECT 1 FROM character_clear_reward_resets reset
                 WHERE reset.character_id=r.character_id AND reset.instance_id=r.instance_id)
             """;
@@ -439,7 +439,7 @@ internal sealed partial class CharacterRepository
         using var reader = command.ExecuteReader();
         while (reader.Read())
         {
-            var card = JsonSerializer.Deserialize<DungeonCardReward>(reader.GetString(0));
+            var card = JsonSerializer.Deserialize<DungeonCardReward>(DirectoryName(reader, 0));
             if (card?.Item is null) continue;
             var rowPeriod = DungeonIncountPolicy.Period(DateTimeOffset.FromUnixTimeSeconds(card.CreatedAt));
             if (rowPeriod.Day == period.Day) daily++;

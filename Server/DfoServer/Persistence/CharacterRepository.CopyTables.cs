@@ -213,7 +213,7 @@ internal sealed partial class CharacterRepository
             using var columns = metadata.ExecuteReader(); var visible = new List<string>();
             while (columns.Read())
             {
-                string name = columns.GetString(0), extra = columns.GetString(1);
+                string name = DirectoryName(columns, 0), extra = DirectoryName(columns, 1);
                 if (name == "__r95_rowid" && extra.Contains("auto_increment", StringComparison.OrdinalIgnoreCase)) continue;
                 if (CopyPhysicalGeneratedColumns.Contains(name) && extra.Contains("GENERATED", StringComparison.OrdinalIgnoreCase)) continue;
                 visible.Add(name);

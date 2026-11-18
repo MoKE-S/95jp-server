@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository
             !BattlePassQuickReboundSource.Eligible(expected, entry, identity, use))
             return BattlePassMissionCommit.Reject();
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitBattlePassQuickRebound");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitBattlePassQuickRebound");
         using var tx = write.Transaction;
 
         var result = CommitBattlePassQuickReboundInTransaction(db, tx, out bool commit, owner, expected, entry, identity, use, clock);

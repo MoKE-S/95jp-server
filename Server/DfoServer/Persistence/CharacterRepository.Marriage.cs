@@ -22,7 +22,7 @@ internal sealed partial class CharacterRepository : IMarriageStore
         if ((inventory is null) != (afterGift is null))
             throw new InvalidDataException("婚礼入场礼计划与领取凭据必须同时提交");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitMarriageHallTravel");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitMarriageHallTravel");
         using var tx = write.Transaction;
         var current = ReadMarriageById(db, tx, wedding.Id);
         if (current is null || !SameMarriage(current, wedding) || current.Wedding is not { State: 1 } ceremony ||
@@ -45,7 +45,7 @@ internal sealed partial class CharacterRepository : IMarriageStore
     public MarriageCharacterCard? FindMarriageCard(ushort characterId)
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
         var recipient = FindMailRecipientById(db, tx, characterId);
         if (recipient is null) return null;
         using var query = db.CreateCommand();
@@ -55,12 +55,12 @@ internal sealed partial class CharacterRepository : IMarriageStore
             FROM character_inventory_slots s JOIN character_inventory_items i
               ON i.item_uid=s.item_uid AND i.account=s.account AND i.character_id=s.character_id
             LEFT JOIN inventory_avatar_details a ON a.item_uid=i.item_uid
-            WHERE s.character_id=$id AND s.account=$account AND s.list_type=$equipment AND s.slot_index BETWEEN 0 AND 12
+            WHERE s.character_id=@id AND s.account=@account AND s.list_type=@equipment AND s.slot_index BETWEEN 0 AND 12
             ORDER BY s.slot_index
             """;
-        query.Parameters.AddWithValue("$id", characterId);
-        query.Parameters.AddWithValue("$account", recipient.Account);
-        query.Parameters.AddWithValue("$equipment", (int)InventoryListType.Equipment);
+        GuildBind(query, "@id", characterId);
+        GuildBind(query, "@account", recipient.Account);
+        GuildBind(query, "@equipment", (int)InventoryListType.Equipment);
         var equipment = new int[13];
         var clearAvatarIds = new int[13];
         using (var rows = query.ExecuteReader())
@@ -94,7 +94,7 @@ internal sealed partial class CharacterRepository : IMarriageStore
     {
         ValidateMarriageChange(before, after);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitMarriageSettlement");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitMarriageSettlement");
         using var tx = write.Transaction;
         SaveMarriageInTransaction(db, tx, before, after);
         WriteMarriageMail(db, tx, mail);
@@ -118,8 +118,8 @@ internal sealed partial class CharacterRepository : IMarriageStore
     {
         using var db = database.Open();
         using var command = db.CreateCommand();
-        command.CommandText = $"SELECT {MarriageColumns} FROM marriage_records r WHERE r.context_id=$context";
-        command.Parameters.AddWithValue("$context", (long)contextId);
+        command.CommandText = $"SELECT {MarriageColumns} FROM marriage_records r WHERE r.context_id=@context";
+        GuildBind(command, "@context", (long)contextId);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadMarriageRow(reader) : null;
     }
@@ -128,9 +128,9 @@ internal sealed partial class CharacterRepository : IMarriageStore
     {
         using var db = database.Open();
         using var command = db.CreateCommand();
-        command.CommandText = $"SELECT {MarriageColumns} FROM marriage_records r WHERE r.first_id=$id OR r.second_id=$id " +
+        command.CommandText = $"SELECT {MarriageColumns} FROM marriage_records r WHERE r.first_id=@id OR r.second_id=@id " +
             "ORDER BY r.created_at DESC,r.context_id DESC LIMIT 1";
-        command.Parameters.AddWithValue("$id", characterId);
+        GuildBind(command, "@id", characterId);
         using var reader = command.ExecuteReader();
         return reader.Read() ? ReadMarriageRow(reader) : null;
     }
@@ -163,10 +163,10 @@ internal sealed partial class CharacterRepository : IMarriageStore
     static MarriageRecord ReadMarriageRow(DbDataReader row)
     {
         MarriageRecord record;
-        try { record = JsonSerializer.Deserialize<MarriageRecord>(row.GetString(8)) ?? throw new JsonException("null marriage aggregate"); }
+        try { record = JsonSerializer.Deserialize<MarriageRecord>(DirectoryName(row, 8)) ?? throw new JsonException("null marriage aggregate"); }
         catch (JsonException error) { throw new InvalidDataException("婚姻聚合存档无法读取", error); }
         ValidateMarriageRecord(record);
-        if (record.Id.ToString("N") != row.GetString(0) || record.ContextId != row.GetInt64(1) || record.Revision != row.GetInt64(2) ||
+        if (record.Id.ToString("N") != DirectoryName(row, 0) || record.ContextId != row.GetInt64(1) || record.Revision != row.GetInt64(2) ||
             record.FirstId != row.GetInt32(3) || record.SecondId != row.GetInt32(4) || record.State != row.GetInt32(5) ||
             record.CreatedAt != row.GetInt64(6) || record.EndedAt != row.GetInt64(7))
             throw new InvalidDataException("婚姻聚合与关系元数据不一致");
@@ -180,7 +180,7 @@ internal sealed partial class CharacterRepository : IMarriageStore
         ValidateMarriageChange(before, after);
         ValidateInventoryPlan(expected, inventory);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitMarriageSingle");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitMarriageSingle");
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name);
         ValidateMarriageActor(current, expected);
@@ -204,7 +204,7 @@ internal sealed partial class CharacterRepository : IMarriageStore
         ValidateInventoryPlan(first, firstInventory);
         ValidateInventoryPlan(second, secondInventory);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitMarriageTogether");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitMarriageTogether");
         using var tx = write.Transaction;
         var currentFirst = Require(db, tx, firstOwner.Account, first.Name);
         var currentSecond = Require(db, tx, secondOwner.Account, second.Name);
@@ -421,7 +421,7 @@ internal sealed partial class CharacterRepository : IMarriageStore
         return JsonNode.DeepEquals(left, right);
     }
 
-    static void WriteMarriageMail(SqliteConnection db, SqliteTransaction tx, IReadOnlyList<MailboxDelivery>? mail)
+    static void WriteMarriageMail(DbConnection db, DbTransaction tx, IReadOnlyList<MailboxDelivery>? mail)
     {
         if (mail is null) return;
         foreach (var delivery in mail)

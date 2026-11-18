@@ -1,4 +1,6 @@
-﻿using System.Collections.Immutable;
+using System.Data.Common;
+using Microsoft.Data.Sqlite;
+using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -12,9 +14,9 @@ internal sealed partial class CharacterRepository : IRevisedBeastRewardStore
     {
         using var db=database.Open();
         using var command=db.CreateCommand();
-        command.CommandText="SELECT coalesce(sum(CASE WHEN day_key=$day THEN awarded ELSE 0 END),0),coalesce(sum(CASE WHEN week_key=$week THEN awarded ELSE 0 END),0) FROM (SELECT * FROM character_revised_beast_rewards UNION ALL SELECT * FROM character_revised_beast_stage_rewards) WHERE character_id=$id AND account=$account AND (day_key=$day OR week_key=$week)";
-        command.Parameters.AddWithValue("$id",characterId); command.Parameters.AddWithValue("$account",owner.Account);
-        command.Parameters.AddWithValue("$day",period.Day); command.Parameters.AddWithValue("$week",period.Week);
+        command.CommandText="SELECT coalesce(sum(CASE WHEN day_key=@day THEN awarded ELSE 0 END),0),coalesce(sum(CASE WHEN week_key=@week THEN awarded ELSE 0 END),0) FROM (SELECT * FROM character_revised_beast_rewards UNION ALL SELECT * FROM character_revised_beast_stage_rewards) rewards WHERE character_id=@id AND account=@account AND (day_key=@day OR week_key=@week)";
+        GuildBind(command, "@id",characterId); GuildBind(command, "@account",owner.Account);
+        GuildBind(command, "@day",period.Day); GuildBind(command, "@week",period.Week);
         using var reader=command.ExecuteReader(); reader.Read();
         return new DungeonIncountUsage(checked((int)reader.GetInt64(0)),checked((int)reader.GetInt64(1)));
     });
@@ -36,22 +38,22 @@ internal sealed partial class CharacterRepository : IRevisedBeastRewardStore
             plan.Terminal.ElapsedMilliseconds,Points=rules.PointsFor(plan.Terminal.Success,plan.Terminal.ElapsedMilliseconds),
             plan.Rewards,plan.Period,plan.DailyLimit,plan.WeeklyLimit });
         using var db=database.Open();
-        using var write=db.BeginWrite("CharacterRepository.CommitRevisedBeastReward",deferred:true);
+        using var write=database.BeginWrite(db, "CharacterRepository.CommitRevisedBeastReward",deferred:true);
         using var tx=write.Transaction;
         var current=Require(db,tx,owner.Account,expected.Name);
         using var command=db.CreateCommand(); command.Transaction=tx;
-        command.Parameters.AddWithValue("$id",expected.Id); command.Parameters.AddWithValue("$account",owner.Account);
-        command.Parameters.AddWithValue("$instance",plan.Terminal.Identity.InstanceId.ToString("N"));
-        command.CommandText="SELECT awarded FROM character_revised_beast_stage_rewards WHERE character_id=$id AND account=$account AND instance_id=$instance";
+        GuildBind(command, "@id",expected.Id); GuildBind(command, "@account",owner.Account);
+        GuildBind(command, "@instance",plan.Terminal.Identity.InstanceId.ToString("N"));
+        command.CommandText="SELECT awarded FROM character_revised_beast_stage_rewards WHERE character_id=@id AND account=@account AND instance_id=@instance";
         var stageAward=command.ExecuteScalar();
         bool stageExists=stageAward is not null, stageGranted=stageExists && Convert.ToInt64(stageAward)!=0;
         if (!stageExists) throw new InvalidDataException("改版魔兽终局必须先完成安妮阶段回执");
-        command.CommandText="SELECT plan_snapshot,before_revision,revision,awarded FROM character_revised_beast_rewards WHERE character_id=$id AND account=$account AND instance_id=$instance";
+        command.CommandText="SELECT plan_snapshot,before_revision,revision,awarded FROM character_revised_beast_rewards WHERE character_id=@id AND account=@account AND instance_id=@instance";
         using (var reader=command.ExecuteReader())
         {
             if (reader.Read())
             {
-                if (reader.GetString(0) != snapshot || reader.GetInt64(1) != expected.Revision)
+                if (DirectoryName(reader, 0) != snapshot || reader.GetInt64(1) != expected.Revision)
                     throw new InvalidDataException("改版魔兽重试不能更换冻结奖励");
                 bool awarded=stageGranted && !plan.Rewards.IsEmpty;
                 return Result(current,true,current.Revision == reader.GetInt64(2),awarded);
@@ -60,18 +62,18 @@ internal sealed partial class CharacterRepository : IRevisedBeastRewardStore
         if (current.Id != expected.Id || current.Revision != expected.Revision ||
             current.DungeonState?.LastAttempt != plan.Terminal.Identity.TaskAttempt)
             throw new InvalidOperationException("改版魔兽结算角色或实例尝试已变化");
-        command.Parameters.AddWithValue("$day",plan.Period.Day); command.Parameters.AddWithValue("$week",plan.Period.Week);
+        GuildBind(command, "@day",plan.Period.Day); GuildBind(command, "@week",plan.Period.Week);
         // 资格已在阶段冻结并扣次；终局仅可补发歇罗，死亡终局只保存无资产变化回执。
         bool grant=stageGranted && !plan.Rewards.IsEmpty;
         if (grant) current=CommitInventoryInTransaction(db,tx,owner,current,expected,plan.Inventory);
         foreach(var (name,value) in new (string,object)[]{
-            ("$attempt",plan.Terminal.Identity.TaskAttempt),("$epoch",plan.Terminal.Identity.Epoch),("$dungeon",plan.DungeonId),
-            ("$difficulty",plan.Difficulty),("$success",plan.Terminal.Success?1:0),("$award",0),
-            ("$before",expected.Revision),("$revision",current.Revision),("$snapshot",snapshot)}) command.Parameters.AddWithValue(name,value);
+            ("@attempt",plan.Terminal.Identity.TaskAttempt),("@epoch",plan.Terminal.Identity.Epoch),("@dungeon",plan.DungeonId),
+            ("@difficulty",plan.Difficulty),("@success",plan.Terminal.Success?1:0),("@award",0),
+            ("@before",expected.Revision),("@revision",current.Revision),("@snapshot",snapshot)}) GuildBind(command, name,value);
         command.CommandText="""
             INSERT INTO character_revised_beast_rewards(character_id,account,instance_id,task_attempt,epoch,dungeon_id,difficulty,
             success,day_key,week_key,awarded,before_revision,revision,plan_snapshot)
-            VALUES($id,$account,$instance,$attempt,$epoch,$dungeon,$difficulty,$success,$day,$week,$award,$before,$revision,$snapshot)
+            VALUES(@id,@account,@instance,@attempt,@epoch,@dungeon,@difficulty,@success,@day,@week,@award,@before,@revision,@snapshot)
             """;
         command.ExecuteNonQuery(); tx.Commit();
         return Result(current,false,true,grant);
@@ -85,17 +87,26 @@ internal sealed partial class CharacterRepository : IRevisedBeastRewardStore
         using var db=database.Open();
         using var command=db.CreateCommand();
         // 成绩与资产共用已提交的终局凭据；旧记录缺少计时数据，不伪造补分。
-        command.CommandText="""
+        command.CommandText=db is SqliteConnection ? """
             SELECT json_extract(plan_snapshot,'$.Points'),json_extract(plan_snapshot,'$.ElapsedMilliseconds')/1000
             FROM character_revised_beast_rewards
-            WHERE character_id=$id AND account=$account AND dungeon_id=$dungeon AND difficulty=$difficulty AND success=1
+            WHERE character_id=@id AND account=@account AND dungeon_id=@dungeon AND difficulty=@difficulty AND success=1
               AND json_type(plan_snapshot,'$.Points')='integer'
               AND json_type(plan_snapshot,'$.ElapsedMilliseconds')='integer'
             ORDER BY json_extract(plan_snapshot,'$.Points') DESC,json_extract(plan_snapshot,'$.ElapsedMilliseconds'),instance_id
             LIMIT 3
+            """ : """
+            SELECT CAST(json_extract(plan_snapshot,'$.Points') AS SIGNED),
+              CAST(json_extract(plan_snapshot,'$.ElapsedMilliseconds') AS SIGNED) DIV 1000
+            FROM character_revised_beast_rewards
+            WHERE character_id=@id AND account=@account AND dungeon_id=@dungeon AND difficulty=@difficulty AND success=1
+              AND json_type(json_extract(plan_snapshot,'$.Points'))='INTEGER'
+              AND json_type(json_extract(plan_snapshot,'$.ElapsedMilliseconds'))='INTEGER'
+            ORDER BY CAST(json_extract(plan_snapshot,'$.Points') AS SIGNED) DESC,
+              CAST(json_extract(plan_snapshot,'$.ElapsedMilliseconds') AS SIGNED),instance_id LIMIT 3
             """;
-        command.Parameters.AddWithValue("$id",characterId);command.Parameters.AddWithValue("$account",owner.Account);
-        command.Parameters.AddWithValue("$dungeon",dungeonId);command.Parameters.AddWithValue("$difficulty",difficulty);
+        GuildBind(command, "@id",characterId);GuildBind(command, "@account",owner.Account);
+        GuildBind(command, "@dungeon",dungeonId);GuildBind(command, "@difficulty",difficulty);
         using var reader=command.ExecuteReader();
         var records=ImmutableArray.CreateBuilder<RevisedBeastRecord>();
         while(reader.Read()) records.Add(new(checked((uint)reader.GetInt64(0)),checked((uint)reader.GetInt64(1))));

@@ -15,7 +15,7 @@ internal sealed partial class CharacterRepository : IPvpArenaResultStore
                 throw new InvalidOperationException("非本局账号不能提交决斗结果");
             string snapshot = JsonSerializer.Serialize(result);
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitPvpArenaResult");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitPvpArenaResult");
             using var tx = write.Transaction;
 
         var committed = CommitPvpArenaResultInTransaction(db, tx, out bool commit, reporter, result);

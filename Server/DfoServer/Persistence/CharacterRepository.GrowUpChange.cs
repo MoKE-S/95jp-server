@@ -49,7 +49,8 @@ internal sealed partial class CharacterRepository
             plan.Completed.Any(id => id is <= 0 or >= 30000) || plan.Completed.Distinct().Count() != plan.Completed.Length)
             throw new InvalidDataException("职业变更计划改变了未授权字段");
         using var db = database.Open();
-        using var tx = db.BeginTransaction();
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitGrowUpChange");
+        using var tx = write.Transaction;
 
         var participantResult = CommitGrowUpChangeInTransaction(db, tx, owner, plan);
         tx.Commit();

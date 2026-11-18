@@ -46,7 +46,7 @@ internal sealed partial class CharacterRepository
                 (!totalTp.HasValue && tree.Tp != expected.Learning.Trees.Single(old => old.Context == tree.Context).Tp))))
             throw new InvalidDataException("普通技能事务不能修改额外来源或TP；未知来源不允许退点");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitLearning");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitLearning");
         using var transaction = write.Transaction;
         Character current;
         try
@@ -65,10 +65,10 @@ internal sealed partial class CharacterRepository
             throw new InvalidOperationException("Character learning snapshot changed");
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
+        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@revision", expected.Revision);
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("Character revision or owner changed");
         WriteLearning(db, transaction, expected.Id, learning);

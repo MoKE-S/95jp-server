@@ -23,7 +23,7 @@ internal sealed partial class CharacterRepository
     public Character CommitTeleport(AccountOwners.Lease owner, TeleportPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitTeleport");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitTeleport");
         using var tx = write.Transaction;
         var committed = CommitTeleportInTransaction(db, tx, owner, plan);
         tx.Commit();

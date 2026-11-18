@@ -154,7 +154,7 @@ internal sealed partial class CharacterRepository
         if (!reader.Read()) return (0, 0, ImmutableHashSet<int>.Empty);
         int type = reader.GetInt32(0), experience = reader.GetInt32(1);
         if (type is < 1 or > 4 || experience < 0) throw new InvalidDataException("副职业类型超出已确认范围");
-        int[] recipes = JsonSerializer.Deserialize<int[]>(reader.GetString(2)) ?? throw new InvalidDataException("副职业配方为空值");
+        int[] recipes = JsonSerializer.Deserialize<int[]>(DirectoryName(reader, 2)) ?? throw new InvalidDataException("副职业配方为空值");
         if (recipes.Length > byte.MaxValue || recipes.Any(id => id <= 0) || recipes.Distinct().Count() != recipes.Length)
             throw new InvalidDataException("副职业已学设计图集合非法");
         return ((byte)type, experience, recipes.ToImmutableHashSet());

@@ -30,11 +30,11 @@ internal sealed partial class CharacterRepository
                 rentalPoints = walletReader.GetInt32(1);
                 characterSlots = checked((ushort)walletReader.GetInt32(4));
                 mileage = walletReader.GetInt32(5);
-                mileageShop = new(walletReader.GetInt32(6), JsonSerializer.Deserialize<ImmutableSortedDictionary<int, int>>(walletReader.GetString(7))
+                mileageShop = new(walletReader.GetInt32(6), JsonSerializer.Deserialize<ImmutableSortedDictionary<int, int>>(DirectoryName(walletReader, 7))
                     ?? throw new InvalidDataException("积分商城限购状态为空"));
                 if (!walletReader.IsDBNull(2))
                 {
-                    var persisted = JsonSerializer.Deserialize<Dictionary<int, long>>(walletReader.GetString(2));
+                    var persisted = JsonSerializer.Deserialize<Dictionary<int, long>>(DirectoryName(walletReader, 2));
                     if (persisted is not null)
                         foreach (var pair in persisted)
                             contracts.Add(pair.Key, pair.Value);
@@ -148,7 +148,7 @@ internal sealed partial class CharacterRepository
         var values = ImmutableSortedDictionary.CreateBuilder<int, AccountMaterialBalance>();
         while (reader.Read())
         {
-            var characters = JsonSerializer.Deserialize<ImmutableSortedDictionary<ushort, int>>(reader.GetString(4))
+            var characters = JsonSerializer.Deserialize<ImmutableSortedDictionary<ushort, int>>(DirectoryName(reader, 4))
                 ?? throw new InvalidDataException("账号材料角色额度为空");
             var value = new AccountMaterialBalance(reader.GetInt32(1), reader.GetInt32(2), reader.GetInt32(3), characters);
             value.Validate();

@@ -13,24 +13,24 @@ internal sealed partial class CharacterRepository
         if (day is < 1 or > 3652058) throw new ArgumentOutOfRangeException(nameof(day));
         if (expected.DungeonState is not { } before || day <= before.PracticeDay) return expected;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ResetPracticeDay", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.ResetPracticeDay", deferred: true);
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.Revision != expected.Revision || current.DungeonState != before)
             throw new InvalidOperationException("练习日切的角色快照已变化");
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", expected.Revision);
-        command.Parameters.AddWithValue("$day", day);
-        command.Parameters.AddWithValue("$oldDay", before.PracticeDay);
-        command.Parameters.AddWithValue("$oldUsed", before.PracticeUsed);
-        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@revision", expected.Revision);
+        GuildBind(command, "@day", day);
+        GuildBind(command, "@oldDay", before.PracticeDay);
+        GuildBind(command, "@oldUsed", before.PracticeUsed);
+        command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("练习日切revision冲突");
         command.CommandText = """
-            UPDATE character_dungeon_state SET practice_day=$day,practice_used=0
-            WHERE character_id=$id AND account=$account AND practice_day=$oldDay AND practice_used=$oldUsed
+            UPDATE character_dungeon_state SET practice_day=@day,practice_used=0
+            WHERE character_id=@id AND account=@account AND practice_day=@oldDay AND practice_used=@oldUsed
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("练习日切状态已变化");
         var committed = Require(db, tx, owner.Account, expected.Name);

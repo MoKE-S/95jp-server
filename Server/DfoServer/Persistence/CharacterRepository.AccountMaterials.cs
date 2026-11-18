@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
@@ -23,22 +24,22 @@ internal sealed partial class CharacterRepository : IAccountMaterialStore
             .Select(pair => pair.Key).ToHashSet();
         if (!legacy.Changed && pending.Count == 0) return expected;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ReconcileAccountMaterials");
+        using var write = database.BeginWrite(db, "CharacterRepository.ReconcileAccountMaterials");
         using var tx = write.Transaction;
         var wallet = legacy.After.AccountWallet;
         var earned = pending.ToDictionary(id => id, _ => ImmutableSortedDictionary<ushort, int>.Empty);
         using (var command = db.CreateCommand())
         {
             command.Transaction = tx;
-            command.CommandText = "SELECT character_id,plan_json FROM character_raid_reward_receipts WHERE account=$account AND created_at>=$start AND created_at<$end";
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$start", AccountMaterialService.WeekStart(week).ToUnixTimeSeconds());
-            command.Parameters.AddWithValue("$end", AccountMaterialService.WeekStart(week).AddDays(7).ToUnixTimeSeconds());
+            command.CommandText = "SELECT character_id,plan_json FROM character_raid_reward_receipts WHERE account=@account AND created_at>=@start AND created_at<@end";
+            GuildBind(command, "@account", owner.Account);
+            GuildBind(command, "@start", AccountMaterialService.WeekStart(week).ToUnixTimeSeconds());
+            GuildBind(command, "@end", AccountMaterialService.WeekStart(week).AddDays(7).ToUnixTimeSeconds());
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
                 ushort character = checked((ushort)reader.GetInt32(0));
-                var receipt = JsonSerializer.Deserialize<PreparedRaidReward>(reader.GetString(1))
+                var receipt = JsonSerializer.Deserialize<PreparedRaidReward>(DirectoryName(reader, 1))
                     ?? throw new InvalidDataException("历史攻坚材料奖励为空");
                 if (receipt.Grants.IsDefault || receipt.Character != character)
                     throw new InvalidDataException("历史攻坚材料奖励身份无效");

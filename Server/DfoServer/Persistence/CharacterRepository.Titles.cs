@@ -18,9 +18,9 @@ internal sealed partial class CharacterRepository
         command.CommandText = """
             SELECT i.item_uid,b.list_type,b.slot_index,i.item_core,NULL,NULL FROM character_title_book_slots b
             JOIN character_inventory_items i ON i.item_uid=b.item_uid AND i.character_id=b.character_id AND i.account=b.account
-            WHERE b.character_id=$id ORDER BY b.list_type,b.slot_index;
+            WHERE b.character_id=@id ORDER BY b.list_type,b.slot_index;
             """;
-        command.Parameters.AddWithValue("$id", characterId);
+        GuildBind(command, "@id", characterId);
         var items = ImmutableArray.CreateBuilder<InventoryItem>();
         using var reader = command.ExecuteReader();
         while (reader.Read()) items.Add(ReadInventoryItem(reader));
@@ -55,7 +55,7 @@ internal sealed partial class CharacterRepository
     {
         if (!plan.Changed && plan.FiendwarFacts.IsDefaultOrEmpty) return plan.Before;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitTitleAchievement");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitTitleAchievement");
         using var tx = write.Transaction;
         var current = CommitTitleAchievementInTransaction(db, tx, owner, plan);
         tx.Commit();

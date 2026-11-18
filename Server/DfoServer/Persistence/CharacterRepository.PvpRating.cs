@@ -121,7 +121,7 @@ internal sealed partial class CharacterRepository : IPvpRatingStore
     public PvpRatingReceipt CommitPvpRating(AccountOwners.Lease owner, PvpRatingPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitPvpRating");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitPvpRating");
         using var tx = write.Transaction;
 
         var result = CommitPvpRatingInTransaction(db, tx, out bool commit, owner, plan);

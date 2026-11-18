@@ -405,7 +405,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                 () => session.CanPublishRoster(roster));
             session.MarkRosterPublished(roster);
             // 忙锁重试耗尽只记录诊断并丢弃当前包；记录阶段、opcode 与尝试次数，便于和同连接其它包关联。
-            void LogBusy(string stage, Packet request, string name, int attempts, SqliteException error) =>
+            void LogBusy(string stage, Packet request, string name, int attempts, System.Data.Common.DbException error) =>
                 log.Write("db_busy", new { Connection = connection.Id, Phase = session.Phase.ToString(), request.Kind, request.Opcode,
                     Name = name, Stage = stage, Attempts = attempts, Message = error.Message });
 

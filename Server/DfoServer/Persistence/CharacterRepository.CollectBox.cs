@@ -61,7 +61,7 @@ internal sealed partial class CharacterRepository
             return plan.Before;
 
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitCollectBox");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitCollectBox");
         using var transaction = write.Transaction;
         var expected = plan.Before;
         var current = Require(db, transaction, owner.Account, expected.Name);
@@ -75,10 +75,10 @@ internal sealed partial class CharacterRepository
         {
             using var revision = db.CreateCommand();
             revision.Transaction = transaction;
-            revision.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$revision";
-            revision.Parameters.AddWithValue("$id", expected.Id);
-            revision.Parameters.AddWithValue("$account", owner.Account);
-            revision.Parameters.AddWithValue("$revision", expected.Revision);
+            revision.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
+            GuildBind(revision, "@id", expected.Id);
+            GuildBind(revision, "@account", owner.Account);
+            GuildBind(revision, "@revision", expected.Revision);
             if (revision.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException("宝珠收集箱角色版本失配");
             current = current with { Revision = current.Revision + 1 };
@@ -86,50 +86,50 @@ internal sealed partial class CharacterRepository
 
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.Parameters.AddWithValue("$id", current.Id);
+        GuildBind(command, "@id", current.Id);
         command.CommandText = """
-            DELETE FROM character_collectbox_slots WHERE character_id=$id;
-            DELETE FROM character_collectbox_expirations WHERE character_id=$id;
-            DELETE FROM character_collectbox_state WHERE character_id=$id;
+            DELETE FROM character_collectbox_slots WHERE character_id=@id;
+            DELETE FROM character_collectbox_expirations WHERE character_id=@id;
+            DELETE FROM character_collectbox_state WHERE character_id=@id;
             """;
         command.ExecuteNonQuery();
 
         command.Parameters.Clear();
         command.CommandText = """
             INSERT INTO character_collectbox_state(character_id,account,selected_box)
-            VALUES($id,$account,$selected);
+            VALUES(@id,@account,@selected);
             """;
-        command.Parameters.AddWithValue("$id", current.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$selected", plan.After.SelectedBox);
+        GuildBind(command, "@id", current.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@selected", plan.After.SelectedBox);
         command.ExecuteNonQuery();
 
         command.CommandText = """
             INSERT INTO character_collectbox_slots(character_id,account,box_index,slot_index,item_id)
-            VALUES($id,$account,$box,$slot,$item);
+            VALUES(@id,@account,@box,@slot,@item);
             """;
         foreach (var item in plan.After.Items)
         {
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$id", current.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$box", item.Box);
-            command.Parameters.AddWithValue("$slot", item.PhysicalSlot);
-            command.Parameters.AddWithValue("$item", item.ItemId);
+            GuildBind(command, "@id", current.Id);
+            GuildBind(command, "@account", owner.Account);
+            GuildBind(command, "@box", item.Box);
+            GuildBind(command, "@slot", item.PhysicalSlot);
+            GuildBind(command, "@item", item.ItemId);
             command.ExecuteNonQuery();
         }
 
         command.CommandText = """
             INSERT INTO character_collectbox_expirations(character_id,account,box_index,expires_at)
-            VALUES($id,$account,$box,$expires);
+            VALUES(@id,@account,@box,@expires);
             """;
         foreach (var expiration in plan.After.Expirations)
         {
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$id", current.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$box", expiration.Box);
-            command.Parameters.AddWithValue("$expires", expiration.ExpiresAt);
+            GuildBind(command, "@id", current.Id);
+            GuildBind(command, "@account", owner.Account);
+            GuildBind(command, "@box", expiration.Box);
+            GuildBind(command, "@expires", expiration.ExpiresAt);
             command.ExecuteNonQuery();
         }
         transaction.Commit();

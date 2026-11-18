@@ -14,7 +14,7 @@ internal sealed partial class CharacterRepository : IStrongway2019EventStore
     public Strongway2019EventState ReadStrongway2019Event(AccountOwners.Lease owner, DateTimeOffset at) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadStrongway2019EventInTransaction(db, tx, owner, at);
         return participantResult;
@@ -63,7 +63,7 @@ internal sealed partial class CharacterRepository : IStrongway2019EventStore
             throw new InvalidDataException("强者之路活动奖励计划无效");
         plan.Item.ValidateDetails(allocating: true);
         using var db = database.Open();
-        using var write = db.BeginWrite("Strongway2019.EventClaim");
+        using var write = database.BeginWrite(db, "Strongway2019.EventClaim");
         using var tx = write.Transaction;
 
         var participantResult = ClaimStrongway2019EventInTransaction(db, tx, out bool commit, owner, expected, plan);

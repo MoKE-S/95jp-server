@@ -16,26 +16,26 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         RequireMailOwner(db, null, owner, expected.Id);
         using var command = db.CreateCommand();
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$limit", chunkLimit);
-        command.Parameters.AddWithValue("$characterRevision", expected.Revision);
-        command.Parameters.AddWithValue("$level", expected.Level);
-        command.Parameters.AddWithValue("$carry", expected.Inventory.GoldCarryLimit);
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@limit", chunkLimit);
+        GuildBind(command, "@characterRevision", expected.Revision);
+        GuildBind(command, "@level", expected.Level);
+        GuildBind(command, "@carry", expected.Inventory.GoldCarryLimit);
         void RequireCurrent()
         {
             command.CommandText = """
-                SELECT 1 FROM characters WHERE id=$id AND account=$account AND revision=$characterRevision
-                  AND level=$level AND gold_carry_limit=$carry
+                SELECT 1 FROM characters WHERE id=@id AND account=@account AND revision=@characterRevision
+                  AND level=@level AND gold_carry_limit=@carry
                 """;
             if (command.ExecuteScalar() is null) throw new InvalidOperationException("本金分封角色快照已变化");
         }
         const string candidates = """
             SELECT active_mail_id FROM auction_gold_deliveries
-            WHERE recipient_id=$id AND recipient_account=$account AND pending_gold>$limit
+            WHERE recipient_id=@id AND recipient_account=@account AND pending_gold>@limit
             ORDER BY source_key
             """;
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             command.Transaction = read;
             command.CommandText = candidates + " LIMIT 1";
@@ -44,7 +44,7 @@ internal sealed partial class CharacterRepository
             read.Commit();
             if (!needed) return false;
         }
-        using var write = db.BeginWrite("CharacterRepository.RebalanceAuctionGoldMails");
+        using var write = database.BeginWrite(db, "CharacterRepository.RebalanceAuctionGoldMails");
         using var tx = write.Transaction;
         command.Transaction = tx;
         var changed = RebalanceAuctionGoldMailsInTransaction(db, tx, owner, expected, chunkLimit, now);

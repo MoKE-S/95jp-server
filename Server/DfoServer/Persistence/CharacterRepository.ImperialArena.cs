@@ -16,8 +16,8 @@ public ImperialArenaDailyRoute ReadImperialArenaRoute(AccountOwners.Lease owner,
     {
         using var db = database.Open();
         using var command = db.CreateCommand();
-        command.Parameters.AddWithValue("$day", period.Day);
-        command.CommandText = "SELECT route_json FROM imperial_arena_daily_routes WHERE day=$day";
+        GuildBind(command, "@day", period.Day);
+        command.CommandText = "SELECT route_json FROM imperial_arena_daily_routes WHERE day=@day";
         ImperialArenaDailyRoute Decode(string json)
         {
             var route = JsonSerializer.Deserialize<ImperialArenaDailyRoute>(json) ?? throw new InvalidDataException("帝国每日路线为空");
@@ -26,9 +26,9 @@ public ImperialArenaDailyRoute ReadImperialArenaRoute(AccountOwners.Lease owner,
             route.Validate(catalog);
             return route;
         }
-        if (command.ExecuteScalar() is string existing) return Decode(existing);
+        if (DirectoryScalarText(command.ExecuteScalar()) is string existing) return Decode(existing);
         var candidate = ImperialArenaDailyRoute.Create(catalog, period);
-        using var write = db.BeginWrite("CharacterRepository.ReadImperialArenaRoute");
+        using var write = database.BeginWrite(db, "CharacterRepository.ReadImperialArenaRoute");
         using var tx = write.Transaction;
 
         var participantResult = ReadImperialArenaRouteInTransaction(db, tx, out bool commit, owner, catalog, period);
@@ -67,7 +67,7 @@ public ImperialArenaDailyRoute ReadImperialArenaRoute(AccountOwners.Lease owner,
     public ImperialArenaState ReadImperialArenaState(AccountOwners.Lease owner, ImperialArenaPeriod period) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadImperialArenaStateInTransaction(db, tx, owner, period);
         tx.Commit();
@@ -121,7 +121,7 @@ public ImperialArenaDailyRoute ReadImperialArenaRoute(AccountOwners.Lease owner,
         if (ReadImperialArenaConfiguration(db, null, owner.Account) != expected)
             throw new InvalidOperationException("帝国竞技场配置已变化");
         if (expected == desired) return expected;
-        using var write = db.BeginWrite("CharacterRepository.SaveImperialArenaConfiguration");
+        using var write = database.BeginWrite(db, "CharacterRepository.SaveImperialArenaConfiguration");
         using var tx = write.Transaction;
 
         var participantResult = SaveImperialArenaConfigurationInTransaction(db, tx, out bool commit, owner, expected, desired);
@@ -170,7 +170,7 @@ public ImperialArenaDailyRoute ReadImperialArenaRoute(AccountOwners.Lease owner,
     public bool MatchesImperialArenaCharacters(AccountOwners.Lease owner, ImperialArenaCharacters expected) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = MatchesImperialArenaCharactersInTransaction(db, tx, owner, expected);
         tx.Commit();
@@ -210,7 +210,7 @@ public ImperialArenaDailyRoute ReadImperialArenaRoute(AccountOwners.Lease owner,
         if (mode is not (ImperialArenaMode.Normal or ImperialArenaMode.Hard) || gold <= 0 || expected.Level < 90 || expected.IsPvpPrivate)
             throw new InvalidDataException("帝国竞技场付费请求无效");
         using var db = database.Open();
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             var state = ReadImperialArenaState(db, read, owner.Account, period);
             RequireImperialArenaPurchaseTeam(db, read, owner.Account, expected.Id, state.Configuration);
@@ -223,7 +223,7 @@ public ImperialArenaDailyRoute ReadImperialArenaRoute(AccountOwners.Lease owner,
             }
             if (state.PaidMode != ImperialArenaMode.None) throw new InvalidOperationException("帝国竞技场本日模式已固定");
         }
-        using var write = db.BeginWrite("CharacterRepository.PurchaseImperialArenaEntry");
+        using var write = database.BeginWrite(db, "CharacterRepository.PurchaseImperialArenaEntry");
         using var tx = write.Transaction;
 
         var participantResult = PurchaseImperialArenaEntryInTransaction(db, tx, out bool commit, owner, expected, mode, period, gold);

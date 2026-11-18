@@ -12,7 +12,7 @@ internal sealed partial class CharacterRepository
     public CardMembership LoadCardMembership(AccountOwners.Lease owner,ushort characterId,DateTimeOffset now) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = LoadCardMembershipInTransaction(db, tx, owner, characterId, now);
         tx.Commit();
@@ -32,7 +32,7 @@ internal sealed partial class CharacterRepository
     {
         if (expires < 0 || !Enum.IsDefined(kind)) throw new InvalidDataException("会员类型或到期时间无效");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.SetCardMembership", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.SetCardMembership", deferred: true);
         using var tx = write.Transaction;
 
         var participantResult = SetCardMembershipInTransaction(db, tx, out bool commit, owner, name, kind, expires);

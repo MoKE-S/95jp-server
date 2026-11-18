@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Currency;
@@ -15,44 +16,44 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
     public LukePhaseCommit CommitLukePhase(AntonRaidBattle.LukePhaseSettlement candidate)
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitLukePhase");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitLukePhase");
         using var tx = write.Transaction;
         using var command = db.CreateCommand(); command.Transaction = tx;
         string instance = candidate.Instance.ToString("N"), prefix = candidate.Phase == 0 ? "phase0" : "phase1";
-        command.Parameters.AddWithValue("$instance", instance);
-        command.Parameters.AddWithValue("$type", (byte)candidate.RaidType);
-        command.Parameters.AddWithValue("$event", candidate.Event.ToString("N"));
-        command.Parameters.AddWithValue("$anchor", candidate.Anchor.ToUnixTimeSeconds());
-        command.Parameters.AddWithValue("$week", candidate.Week);
-        command.Parameters.Add("$id", SqliteType.Integer); command.Parameters.Add("$account", SqliteType.Text);
-        command.Parameters.Add("$receipt", SqliteType.Text); command.Parameters.Add("$state", SqliteType.Integer);
-        command.Parameters.Add("$clear", SqliteType.Integer);
-        command.Parameters.Add("$entryEpoch", SqliteType.Integer); command.Parameters.Add("$rewardEpoch", SqliteType.Integer);
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM character_raid_reward_receipts WHERE instance_id=$instance AND raid_type<>$type)";
+        GuildBind(command, "@instance", instance);
+        GuildBind(command, "@type", (byte)candidate.RaidType);
+        GuildBind(command, "@event", candidate.Event.ToString("N"));
+        GuildBind(command, "@anchor", candidate.Anchor.ToUnixTimeSeconds());
+        GuildBind(command, "@week", candidate.Week);
+        IntegerParameter(command, "@id"); TextParameter(command, "@account");
+        TextParameter(command, "@receipt"); IntegerParameter(command, "@state");
+        IntegerParameter(command, "@clear");
+        IntegerParameter(command, "@entryEpoch"); IntegerParameter(command, "@rewardEpoch");
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM character_raid_reward_receipts WHERE instance_id=@instance AND raid_type<>@type)";
         if (Convert.ToInt32(command.ExecuteScalar()) != 0) throw new InvalidDataException("卢克终结不能覆盖其它类型实例");
         var result = ImmutableArray.CreateBuilder<RaidPhaseEligibility>(candidate.Members.Length);
         var materials = new Dictionary<string, ImmutableSortedDictionary<int, AccountMaterialBalance>>(StringComparer.Ordinal);
         foreach (var member in candidate.Members)
         {
             var frozenRewards = candidate.RewardsFor(member.Character);
-            command.Parameters["$id"].Value = member.Character; command.Parameters["$account"].Value = member.Account;
-            command.CommandText = $"SELECT state,source,entry_epoch,reward_epoch,{prefix}_event,{prefix}_anchor,{prefix}_receipt FROM character_raid_runs WHERE character_id=$id AND account=$account AND instance_id=$instance AND raid_type=$type";
+            command.Parameters["@id"].Value = member.Character; command.Parameters["@account"].Value = member.Account;
+            command.CommandText = $"SELECT state,source,entry_epoch,reward_epoch,{prefix}_event,{prefix}_anchor,{prefix}_receipt FROM character_raid_runs WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=@type";
             int state = -1; string? source = null;
             long entryEpoch = 0, rewardEpoch = 0;
             using (var reader = command.ExecuteReader())
             {
                 if (reader.Read())
                 {
-                    state = reader.GetInt32(0); source = reader.GetString(1); entryEpoch = reader.GetInt64(2); rewardEpoch = reader.GetInt64(3);
-                    command.Parameters["$entryEpoch"].Value = entryEpoch; command.Parameters["$rewardEpoch"].Value = rewardEpoch;
+                    state = reader.GetInt32(0); source = DirectoryName(reader, 1); entryEpoch = reader.GetInt64(2); rewardEpoch = reader.GetInt64(3);
+                    command.Parameters["@entryEpoch"].Value = entryEpoch; command.Parameters["@rewardEpoch"].Value = rewardEpoch;
                     if (!reader.IsDBNull(6))
                     {
-                        var previous = JsonSerializer.Deserialize<RaidPhaseEligibility>(reader.GetString(6))
+                        var previous = JsonSerializer.Deserialize<RaidPhaseEligibility>(DirectoryName(reader, 6))
                             ?? throw new InvalidDataException("卢克已提交阶段回执为空");
                         bool sameOffers = AntonRaidBattle.SameLukeOffers(previous.Offers, frozenRewards.Offers);
                         bool reducedOffers = !sameOffers && candidate.SongLimit is not null &&
                             RaidSongQuota.IsOfferReduction(previous.Offers, frozenRewards.Offers);
-                        if (source != candidate.Source || reader.GetString(4) != candidate.Event.ToString("N") || reader.GetInt64(5) != candidate.Anchor.ToUnixTimeSeconds() ||
+                        if (source != candidate.Source || DirectoryName(reader, 4) != candidate.Event.ToString("N") || reader.GetInt64(5) != candidate.Anchor.ToUnixTimeSeconds() ||
                             previous.Instance != candidate.Instance || previous.RaidType != candidate.RaidType || previous.Phase != candidate.Phase ||
                             previous.Event != candidate.Event || previous.Anchor != candidate.Anchor.ToUnixTimeSeconds() ||
                             previous.Character != member.Character || previous.Week != candidate.Week || previous.Source != frozenRewards.Source ||
@@ -68,7 +69,7 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
                 !present ? "admission-abandoned" : "eligible";
             if (counts)
             {
-                command.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=$id AND account=$account AND raid_type=$type AND state=2 AND clear_week=$week AND entry_epoch=$entryEpoch AND instance_id<>$instance";
+                command.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND state=2 AND clear_week=@week AND entry_epoch=@entryEpoch AND instance_id<>@instance";
                 if (Convert.ToInt32(command.ExecuteScalar()) >= candidate.WeeklyClearLimit)
                 { counts = false; present = false; reason = "weekly-clear-limit"; }
             }
@@ -77,7 +78,7 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
             { eligible = false; reason = "phase-participation"; }
             if (eligible)
             {
-                command.CommandText = $"SELECT count(*) FROM character_raid_runs WHERE character_id=$id AND account=$account AND raid_type=$type AND instance_id<>$instance AND reward_epoch=$rewardEpoch AND json_extract({prefix}_receipt,'$.Eligible')=1 AND json_extract({prefix}_receipt,'$.Week')=$week";
+                command.CommandText = $"SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND instance_id<>@instance AND reward_epoch=@rewardEpoch AND json_extract({prefix}_receipt,'$.Eligible')=1 AND json_extract({prefix}_receipt,'$.Week')=@week";
                 if (Convert.ToInt32(command.ExecuteScalar()) >= candidate.Policy.WeeklyEligibilityLimit)
                 { eligible = false; reason = "phase-eligibility-limit"; }
             }
@@ -101,12 +102,12 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
             result.Add(receipt);
             // 缺行不能补造；删角后Import同id仍无原instance能力。已放弃行只记拒绝结果，不重新激活。
             if (state < 0) continue;
-            command.Parameters["$receipt"].Value = JsonSerializer.Serialize(receipt);
-            command.Parameters["$state"].Value = candidate.FinalPhase ? counts ? 2 : 1 : state;
-            command.Parameters["$clear"].Value = counts ? candidate.Week : DBNull.Value;
-            command.CommandText = $"UPDATE character_raid_runs SET {prefix}_event=$event,{prefix}_anchor=$anchor,{prefix}_receipt=$receipt,state=$state" +
-                (candidate.FinalPhase ? ",clear_week=$clear" : "") +
-                $" WHERE character_id=$id AND account=$account AND instance_id=$instance AND raid_type=$type AND {prefix}_event IS NULL";
+            command.Parameters["@receipt"].Value = JsonSerializer.Serialize(receipt);
+            command.Parameters["@state"].Value = candidate.FinalPhase ? counts ? 2 : 1 : state;
+            command.Parameters["@clear"].Value = counts ? candidate.Week : DBNull.Value;
+            command.CommandText = $"UPDATE character_raid_runs SET {prefix}_event=@event,{prefix}_anchor=@anchor,{prefix}_receipt=@receipt,state=@state" +
+                (candidate.FinalPhase ? ",clear_week=@clear" : "") +
+                $" WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=@type AND {prefix}_event IS NULL";
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("卢克阶段回执条件提交未命中原身份");
             if (counts && eligible && candidate.FiendwarNoFacilities)
                 AddFiendwarTitleFact(db, tx, member.Character, member.Account, 7005);

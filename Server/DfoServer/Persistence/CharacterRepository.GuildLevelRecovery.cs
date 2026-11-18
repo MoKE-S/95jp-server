@@ -27,7 +27,7 @@ internal sealed partial class CharacterRepository
         }
         // 正常启动只有只读检查，不申请无用的 SQLite writer。
         if (pending.Count == 0) return [];
-        using var write = db.BeginWrite("CharacterRepository.RepairGuildLevels");
+        using var write = database.BeginWrite(db, "CharacterRepository.RepairGuildLevels");
         using var tx = write.Transaction;
 
 

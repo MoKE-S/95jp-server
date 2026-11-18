@@ -41,7 +41,8 @@ internal sealed partial class CharacterRepository
         {
             if (state.Clears < 0) throw new InvalidDataException("次元裂缝当日通关次数无效");
             using var db = database.Open();
-            using var tx = db.BeginTransaction(deferred: false);
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitCrackClear");
+            using var tx = write.Transaction;
 
         var participantResult = CommitCrackClearInTransaction(db, tx, out bool commit, owner, expected, day, state, reward);
         if (commit) tx.Commit();

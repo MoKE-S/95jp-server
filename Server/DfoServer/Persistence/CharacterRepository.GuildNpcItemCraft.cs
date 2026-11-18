@@ -53,7 +53,7 @@ internal sealed partial class CharacterRepository
         long deadline = now + definition.DurationSeconds;
         if (deadline > int.MaxValue || action == 4 && (reward is null || !reward.IsStackable ||
             reward.ItemId != definition.Parameters[0] || reward.Count != definition.Parameters[1] || reward.IsExpired(deadline))) return new(14);
-        using var db = database.Open(); using var write = db.BeginWrite("GuildNpcItemCraft.Change");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "GuildNpcItemCraft.Change");
         using var tx = write.Transaction;
 
         var result = ChangeGuildNpcItemCraftInTransaction(db, tx, out bool commit, actor, expected, npcs, definition, action, requestId, now, reward, prepare);
@@ -149,9 +149,9 @@ internal sealed partial class CharacterRepository
             SELECT craft_id FROM character_guild_npc_item_crafts WHERE state=0 AND deadline<=@now ORDER BY deadline,craft_id LIMIT 64
             """, ("@now", now));
         var keys = new List<string>();
-        using (var reader = due.ExecuteReader()) while (reader.Read()) keys.Add(reader.GetString(0));
+        using (var reader = due.ExecuteReader()) while (reader.Read()) keys.Add(DirectoryName(reader, 0));
         if (keys.Count == 0) return [];
-        using var write = db.BeginWrite("GuildNpcItemCraft.Complete"); using var tx = write.Transaction;
+        using var write = database.BeginWrite(db, "GuildNpcItemCraft.Complete"); using var tx = write.Transaction;
 
 
         var result = CompleteGuildNpcItemCraftsInTransaction(db, tx, out bool commit, now);

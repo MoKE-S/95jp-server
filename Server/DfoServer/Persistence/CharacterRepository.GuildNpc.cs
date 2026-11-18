@@ -64,7 +64,7 @@ internal sealed partial class CharacterRepository : IGuildNpcStore
     });
     public GuildNpcState? ReadGuildNpcs(AccountOwners.Lease owner, ushort characterId, GuildNpcCatalog catalog, long now) => owner.Execute(() =>
     {
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildNpcsInTransaction(db, tx, owner, characterId, catalog, now);
         return result;
@@ -86,7 +86,7 @@ internal sealed partial class CharacterRepository : IGuildNpcStore
     {
         if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue ||
             catalog.Find(npcId) is not { } definition || action == 1 && argument != 0) return new(1, action);
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.ChangeGuildNpc");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.ChangeGuildNpc");
         using var tx = write.Transaction;
 
         var result = ChangeGuildNpcInTransaction(db, tx, out bool commit, actor, catalog, action, npcId, argument, requestId, now);

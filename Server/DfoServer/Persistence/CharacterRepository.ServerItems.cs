@@ -15,7 +15,7 @@ internal sealed partial class CharacterRepository
     {
         using var db = database.Open();
         var reset = plan.ResetItemIds.ToHashSet();
-        List<(long Attachment, long Uid, uint Mail, string Core)> ResetMail(SqliteTransaction? transaction = null, bool firstOnly = false)
+        List<(long Attachment, long Uid, uint Mail, string Core)> ResetMail(DbTransaction? transaction = null, bool firstOnly = false)
         {
             var rows = new List<(long Attachment, long Uid, uint Mail, string Core)>();
             if (reset.Count == 0) return rows;
@@ -25,14 +25,14 @@ internal sealed partial class CharacterRepository
                 SELECT a.attachment_id,a.item_uid,a.mail_id,i.item_core,CAST(json_extract(i.item_core,'$.ItemId') AS INTEGER)
                 FROM mailbox_attachments a JOIN mailbox_messages m USING(mail_id)
                 JOIN character_inventory_items i USING(item_uid)
-                WHERE m.recipient_id=$id AND m.recipient_account=$account AND a.claimed=0
+                WHERE m.recipient_id=@id AND m.recipient_account=@account AND a.claimed=0
                 """;
-            query.Parameters.AddWithValue("$id", expected.Id); query.Parameters.AddWithValue("$account", owner.Account);
+            GuildBind(query, "@id", expected.Id); GuildBind(query, "@account", owner.Account);
             using var reader = query.ExecuteReader();
             while (reader.Read())
                 if (reset.Contains(reader.GetInt32(4)))
                 {
-                    rows.Add((reader.GetInt64(0),reader.GetInt64(1),checked((uint)reader.GetInt64(2)),reader.GetString(3)));
+                    rows.Add((reader.GetInt64(0),reader.GetInt64(1),checked((uint)reader.GetInt64(2)),DirectoryName(reader, 3)));
                     if (firstOnly) break;
                 }
             return rows;
@@ -40,12 +40,12 @@ internal sealed partial class CharacterRepository
         if (!plan.Changed && ResetMail(firstOnly:true).Count == 0)
         {
             ValidateInventoryPlan(expected,plan);
-            using var read=db.BeginRead();
+            using var read=AccountDatabase.ReadSnapshot(db);
             ValidateCurrentInventoryPlan(Require(db,read,owner.Account,expected.Name),expected,plan);
             if (plan.CharacterPrecondition?.IsExpired()==true) throw new InventoryQualificationExpiredException();
             return new ServerItemCycleCommit(expected, false);
         }
-        using var write = db.BeginWrite("CharacterRepository.CommitServerItemCycle"); using var tx = write.Transaction;
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitServerItemCycle"); using var tx = write.Transaction;
         var current = CommitInventoryInTransaction(db, tx, owner, expected, plan);
         bool mailChanged = !plan.DailyItemMails.IsEmpty;
         // 一次读取当前收件人的候选，避免为每个历史模板重复扫描全部邮件。
@@ -53,9 +53,9 @@ internal sealed partial class CharacterRepository
         {
             using var query = db.CreateCommand(); query.Transaction = tx;
             // 保留邮件文字、金币及不相关附件；仅回收本收件人的未领取目标核心。
-            query.Parameters.AddWithValue("$attachment", row.Attachment);
-            query.Parameters.AddWithValue("$mail", row.Mail);
-            query.CommandText = "DELETE FROM mailbox_attachments WHERE attachment_id=$attachment; UPDATE mailbox_messages SET revision=revision+1 WHERE mail_id=$mail";
+            GuildBind(query, "@attachment", row.Attachment);
+            GuildBind(query, "@mail", row.Mail);
+            query.CommandText = "DELETE FROM mailbox_attachments WHERE attachment_id=@attachment; UPDATE mailbox_messages SET revision=revision+1 WHERE mail_id=@mail";
             query.ExecuteNonQuery();
             DeleteHeldItem(db,tx,owner.Account,expected.Id,row.Uid);
             AuditMail(db,tx,row.Mail,owner.Account,expected.Id,owner.Generation,"server_item_reset",DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
@@ -75,7 +75,7 @@ internal sealed partial class CharacterRepository
         using var query = db.CreateCommand(); query.Transaction = tx;
         query.CommandText = "SELECT state_json FROM character_server_item_usage WHERE character_id=@id";
         DirectoryBind(query, "@id", id);
-        var state = query.ExecuteScalar() is string json ? JsonSerializer.Deserialize<ServerItemUsageState>(json) ??
+        var state = DirectoryScalarText(query.ExecuteScalar()) is string json ? JsonSerializer.Deserialize<ServerItemUsageState>(json) ??
             throw new InvalidDataException("全局物品周期状态缺失") : ServerItemUsageState.Empty;
         state.Validate(); return state;
     }
@@ -89,8 +89,8 @@ internal sealed partial class CharacterRepository
     public ImmutableDictionary<int, AccountItemRefillState> ReadAccountItemRefills(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open(); using var query = db.CreateCommand();
-        query.CommandText = "SELECT item_id,service_day,character_id,completed FROM account_server_item_refills WHERE account=$account";
-        query.Parameters.AddWithValue("$account", owner.Account);
+        query.CommandText = "SELECT item_id,service_day,character_id,completed FROM account_server_item_refills WHERE account=@account";
+        GuildBind(query, "@account", owner.Account);
         using var reader = query.ExecuteReader(); var rows = ImmutableDictionary.CreateBuilder<int, AccountItemRefillState>();
         while (reader.Read()) rows.Add(reader.GetInt32(0), new(reader.GetInt32(1), checked((ushort)reader.GetInt32(2)), reader.GetBoolean(3)));
         return rows.ToImmutable();

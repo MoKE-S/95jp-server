@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
 using DfoServer.Game.Characters;
@@ -21,7 +22,7 @@ internal sealed partial class CharacterRepository
             growth.GainedExperience is 0 or > uint.MaxValue || !SameLearning(growth.Before, expected.Learning))
             throw new InvalidDataException("经验物品必须绑定原角色、成长及消费计划");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitExperienceConsumable", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitExperienceConsumable", deferred: true);
         using var tx = write.Transaction;
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Level != expected.Level || current.Job != expected.Job || current.GrowType != expected.GrowType ||
@@ -31,12 +32,12 @@ internal sealed partial class CharacterRepository
         var committed = CommitInventoryInTransaction(db, tx, owner, expected, plan.Inventory);
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        command.CommandText = "UPDATE characters SET level=$level,experience=$experience WHERE id=$id AND account=$account AND revision=$revision";
-        command.Parameters.AddWithValue("$level", growth.TargetLevel);
-        command.Parameters.AddWithValue("$experience", checked((long)growth.Learning.Experience));
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$revision", expected.Revision + 1);
+        command.CommandText = "UPDATE characters SET level=@level,experience=@experience WHERE id=@id AND account=@account AND revision=@revision";
+        GuildBind(command, "@level", growth.TargetLevel);
+        GuildBind(command, "@experience", checked((long)growth.Learning.Experience));
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@revision", expected.Revision + 1);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("经验物品角色版本已变化");
         WriteLearning(db, tx, expected.Id, growth.Learning);
         WriteCanonicalSkills(db, tx, expected.Id, growth.Learning);

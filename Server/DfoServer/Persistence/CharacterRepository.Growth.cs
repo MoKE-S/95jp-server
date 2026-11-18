@@ -23,7 +23,7 @@ internal sealed partial class CharacterRepository
     {
         ValidateCommitDungeonGrowth(owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth, fiendwarTitle, directPickup, specialClearReward);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitDungeonGrowth", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonGrowth", deferred: true);
         using var tx = write.Transaction;
         var result = CommitDungeonGrowthInTransaction(db, tx, owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth, fiendwarTitle, directPickup, specialClearReward);
         var itemRead = ReadInventoryItemRevision(db, tx, owner.Account, result.Character.Id);

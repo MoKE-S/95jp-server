@@ -38,7 +38,7 @@ internal sealed partial class CharacterRepository
         owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitAssaultClear");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitAssaultClear");
         using var tx = write.Transaction;
 
         var participantResult = CommitAssaultClearInTransaction(db, tx, out bool commit, owner, expected, day, hidden, reward);

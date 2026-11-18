@@ -42,7 +42,7 @@ internal sealed partial class CharacterRepository
         DirectoryBind(query, "@attempt", clear.Identity.TaskAttempt);
         var deaths = new HashSet<Guid>();
         using (var rows = query.ExecuteReader())
-            while (rows.Read()) deaths.Add(Guid.ParseExact(rows.GetString(0), "N"));
+            while (rows.Read()) deaths.Add(Guid.ParseExact(DirectoryName(rows, 0), "N"));
         if (!deaths.SetEquals(clear.ConfirmedDeathEvents))
             throw new InvalidDataException("婚姻清图的完整死亡集合未在同一事务提交");
         var before = record!;

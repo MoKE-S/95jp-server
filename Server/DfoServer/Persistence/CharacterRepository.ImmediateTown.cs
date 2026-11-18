@@ -14,7 +14,21 @@ internal sealed partial class CharacterRepository : IImmediateTownSave
         if (position.Town == 101) return Save(owner, expected, position, returnPoint);
         return owner.Execute(() =>
         {
-            using var db = database.OpenImmediate();
+            if (database is not SqliteAccountDatabase sqlite)
+            {
+                using var connection = database.Open();
+                using (var settings = connection.CreateCommand())
+                {
+                    // 本连接不入池；0仅约束这次候战保存的行锁等待，不改变其它业务预算。
+                    settings.CommandText = "SET SESSION innodb_lock_wait_timeout=0";
+                    settings.ExecuteNonQuery();
+                }
+                using var write = database.BeginWrite(connection, "CharacterRepository.SaveTownImmediate");
+                var result = SaveInTransaction(connection, write.Transaction, owner, expected, position, returnPoint, null);
+                write.Transaction.Commit();
+                return result;
+            }
+            using var db = sqlite.OpenImmediate();
             if (!SqliteWriteGate.TryTake("CharacterRepository.SaveTownImmediate", out var gate))
                 throw Busy("write gate");
             using (gate)
@@ -41,8 +55,9 @@ internal sealed partial class CharacterRepository : IImmediateTownSave
     // 先用 0 毫秒预算探读。探到忙就抛 SQLITE_BUSY，不再调用会按生产超时重试的 LoadCharacter。
     public Character LoadCharacterImmediate(AccountOwners.Lease owner, ushort slot)
     {
-        using (var db = database.OpenImmediate())
-            SqliteImmediate.ProbeRead(db.Connection);
+        if (database is SqliteAccountDatabase sqlite)
+            using (var db = sqlite.OpenImmediate())
+                SqliteImmediate.ProbeRead(db.Connection);
         return LoadCharacter(owner, slot);
     }
 

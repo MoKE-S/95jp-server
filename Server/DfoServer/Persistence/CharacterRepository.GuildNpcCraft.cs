@@ -58,7 +58,7 @@ internal sealed partial class CharacterRepository
     {
         if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue ||
             crafts.Find(benefitId) is not { } definition) return new(14, action);
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.StartGuildNpcCraft");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.StartGuildNpcCraft");
         using var tx = write.Transaction;
 
         var result = ChangeGuildNpcCraftInTransaction(db, tx, out bool commit, actor, catalog, crafts, action, benefitId, requestId, now);
@@ -103,7 +103,7 @@ internal sealed partial class CharacterRepository
             if (progress is null) return new(14, action);
             deadline = progress.Deadline;
             command.CommandText = "SELECT craft_id FROM guild_npc_crafts WHERE guild_id=@guild AND benefit_id=@benefit";
-            craftId = (string)command.ExecuteScalar()!;
+            craftId = (DirectoryScalarText(command.ExecuteScalar()) ?? throw new InvalidDataException("Required stored text missing"));
             // 本版取消确认明确不返还费用；仅清除当前生产，不触碰公款和已完成结晶。
             command.CommandText = "DELETE FROM guild_npc_crafts WHERE guild_id=@guild AND benefit_id=@benefit";
             if (command.ExecuteNonQuery() != 1) return new(14, action);
@@ -157,9 +157,9 @@ internal sealed partial class CharacterRepository
             """, ("@now", now), ("@cap", crafts.CrystalMaximum)))
         using (var reader = query.ExecuteReader())
             while (reader.Read()) due.Add((checked((uint)reader.GetInt64(0)), checked((uint)reader.GetInt64(1)),
-                reader.GetInt32(2), reader.GetInt64(3), reader.GetString(4)));
+                reader.GetInt32(2), reader.GetInt64(3), DirectoryName(reader, 4)));
         if (due.Count == 0) return [];
-        using var write = db.BeginWrite("CharacterRepository.CompleteGuildNpcCrafts"); using var tx = write.Transaction;
+        using var write = database.BeginWrite(db, "CharacterRepository.CompleteGuildNpcCrafts"); using var tx = write.Transaction;
 
 
         var result = CompleteGuildNpcCraftsInTransaction(db, tx, out bool commit, catalog, crafts, now);

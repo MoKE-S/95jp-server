@@ -20,7 +20,7 @@ internal sealed partial class CharacterRepository
             _ => throw new InvalidDataException("未定义的远征操作")
         };
         if (JsonSerializer.Serialize(allowed) != JsonSerializer.Serialize(plan.After)) throw new InvalidDataException("远征修改了未参与的账号状态");
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitAdventureExpedition", deferred: true);
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitAdventureExpedition", deferred: true);
         using var tx = write.Transaction;
 
         var result = CommitAdventureExpeditionInTransaction(db, tx, out bool commit, owner, plan, catalog, now);

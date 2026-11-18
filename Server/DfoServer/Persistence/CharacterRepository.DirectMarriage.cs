@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Marriage;
@@ -16,7 +17,7 @@ internal sealed partial class CharacterRepository
                 throw new InvalidDataException("直接结婚的双方身份或关系状态无效");
             ValidateMarriageChange(null, after);
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitDirectMarriage");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitDirectMarriage");
             using var tx = write.Transaction;
             var actualFirst = Require(db, tx, firstOwner.Account, first.Name);
             var actualSecond = Require(db, tx, secondOwner.Account, second.Name);

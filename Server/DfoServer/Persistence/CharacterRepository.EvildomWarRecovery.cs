@@ -124,7 +124,7 @@ internal sealed partial class CharacterRepository : IEvildomWarStore
         Guid bindingToken, DateTimeOffset now) => owner.Execute(() =>
     {
         if (bindingToken == Guid.Empty || recovery.Payment.FirstRun.CharacterId != characterId) return false;
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.ClaimEvildomWarSeat");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.ClaimEvildomWarSeat");
         using var tx = write.Transaction;
 
         var result = ClaimEvildomWarSeatInTransaction(db, tx, out bool commit, owner, characterId, recovery, bindingToken, now);
@@ -153,7 +153,7 @@ internal sealed partial class CharacterRepository : IEvildomWarStore
     public void DisconnectEvildomWarSeat(AccountOwners.Lease owner, ushort characterId, Guid battleId,
         Guid bindingToken, DateTimeOffset until) => owner.Execute(() =>
     {
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.DisconnectEvildomWarSeat");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.DisconnectEvildomWarSeat");
         using var tx = write.Transaction;
         var result = DisconnectEvildomWarSeatInTransaction(db, tx, out bool commit, owner, characterId, battleId, bindingToken, until);
         if (commit) tx.Commit();
@@ -181,7 +181,7 @@ using var command = WarCommand(db, tx, owner.Account, characterId, battleId);
         if (after.View.BattleId != before.BattleId || after.View.Revision != before.Revision + 1 ||
             after.View.Deadline != before.Deadline || after.View.Mode != before.Mode || after.View.StartedAt != before.StartedAt)
             throw new InvalidOperationException("魔界检查点身份不连续");
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitEvildomWarCheckpoint");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitEvildomWarCheckpoint");
         using var tx = write.Transaction;
         var result = CommitEvildomWarCheckpointInTransaction(db, tx, out bool commit, owner, characterId, bindingToken, before, after);
         if (commit) tx.Commit();
@@ -225,7 +225,7 @@ using var command = WarCommand(db, tx, owner.Account, characterId, before.Battle
 
     public EvildomWarRefund RefundExpiredEvildomWarSeats(AccountOwners.Lease owner, Character expected, DateTimeOffset now) => owner.Execute(() =>
     {
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.RefundExpiredEvildomWarSeats");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.RefundExpiredEvildomWarSeats");
         using var tx = write.Transaction;
 
         var result = RefundExpiredEvildomWarSeatsInTransaction(db, tx, out bool commit, owner, expected, now);

@@ -79,7 +79,8 @@ internal sealed partial class CharacterRepository
         if (!expected.IsPvpPrivate)
             throw new InvalidOperationException("非决斗专用角色不可转换");
         using var db = database.Open();
-        using var tx = db.BeginTransaction();
+        using var write = database.BeginWrite(db, "CharacterRepository.ConvertPvpPrivateToNormal");
+        using var tx = write.Transaction;
 
         var result = ConvertPvpPrivateToNormalInTransaction(db, tx, out bool commit, owner, expected);
         if (commit) tx.Commit();

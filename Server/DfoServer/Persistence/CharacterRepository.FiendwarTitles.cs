@@ -13,8 +13,8 @@ internal sealed partial class CharacterRepository
     {
         using var db = database.Open();
         using var command = db.CreateCommand();
-        command.CommandText = "SELECT quest_id,total,applied FROM character_fiendwar_title_facts WHERE character_id=$id AND account=$account AND applied<total ORDER BY quest_id";
-        command.Parameters.AddWithValue("$id", character); command.Parameters.AddWithValue("$account", owner.Account);
+        command.CommandText = "SELECT quest_id,total,applied FROM character_fiendwar_title_facts WHERE character_id=@id AND account=@account AND applied<total ORDER BY quest_id";
+        GuildBind(command, "@id", character); GuildBind(command, "@account", owner.Account);
         using var reader = command.ExecuteReader();
         var facts = ImmutableArray.CreateBuilder<FiendwarTitleCounter>();
         while (reader.Read()) facts.Add(new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2)));

@@ -14,7 +14,7 @@ internal sealed partial class CharacterRepository
         AdventureCatalog catalog, DateTimeOffset now) => owner.Execute(() =>
     {
         if (plan.ActorId == 0) throw new InvalidDataException("冒险团代表操作缺少真实角色上下文");
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitAdventureRepresentative", deferred: true);
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitAdventureRepresentative", deferred: true);
         using var tx = write.Transaction;
 
         var result = CommitAdventureRepresentativeInTransaction(db, tx, out bool commit, owner, plan, catalog, now);

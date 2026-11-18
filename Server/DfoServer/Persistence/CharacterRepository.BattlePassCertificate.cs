@@ -38,7 +38,7 @@ internal sealed partial class CharacterRepository : IBattlePassCertificateStore
             !before.Items.Where(row => row.Core.ItemId == specialItem).SequenceEqual(after.Items.Where(row => row.Core.ItemId == specialItem)) ||
             plan.Inventory.OverflowItems.Any(row => row.Core.ItemId == specialItem))
             throw new BattlePassCertificateChangedException();
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitBattlePassCertificate");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitBattlePassCertificate");
         using var tx = write.Transaction;
 
         var result = CommitBattlePassCertificateInTransaction(db, tx, out bool commit, owner, expected, plan, now);

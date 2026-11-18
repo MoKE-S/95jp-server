@@ -19,7 +19,7 @@ internal sealed partial class CharacterRepository
         if (options.PaidDisabled) return new(false);
         if (prepared.Fact.Identity.CharacterId != expected.Id) throw new InvalidDataException("付费牌不是当前角色实例");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitPaidDungeonCard", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitPaidDungeonCard", deferred: true);
         using var tx = write.Transaction;
 
         var participantResult = CommitPaidDungeonCardInTransaction(db, tx, out bool commit, owner, expected, prepared, delivery, now);

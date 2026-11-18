@@ -184,11 +184,11 @@ internal sealed partial class CharacterRepository
         ? OpenAdventureLedger(database, adventureCatalog!, growthCatalog!, now)
         : new(false, 0, 0, 0, 0, 0);
 
-    static AdventureOpeningCommit OpenAdventureLedger(SqliteGameDatabase database, AdventureCatalog catalog,
+    static AdventureOpeningCommit OpenAdventureLedger(AccountDatabase database, AdventureCatalog catalog,
         CharacterGrowthCatalog growth, DateTimeOffset now)
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.OpenAdventureLedger", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.OpenAdventureLedger", deferred: true);
         using var tx = write.Transaction;
         var result = OpenAdventureLedgerInTransaction(db, tx, out bool commit, catalog, growth, now);
         if (commit) tx.Commit();

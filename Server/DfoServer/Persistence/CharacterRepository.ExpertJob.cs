@@ -16,13 +16,13 @@ internal sealed partial class CharacterRepository : IExpertJobSetter
             throw new InvalidDataException("没有可放弃的副职业资格");
         using var db = database.Open();
         using var command = db.CreateCommand();
-        command.Parameters.AddWithValue("$id", expected.Id);
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.CommandText = "SELECT revision FROM characters WHERE id=$id AND account=$account";
+        GuildBind(command, "@id", expected.Id);
+        GuildBind(command, "@account", owner.Account);
+        command.CommandText = "SELECT revision FROM characters WHERE id=@id AND account=@account";
         if (command.ExecuteScalar() is not long revision || revision != expected.Revision)
             throw new InvalidOperationException("放弃副职业的角色快照已变化");
         var updated = expected with { ExpertJobType = 0, ExpertJobExperience = 0, ExpertJobRecipes = System.Collections.Immutable.ImmutableHashSet<int>.Empty, Revision = checked(expected.Revision + 1) };
-        using var write = db.BeginWrite("CharacterRepository.CommitExpertJobClear");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitExpertJobClear");
         using var transaction = write.Transaction;
 
         var participantResult = CommitExpertJobClearInTransaction(db, transaction, out bool commit, owner, expected);
@@ -67,7 +67,7 @@ internal sealed partial class CharacterRepository : IExpertJobSetter
         return owner.Execute(() =>
         {
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.SetExpertJob");
+            using var write = database.BeginWrite(db, "CharacterRepository.SetExpertJob");
             using var transaction = write.Transaction;
 
         var participantResult = SetExpertJobInTransaction(db, transaction, out bool commit, owner, expected, type, experience, machine);
@@ -113,7 +113,7 @@ internal sealed partial class CharacterRepository : IExpertJobSetter
             if (expected.ExpertJobType is not (1 or 2 or 4) || experience < expected.ExpertJobExperience || !inventory.Changed)
                 throw new InvalidDataException("副职业制作计划非法");
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitExpertJobCraft");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitExpertJobCraft");
             using var transaction = write.Transaction;
 
         var participantResult = CommitExpertJobCraftInTransaction(db, transaction, out bool commit, owner, expected, inventory, experience, tutorial);
@@ -151,12 +151,12 @@ internal sealed partial class CharacterRepository : IExpertJobSetter
         {
             using var db = database.Open();
             using var command = db.CreateCommand();
-            command.Parameters.AddWithValue("$id", expected.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$type", expected.ExpertJobType);
-            command.Parameters.AddWithValue("$exp", experience);
-            command.Parameters.AddWithValue("$revision", expected.Revision);
-            using var write = db.BeginWrite("CharacterRepository.CommitExpertJobExperience");
+            GuildBind(command, "@id", expected.Id);
+            GuildBind(command, "@account", owner.Account);
+            GuildBind(command, "@type", expected.ExpertJobType);
+            GuildBind(command, "@exp", experience);
+            GuildBind(command, "@revision", expected.Revision);
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitExpertJobExperience");
             using var transaction = write.Transaction;
 
         var participantResult = CommitExpertJobExperienceInTransaction(db, transaction, out bool commit, owner, expected, experience);
@@ -200,7 +200,7 @@ internal sealed partial class CharacterRepository : IExpertJobSetter
         return owner.Execute(() =>
         {
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitExpertJobGiveUp");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitExpertJobGiveUp");
             using var transaction = write.Transaction;
 
         var participantResult = CommitExpertJobGiveUpInTransaction(db, transaction, out bool commit, owner, expected, wallet, giveUpState, learning, clearQuests);
@@ -269,7 +269,7 @@ internal sealed partial class CharacterRepository : IExpertJobSetter
         return owner.Execute(() =>
         {
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitExpertJobMachine");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitExpertJobMachine");
             using var transaction = write.Transaction;
 
         var participantResult = CommitExpertJobMachineInTransaction(db, transaction, out bool commit, owner, expected, wallet, grade, endurance);
@@ -301,7 +301,7 @@ internal sealed partial class CharacterRepository : IExpertJobSetter
                 plan.Endurance < 0 || plan.Endurance >= expected.ExpertMachineEndurance || !plan.Inventory.Changed)
                 throw new InvalidDataException("副职业操作计划非法");
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitExpertJobAction");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitExpertJobAction");
             using var transaction = write.Transaction;
 
         var participantResult = CommitExpertJobActionInTransaction(db, transaction, out bool commit, owner, plan);
@@ -342,7 +342,7 @@ internal sealed partial class CharacterRepository : IExpertJobSetter
                 expected.ExpertJobRecipes.Count >= byte.MaxValue || plan.RecipeId <= 0 || !plan.Inventory.Changed)
                 throw new InvalidDataException("副职业设计图学习计划非法");
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitExpertJobLearning");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitExpertJobLearning");
             using var transaction = write.Transaction;
 
         var participantResult = CommitExpertJobLearningInTransaction(db, transaction, out bool commit, owner, plan);

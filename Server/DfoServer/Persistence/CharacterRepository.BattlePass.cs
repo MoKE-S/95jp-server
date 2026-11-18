@@ -13,16 +13,16 @@ internal sealed partial class CharacterRepository
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(seasonKey);
         using var db = database.Open();
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             using var exists = db.CreateCommand();
             exists.Transaction = read;
-            exists.CommandText = "SELECT 1 FROM account_battle_pass_seasons WHERE account=$account AND season_key=$season";
-            exists.Parameters.AddWithValue("$account", owner.Account);
-            exists.Parameters.AddWithValue("$season", seasonKey);
+            exists.CommandText = "SELECT 1 FROM account_battle_pass_seasons WHERE account=@account AND season_key=@season";
+            GuildBind(exists, "@account", owner.Account);
+            GuildBind(exists, "@season", seasonKey);
             if (exists.ExecuteScalar() is not null) return ReadBattlePassState(db, read, owner.Account, seasonKey);
         }
-        using var write = db.BeginWrite("CharacterRepository.ReadBattlePass");
+        using var write = database.BeginWrite(db, "CharacterRepository.ReadBattlePass");
         using var tx = write.Transaction;
         EnsureBattlePassSeasonInTransaction(db, tx, owner, seasonKey);
         var state = ReadBattlePassState(db, tx, owner.Account, seasonKey);
@@ -62,7 +62,7 @@ internal sealed partial class CharacterRepository
                 plan.Inventory.Reason != "battle_pass_reward" || plan.Inventory.CharacterPrecondition is null)
                 throw new InvalidOperationException("Invalid battle-pass reward plan.");
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitBattlePassReward");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitBattlePassReward");
             using var tx = write.Transaction;
 
         var result = CommitBattlePassRewardInTransaction(db, tx, out bool commit, owner, expected, plan);

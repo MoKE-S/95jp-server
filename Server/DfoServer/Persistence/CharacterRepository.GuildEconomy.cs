@@ -34,7 +34,7 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
     }
     public GuildEconomyState? ReadGuildEconomy(AccountOwners.Lease owner, ushort characterId, long now) => owner.Execute(() =>
     {
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildEconomyInTransaction(db, tx, owner, characterId, now);
         return result;
@@ -81,7 +81,7 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
     }
     public GuildMileageEntry[] ReadGuildMileageHistory(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildMileageHistoryInTransaction(db, tx, owner, characterId);
         return result;
@@ -145,7 +145,7 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
         string requestId, long now, int cargoLimit) => actor.Owner.Execute<GuildEconomyCommit>(() =>
     {
         if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue) return new(14);
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.PurchaseGuildContent");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.PurchaseGuildContent");
         using var tx = write.Transaction;
 
         var result = PurchaseGuildContentInTransaction(db, tx, out bool commit, actor, content, requestId, now, cargoLimit);
@@ -234,7 +234,7 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
     public GuildEconomyCommit? ReplayGuildMileageGift(GuildManagementIdentity actor, string requestId, short slot, long now) => actor.Owner.Execute<GuildEconomyCommit?>(() =>
     {
         if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId)) return new GuildEconomyCommit(14);
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReplayGuildMileageGiftInTransaction(db, tx, actor, requestId, slot, now);
         return result;
@@ -258,7 +258,7 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
             plan.Expected.Inventory.Find(plan.Source.Position) != plan.Source || plan.Source.Core.ItemId != plan.Definition.Item.Id ||
             plan.Definition.Amount <= 0 || !ReferenceEquals(plan.Expected.Inventory, plan.Inventory.Before) ||
             plan.Inventory.Reason != "guild_mileage_gift") return new(19);
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitGuildMileageGift");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitGuildMileageGift");
         using var tx = write.Transaction;
 
         var result = CommitGuildMileageGiftInTransaction(db, tx, out bool commit, actor, plan, requestId, now);

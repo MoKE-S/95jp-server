@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository
         // 零变化只读，不申请writer，不再次消费原槽或重写角色。
         if (plan.Name == plan.Team.Name)
         {
-            using var read = db.BeginRead();
+            using var read = AccountDatabase.ReadSnapshot(db);
             var unchanged = ReadPvpTotalTeam(db, read, owner.Account);
             if (plan.Inventory is not null || plan.Source is not null || unchanged is null || !unchanged.SameLineup(plan.Team))
                 throw new InvalidOperationException("总力改名重放的队伍版本已变化");
@@ -39,7 +39,7 @@ internal sealed partial class CharacterRepository
             !inventory.After.Items.SequenceEqual(expectedItems) || inventory.OverflowItems.Length != 0 ||
             inventory.CharacterPrecondition is null)
             throw new InvalidDataException("总力改名不能包含更名券以外的资产变化");
-        using var write = db.BeginWrite("CharacterRepository.RenamePvpTotalTeam");
+        using var write = database.BeginWrite(db, "CharacterRepository.RenamePvpTotalTeam");
         using var tx = write.Transaction;
         var result = RenamePvpTotalTeamInTransaction(db, tx, out bool commit, owner, plan);
         if (commit) tx.Commit();

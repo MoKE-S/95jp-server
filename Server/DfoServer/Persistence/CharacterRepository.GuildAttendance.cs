@@ -13,7 +13,7 @@ internal sealed partial class CharacterRepository : IGuildAttendanceStore
             if (observedAtUnix <= 0) return false;
             long day = GuildAttendanceDay.Start(observedAtUnix);
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.ObserveGuildAttendance");
+            using var write = database.BeginWrite(db, "CharacterRepository.ObserveGuildAttendance");
             using var tx = write.Transaction;
 
         var result = ObserveGuildAttendanceInTransaction(db, tx, out bool commit, owner, characterId, observedAtUnix);
@@ -45,7 +45,7 @@ internal sealed partial class CharacterRepository : IGuildAttendanceStore
         {
             if (nowUnix <= 0) return null;
             using var db = database.Open();
-            using var tx = db.BeginRead();
+            using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildAttendanceInTransaction(db, tx, owner, characterId, nowUnix);
         return result;

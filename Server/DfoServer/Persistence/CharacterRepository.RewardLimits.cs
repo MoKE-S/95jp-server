@@ -18,7 +18,7 @@ internal sealed partial class CharacterRepository
     public RewardLimitResetResult ResetRewardLimits(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ResetRewardLimits");
+        using var write = database.BeginWrite(db, "CharacterRepository.ResetRewardLimits");
         using var tx = write.Transaction;
         var result = ResetRewardLimitsInTransaction(db, tx, owner, DateTimeOffset.UtcNow);
         tx.Commit();

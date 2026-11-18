@@ -62,7 +62,7 @@ internal sealed partial class CharacterRepository
         using var command = GuildCommand(db, tx,
             "SELECT bonuses FROM guild_experience_receipts WHERE character_id=@id AND event_id=@event",
             ("@id", characterId), ("@event", eventId.ToString("N")));
-        return command.ExecuteScalar() is string json ? JsonSerializer.Deserialize<ExperienceBonuses>(json)
+        return DirectoryScalarText(command.ExecuteScalar()) is string json ? JsonSerializer.Deserialize<ExperienceBonuses>(json)
             ?? throw new InvalidDataException("公会经验回执缺少分项") : fallback;
     }
 

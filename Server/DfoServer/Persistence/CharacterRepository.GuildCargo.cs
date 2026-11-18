@@ -14,8 +14,8 @@ internal sealed partial class CharacterRepository : IGuildCargoStore
         if (!actor.IsCurrent()) return new GuildCargoRead(8);
         using var db = database.Open();
         // 只在明确打开仓库时补建缺失状态；后续广播不凭空创建仓库。
-        using var write = initialize ? db.BeginWrite("CharacterRepository.ReadGuildCargo") : null;
-        using var read = initialize ? null : db.BeginRead();
+        using var write = initialize ? database.BeginWrite(db, "CharacterRepository.ReadGuildCargo") : null;
+        using var read = initialize ? null : AccountDatabase.ReadSnapshot(db);
         var transaction = write?.Transaction ?? read!;
 
         var result = ReadGuildCargoInTransaction(db, transaction, out bool commit, actor, initialize);
@@ -49,7 +49,7 @@ internal sealed partial class CharacterRepository : IGuildCargoStore
         {
             if (!actor.IsCurrent() || requestId.Length != 64 || !requestId.All(Uri.IsHexDigit)) return new GuildCargoCommit(8);
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitGuildCargo");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitGuildCargo");
             using var transaction = write.Transaction;
 
         var result = CommitGuildCargoInTransaction(db, transaction, out bool commit, actor, plan, requestId, now);

@@ -12,7 +12,7 @@ namespace DfoServer.Persistence;
 // 领域存储合同的实现集中在本仓储（邮件、拍卖行挂牌）：它们都要与角色资产共用同一个写事务，
 // 因此按合同声明的形状实现，而不是让每个模块各自持有第二个仓储实例（那会变成互相构造）。
 // 资源目录由 Runtime 装配后注入：冒险团经验账本与角色成长需要同一份等级经验表与倍率。
-internal sealed partial class CharacterRepository(string path, DfoServer.GameWorld.Quests.QuestCatalog? quests = null,
+internal sealed partial class CharacterRepository(AccountDatabase database, DfoServer.GameWorld.Quests.QuestCatalog? quests = null,
     DfoServer.GameWorld.Adventure.AdventureCatalog? adventureCatalog = null,
     DfoServer.GameWorld.Characters.CharacterGrowthCatalog? growthCatalog = null, int guildDungeonMileage = 0,
     Func<DfoServer.GameWorld.Items.CashShopPromotionCatalog>? promotions = null, TimeProvider? promotionClock = null,
@@ -21,7 +21,13 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
       DfoServer.Game.Inventory.Services.IEquipmentTransportStore,
       DfoServer.Game.CashShopPromotions.ICashShopPromotionStore, DfoServer.Game.BattlePass.IBattlePassStore
 {
-    readonly SqliteGameDatabase database = new(path);
+    internal CharacterRepository(string path, DfoServer.GameWorld.Quests.QuestCatalog? quests = null,
+        DfoServer.GameWorld.Adventure.AdventureCatalog? adventureCatalog = null,
+        DfoServer.GameWorld.Characters.CharacterGrowthCatalog? growthCatalog = null, int guildDungeonMileage = 0,
+        Func<DfoServer.GameWorld.Items.CashShopPromotionCatalog>? promotions = null, TimeProvider? promotionClock = null,
+        Func<IDisposable>? promotionCommitLease = null, DfoServer.GameWorld.Items.ItemCatalog? rewardItems = null)
+        : this(new SqliteAccountDatabase(path), quests, adventureCatalog, growthCatalog, guildDungeonMileage,
+            promotions, promotionClock, promotionCommitLease, rewardItems) { }
     // 写闸门排队期间期限仍在走。注入时钟只能把观察时刻推晚，调用方记下的旧时刻不能延长截止。
     long ObservedUnixSeconds(long captured = 0) => Math.Max(captured, Math.Max(
         DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
@@ -31,7 +37,7 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
     public Character[] List(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var transaction = db.BeginRead();
+        using var transaction = AccountDatabase.ReadSnapshot(db);
         var rows = ListDirectory(db, transaction, owner.Account);
         if (rows.Length == 0)
             return [];
@@ -52,7 +58,7 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
         if (!character.Inventory.Skins.Same(SkinStorageState.Empty))
             throw new InvalidDataException("新角色不能携带历史武器外观所有权");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.Create");
+        using var write = database.BeginWrite(db, "CharacterRepository.Create");
         using var transaction = write.Transaction;
         var created = CreateInTransaction(db, transaction, owner, character);
         var itemRead = ReadInventoryItemRevision(db, transaction, owner.Account, created.Id);
@@ -63,7 +69,7 @@ internal sealed partial class CharacterRepository(string path, DfoServer.GameWor
     public Character Save(AccountOwners.Lease owner, Character expected, Location position, Location? returnPoint, InventoryPlan? inventory = null) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.Save");
+        using var write = database.BeginWrite(db, "CharacterRepository.Save");
         using var transaction = write.Transaction;
         var result = SaveInTransaction(db, transaction, owner, expected, position, returnPoint, inventory);
         transaction.Commit();

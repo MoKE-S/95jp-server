@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 
@@ -11,7 +12,7 @@ internal sealed partial class CharacterRepository
         if (List(owner).Length != 0)
             throw new InvalidOperationException("Import requires an empty account");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.Import");
+        using var write = database.BeginWrite(db, "CharacterRepository.Import");
         using var transaction = write.Transaction;
         foreach (var row in rows)
         {
@@ -20,12 +21,12 @@ internal sealed partial class CharacterRepository
             command.CommandText = """
                 INSERT INTO characters(id,account,slot,name,town,area,x,y,direction,
                   return_town,return_area,return_x,return_y,return_direction)
-                VALUES($id,$account,$slot,$name,$town,$area,$x,$y,$direction,$rtown,$rarea,$rx,$ry,$rdirection);
+                VALUES(@id,@account,@slot,@name,@town,@area,@x,@y,@direction,@rtown,@rarea,@rx,@ry,@rdirection);
                 """;
-            command.Parameters.AddWithValue("$id", row.Id);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$slot", row.Slot);
-            command.Parameters.AddWithValue("$name", row.Name);
+            GuildBind(command, "@id", row.Id);
+            GuildBind(command, "@account", owner.Account);
+            GuildBind(command, "@slot", row.Slot);
+            GuildBind(command, "@name", row.Name);
             Bind(command, "", row.Position);
             Bind(command, "r", row.Return);
             command.ExecuteNonQuery();

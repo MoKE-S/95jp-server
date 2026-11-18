@@ -9,7 +9,7 @@ internal sealed partial class CharacterRepository
     public GuildPanel? ReadGuildPanel(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var transaction = db.BeginRead();
+        using var transaction = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildPanelInTransaction(db, transaction, owner, characterId);
         return result;

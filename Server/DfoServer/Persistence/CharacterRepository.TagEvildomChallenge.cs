@@ -72,7 +72,7 @@ internal sealed partial class CharacterRepository
         Location position, Location? returnPoint, InventoryPlan? inventory, int day) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitTagEvildomReturn");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitTagEvildomReturn");
         using var tx = write.Transaction;
 
         var participantResult = CommitTagEvildomReturnInTransaction(db, tx, out bool commit, owner, expected, instance, position, returnPoint, inventory, day);

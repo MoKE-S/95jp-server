@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository : IStrongway2019RewardStore
         if (period.Day <= 0 || period.Week <= 0 || bucket is not (Strongway2019RewardBucket.Challenge or Strongway2019RewardBucket.Matching))
             throw new InvalidDataException("首期奖励周期或额度类型无效");
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadStrongway2019RewardStateInTransaction(db, tx, owner, period, bucket);
         tx.Commit();
@@ -72,7 +72,7 @@ internal sealed partial class CharacterRepository : IStrongway2019RewardStore
             TerminalFact = plan.Terminal?.ClearFact, Member = participant?.Identity, Side = participant?.Side });
         if (dungeon == 5360) ClaimStrongway2019MatchingFacts(owner, plan.Expected.Id);
         using var db = database.Open();
-        using (var frozen = db.BeginRead())
+        using (var frozen = AccountDatabase.ReadSnapshot(db))
         {
             var completion = ReadStrongway2019Completion(db, frozen, owner.Account, identity.InstanceId);
             frozen.Commit();
@@ -82,13 +82,13 @@ internal sealed partial class CharacterRepository : IStrongway2019RewardStore
                 return DeliverStrongway2019Completion(owner, completion);
             }
         }
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             var receipt = ReadStrongway2019RewardReceipt(db, read, owner.Account, plan, bucket, period, rewardJson, factJson);
             read.Commit();
             if (receipt is { } existing) return new Strongway2019RewardCommit(existing, true, true);
         }
-        using var write = db.BeginWrite("CharacterRepository.CommitStrongway2019Reward");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitStrongway2019Reward");
         using var tx = write.Transaction;
         if (ReadStrongway2019RewardReceipt(db, tx, owner.Account, plan, bucket, period, rewardJson, factJson) is { } completed)
         {
@@ -125,21 +125,21 @@ internal sealed partial class CharacterRepository : IStrongway2019RewardStore
         command.CommandText = """
             INSERT INTO account_strongway2019_rewards(account,instance_id,character_id,task_attempt,run_epoch,
               dungeon_id,bucket,day,week,created_at,reward_json,fact_json,mail_id)
-            VALUES($account,$instance,$character,$attempt,$epoch,$dungeon,$bucket,$day,$week,$created,$reward,$fact,$mail)
+            VALUES(@account,@instance,@character,@attempt,@epoch,@dungeon,@bucket,@day,@week,@created,@reward,@fact,@mail)
             """;
-        command.Parameters.AddWithValue("$account", owner.Account);
-        command.Parameters.AddWithValue("$instance", instance);
-        command.Parameters.AddWithValue("$character", plan.Expected.Id);
-        command.Parameters.AddWithValue("$attempt", identity.TaskAttempt);
-        command.Parameters.AddWithValue("$epoch", identity.Epoch);
-        command.Parameters.AddWithValue("$dungeon", dungeon);
-        command.Parameters.AddWithValue("$bucket", (int)bucket);
-        command.Parameters.AddWithValue("$day", period.Day);
-        command.Parameters.AddWithValue("$week", period.Week);
-        command.Parameters.AddWithValue("$created", plan.Created);
-        command.Parameters.AddWithValue("$reward", rewardJson);
-        command.Parameters.AddWithValue("$fact", factJson);
-        command.Parameters.AddWithValue("$mail", mail);
+        GuildBind(command, "@account", owner.Account);
+        GuildBind(command, "@instance", instance);
+        GuildBind(command, "@character", plan.Expected.Id);
+        GuildBind(command, "@attempt", identity.TaskAttempt);
+        GuildBind(command, "@epoch", identity.Epoch);
+        GuildBind(command, "@dungeon", dungeon);
+        GuildBind(command, "@bucket", (int)bucket);
+        GuildBind(command, "@day", period.Day);
+        GuildBind(command, "@week", period.Week);
+        GuildBind(command, "@created", plan.Created);
+        GuildBind(command, "@reward", rewardJson);
+        GuildBind(command, "@fact", factJson);
+        GuildBind(command, "@mail", mail);
         command.ExecuteNonQuery();
         tx.Commit();
         return new Strongway2019RewardCommit(mail, false, true) { Delivery = granted };

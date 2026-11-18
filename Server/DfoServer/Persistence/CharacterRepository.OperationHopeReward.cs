@@ -27,7 +27,7 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("希望领奖必须来自原实例接取与完整奖励规划");
         ValidateInventoryPlan(expected,plan.Inventory);
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitOperationHopeReward",deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitOperationHopeReward",deferred: true);
         using var tx = write.Transaction;
 
         var participantResult = CommitOperationHopeRewardInTransaction(db, tx, out bool commit, owner, plan);
@@ -67,7 +67,7 @@ internal sealed partial class CharacterRepository
             if (reader.Read())
             {
                 long I(string name) => reader.GetInt64(reader.GetOrdinal(name));
-                string S(string name) => reader.GetString(reader.GetOrdinal(name));
+                string S(string name) => DirectoryName(reader, reader.GetOrdinal(name));
                 if (S("instance_id") != plan.Identity.InstanceId.ToString("N") || S("acceptance_id") != plan.AcceptanceId.ToString("N") ||
                     I("quest_id") != plan.QuestId || I("task_attempt") != plan.Identity.TaskAttempt || I("maze_ordinal") != plan.Binding.MazeOrdinal ||
                     I("clear_epoch") != plan.Identity.Epoch || I("before_revision") != expected.Revision || S("plan_snapshot") != plan.Snapshot ||

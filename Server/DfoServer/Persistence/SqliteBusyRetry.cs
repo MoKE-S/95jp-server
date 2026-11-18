@@ -1,4 +1,6 @@
 using Microsoft.Data.Sqlite;
+using System.Data.Common;
+using MySqlConnector;
 
 namespace DfoServer.Persistence;
 
@@ -16,7 +18,8 @@ internal static class SqliteBusyRetry
     public static int MaxAttempts => DelaysMilliseconds.Length + 1;
 
     public static bool IsBusy(Exception error) =>
-        error is SqliteException sqlite && sqlite.SqliteErrorCode is SqliteBusy or SqliteLocked;
+        error is SqliteException sqlite && sqlite.SqliteErrorCode is SqliteBusy or SqliteLocked ||
+        error is MySqlException { Number: 1205 or 1213 };
 
     // 重试耗尽后仍抛出最后一次忙锁异常，由调用方决定记录并跳过当前请求。
     public static async Task<T> ExecuteAsync<T>(Func<Task<T>> work, CancellationToken stop)
@@ -38,7 +41,7 @@ internal static class SqliteBusyRetry
     // 分发层入口：忙锁重试耗尽时只回调一次并返回 false（调用方记录后跳过当前包，会话保持）；
     // 其它数据库错误不进入该分支，保持原有的向上抛出与断线语义。
     public static async Task<(bool Completed, T Value)> TryExecuteAsync<T>(Func<Task<T>> work, CancellationToken stop,
-        Action<SqliteException, int>? exhausted = null)
+        Action<DbException, int>? exhausted = null)
     {
         try
         {
@@ -47,6 +50,13 @@ internal static class SqliteBusyRetry
         catch (SqliteException error) when (IsBusy(error))
         {
             exhausted?.Invoke(error, MaxAttempts);
+            return (false, default!);
+        }
+        catch (MySqlException error) when (IsBusy(error))
+        {
+            // 事务栈已退出并回滚。Maria只跳过本包，不自动重放含运行态变更的整笔业务；
+            // 网络/COMMIT结果未知不属于1205/1213，继续交原恢复链处理。
+            exhausted?.Invoke(error, 1);
             return (false, default!);
         }
     }

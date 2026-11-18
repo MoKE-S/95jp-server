@@ -12,7 +12,7 @@ internal sealed partial class CharacterRepository : IPcRoomStore
     {
         if (day < 0) throw new ArgumentOutOfRangeException(nameof(day));
         using var db = database.Open();
-        using var transaction = db.BeginRead();
+        using var transaction = AccountDatabase.ReadSnapshot(db);
         using var query = db.CreateCommand();
         query.Transaction = transaction;
         query.CommandText = """
@@ -20,10 +20,10 @@ internal sealed partial class CharacterRepository : IPcRoomStore
             FROM characters c
             LEFT JOIN account_pcroom_claims a ON a.account=c.account
             LEFT JOIN character_pcroom_claims p ON p.character_id=c.id AND p.account=c.account
-            WHERE c.id=$id AND c.account=$account
+            WHERE c.id=@id AND c.account=@account
             """;
-        query.Parameters.AddWithValue("$id", characterId);
-        query.Parameters.AddWithValue("$account", owner.Account);
+        GuildBind(query, "@id", characterId);
+        GuildBind(query, "@account", owner.Account);
         using var reader = query.ExecuteReader();
         if (!reader.Read()) throw new InvalidOperationException("网吧奖励角色不属于当前账号");
         return new PcRoomClaimState(reader.GetInt64(0) >= day, reader.GetInt64(1) >= day);

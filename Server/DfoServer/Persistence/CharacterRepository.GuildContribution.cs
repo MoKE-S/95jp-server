@@ -14,7 +14,7 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         {
             if (!actor.IsCurrent() || now is <= 0 or > int.MaxValue) return new GuildContributionCommit(3);
             if (source is not (GuildContributionSource.Login or GuildContributionSource.Chat)) return new(23);
-            using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.ObserveGuildContribution");
+            using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.ObserveGuildContribution");
             using var tx = write.Transaction;
 
         var result = ObserveGuildContributionInTransaction(db, tx, out bool commit, actor, source, now);
@@ -112,7 +112,7 @@ internal sealed partial class CharacterRepository : IGuildContributionStore
         Func<Character, int, InventoryPlan?> prepare) => actor.Owner.Execute(() =>
     {
         if (!actor.IsCurrent() || now is <= 0 or > int.MaxValue) return new GuildContributionCommit(3);
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.SettleGuildContribution");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.SettleGuildContribution");
         using var tx = write.Transaction;
 
         var result = SettleGuildContributionInTransaction(db, tx, out bool commit, actor, expected, now, prepare);

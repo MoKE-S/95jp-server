@@ -32,7 +32,7 @@ internal sealed partial class CharacterRepository : IGuildDungeonScrollStore
     public GuildDungeonMembership? ReadGuildDungeonScrollMembership(GuildManagementIdentity actor) => actor.Owner.Execute(() =>
     {
         if (!actor.IsCurrent()) return null;
-        using var db = database.Open(); using var tx = db.BeginRead();
+        using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildDungeonScrollMembershipInTransaction(db, tx, actor);
         return result;
@@ -65,7 +65,7 @@ internal sealed partial class CharacterRepository : IGuildDungeonScrollStore
         actor.Owner.Execute<GuildDungeonScrollCommit?>(() =>
         {
             if (!actor.IsCurrent() || !GuildEconomyService.ValidRequestId(requestId) || now is <= 0 or > int.MaxValue) return new(19);
-            using var db = database.Open(); using var tx = db.BeginRead();
+            using var db = database.Open(); using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReplayGuildDungeonScrollInTransaction(db, tx, actor, requestId, slot, now);
         return result;
@@ -92,7 +92,7 @@ internal sealed partial class CharacterRepository : IGuildDungeonScrollStore
             !ReferenceEquals(plan.Expected.Inventory, plan.Inventory.Before) ||
             plan.Inventory.Reason != "guild_dungeon_scroll" || catalog.Find(plan.Definition.DungeonId) is not { } dungeon)
             return new(19);
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitGuildDungeonScroll");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitGuildDungeonScroll");
         using var tx = write.Transaction;
 
         var result = CommitGuildDungeonScrollInTransaction(db, tx, out bool commit, actor, plan, catalog, requestId, now);

@@ -19,17 +19,22 @@ internal sealed partial class CharacterRepository : IGuildRankingStore
     // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
     internal uint ReadOfficialGuildRankInTransaction(DbConnection db, DbTransaction? tx, uint guild, int month)
     {
-        using var query = GuildCommand(db, tx, """
+        using var query = GuildCommand(db, tx, db is SqliteConnection ? """
             SELECT json_extract(e.value,'$.Rank') FROM guild_ranking_months r,json_each(r.entries) e
             WHERE r.month=@month AND r.rule_version=@rule AND json_extract(e.value,'$.Id')=@guild
+            """ : """
+            SELECT e.ranking FROM guild_ranking_months r,
+              JSON_TABLE(r.entries,'$[*]' COLUMNS(guild_id BIGINT PATH '$.Id',ranking BIGINT PATH '$.Rank')) e
+            WHERE r.month=@month AND r.rule_version=@rule AND e.guild_id=@guild
             """, ("@month", month), ("@rule", GuildRankingService.RuleVersion), ("@guild", guild));
-        return query.ExecuteScalar() is long rank ? checked((uint)rank) : 0;
+        var rank = query.ExecuteScalar();
+        return rank is null or DBNull ? 0 : checked((uint)Convert.ToInt64(rank));
     }
 
     public GuildRankingData ReadGuildRanking(long now)
     {
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var result = ReadGuildRankingInTransaction(db, tx, now);
         return result;
@@ -132,7 +137,7 @@ internal sealed partial class CharacterRepository : IGuildRankingStore
         if (archive.Month != GuildRankingService.Month(archive.ObservedAt)) throw new InvalidDataException("公会历史榜月份与采样时刻不符");
         string entries = JsonSerializer.Serialize(archive.Entries);
         using var db = database.Open();
-        using var write = db.BeginWrite("GuildRanking.Observe");
+        using var write = database.BeginWrite(db, "GuildRanking.Observe");
 
         ObserveGuildRankingInTransaction(db, write.Transaction, out bool commit, archive);
         if (commit) write.Transaction.Commit();

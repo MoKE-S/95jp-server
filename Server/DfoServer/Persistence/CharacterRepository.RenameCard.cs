@@ -28,7 +28,7 @@ internal sealed partial class CharacterRepository : ICharacterRenameCardStore
             !inventory.DailyItemMails.IsEmpty || !inventory.ResetItemIds.IsEmpty)
             throw new InvalidDataException("更名资格不能携带额外资产变化");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ActivateRenameCard");
+        using var write = database.BeginWrite(db, "CharacterRepository.ActivateRenameCard");
         using var tx = write.Transaction;
 
         var result = ActivateRenameCardInTransaction(db, tx, out bool commit, owner, expected, inventory);
@@ -75,7 +75,7 @@ internal sealed partial class CharacterRepository : ICharacterRenameCardStore
     {
         if (!CharacterName.IsValid(newName)) return CharacterRenameFailure.InvalidName;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CompleteRenameCard");
+        using var write = database.BeginWrite(db, "CharacterRepository.CompleteRenameCard");
         using var tx = write.Transaction;
 
         var result = CompleteRenameCardInTransaction(db, tx, out bool commit, owner, expected, newName);

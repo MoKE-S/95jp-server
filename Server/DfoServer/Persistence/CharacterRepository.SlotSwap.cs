@@ -1,3 +1,5 @@
+using Microsoft.Data.Sqlite;
+using System.Data.Common;
 using DfoServer.Game.Accounts;
 
 namespace DfoServer.Persistence;
@@ -10,12 +12,12 @@ internal sealed partial class CharacterRepository
     {
         if (slotA == slotB) return true;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.SwapSlots");
+        using var write = database.BeginWrite(db, "CharacterRepository.SwapSlots");
         using var transaction = write.Transaction;
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = "SELECT slot FROM characters WHERE account=$account ORDER BY slot";
-        command.Parameters.AddWithValue("$account", owner.Account);
+        command.CommandText = "SELECT slot FROM characters WHERE account=@account ORDER BY slot";
+        GuildBind(command, "@account", owner.Account);
         // schema上限固定为0..61；用全部62格判断空槽，避免容量被GM调小后误判占用。
         var occupied = new bool[62];
         using (var reader = command.ExecuteReader())
@@ -33,7 +35,7 @@ internal sealed partial class CharacterRepository
         if (widened)
         {
             temp = -1;
-            Execute("PRAGMA ignore_check_constraints=1");
+            Execute(db is SqliteConnection ? "PRAGMA ignore_check_constraints=1" : "SET SESSION check_constraint_checks=0");
         }
         try
         {
@@ -43,7 +45,7 @@ internal sealed partial class CharacterRepository
         }
         finally
         {
-            if (widened) Execute("PRAGMA ignore_check_constraints=0");
+            if (widened) Execute(db is SqliteConnection ? "PRAGMA ignore_check_constraints=0" : "SET SESSION check_constraint_checks=1");
         }
         transaction.Commit();
         return true;
@@ -57,11 +59,11 @@ internal sealed partial class CharacterRepository
 
         void Move(int from, int to)
         {
-            command.CommandText = "UPDATE characters SET slot=$to,revision=revision+1 WHERE account=$account AND slot=$from";
+            command.CommandText = "UPDATE characters SET slot=@to,revision=revision+1 WHERE account=@account AND slot=@from";
             command.Parameters.Clear();
-            command.Parameters.AddWithValue("$to", to);
-            command.Parameters.AddWithValue("$account", owner.Account);
-            command.Parameters.AddWithValue("$from", from);
+            GuildBind(command, "@to", to);
+            GuildBind(command, "@account", owner.Account);
+            GuildBind(command, "@from", from);
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("Character slot swap changed");
         }
     });

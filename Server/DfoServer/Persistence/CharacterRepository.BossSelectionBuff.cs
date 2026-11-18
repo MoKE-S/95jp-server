@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
         if (DirectoryName(reader, 1) != account) throw new InvalidDataException("白斯追击药水账号归属损坏");
-        var state = JsonSerializer.Deserialize<BossSelectionBuff>(reader.GetString(0)) ?? throw new InvalidDataException("白斯追击药水状态缺失");
+        var state = JsonSerializer.Deserialize<BossSelectionBuff>(DirectoryName(reader, 0)) ?? throw new InvalidDataException("白斯追击药水状态缺失");
         state.Validate();
         return state;
     }

@@ -43,7 +43,7 @@ internal sealed partial class CharacterRepository
             calculated.Bonuses != plan.Bonuses || !SameLearning(calculated.Learning, plan.Learning))
             throw new InvalidDataException("永久成长必须绑定原角色、源实例及一次消费计划");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitPermanentGrowth", deferred: true);
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitPermanentGrowth", deferred: true);
         using var tx = write.Transaction;
 
         var participantResult = CommitPermanentGrowthInTransaction(db, tx, out bool commit, owner, plan, now);

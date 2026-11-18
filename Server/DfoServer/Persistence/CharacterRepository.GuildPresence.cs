@@ -11,7 +11,7 @@ internal sealed partial class CharacterRepository : IGuildPresenceStore
         {
             if (observedAtUnix <= 0) return false;
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.ObserveGuildMemberOnline");
+            using var write = database.BeginWrite(db, "CharacterRepository.ObserveGuildMemberOnline");
             using var transaction = write.Transaction;
 
         var result = ObserveGuildMemberOnlineInTransaction(db, transaction, out bool commit, owner, characterId, observedAtUnix);

@@ -25,7 +25,7 @@ internal sealed partial class CharacterRepository : IStrongway2019MatchingStore
         return AccountOwners.Lease.ExecuteRaidGroup(reservations.Select(row => (row.Owner, row.Expected.Id)).ToArray(), 8, () =>
         {
             using var db = database.Open();
-            using var write = db.BeginWrite("CharacterRepository.CommitStrongway2019MatchingEntry");
+            using var write = database.BeginWrite(db, "CharacterRepository.CommitStrongway2019MatchingEntry");
             using var tx = write.Transaction;
 
         var participantResult = CommitStrongway2019MatchingEntryInTransaction(db, tx, out bool commit, reservations, requiredEvent);

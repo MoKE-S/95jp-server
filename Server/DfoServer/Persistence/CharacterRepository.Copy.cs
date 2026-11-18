@@ -14,7 +14,7 @@ internal sealed partial class CharacterRepository : ICharacterCopyStore
     {
         if (!CharacterName.IsValid(request.NewName)) throw new InvalidDataException("新角色名不符合游戏命名规则");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CopyCharacter");
+        using var write = database.BeginWrite(db, "CharacterRepository.CopyCharacter");
         using var tx = write.Transaction;
 
         var result = CopyCharacterInTransaction(db, tx, out bool commit, owner, request);

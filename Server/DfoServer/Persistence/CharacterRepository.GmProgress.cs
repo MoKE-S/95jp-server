@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
@@ -15,29 +16,29 @@ internal sealed partial class CharacterRepository : ICharacterGmProgressStore
         return ReadGmProgress(db, null, account, name);
     }
 
-    static GmProgressSnapshot ReadGmProgress(SqliteConnection db, SqliteTransaction? tx, string account, string name)
+    static GmProgressSnapshot ReadGmProgress(DbConnection db, DbTransaction? tx, string account, string name)
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = """
+        query.CommandText = db is SqliteConnection ? """
             SELECT c.id,c.name,c.revision,coalesce(d.proficiency_level,0),coalesce(d.proficiency_experience,0),
               p.revision,p.state_json FROM characters c
             LEFT JOIN character_dungeon_state d ON d.character_id=c.id AND d.account=c.account
             LEFT JOIN character_pvp_ratings p ON p.character_id=c.id AND p.account=c.account
-            WHERE c.account=$account AND c.name=$name COLLATE NOCASE
-            """;
-        query.Parameters.AddWithValue("$account", account);query.Parameters.AddWithValue("$name", name);
+            WHERE c.account=@account AND c.name=@name COLLATE NOCASE
+            """ : "SELECT c.id,c.name,c.revision,coalesce(d.proficiency_level,0),coalesce(d.proficiency_experience,0),p.revision,p.state_json FROM characters c LEFT JOIN character_dungeon_state d ON d.character_id=c.id AND d.account=c.account LEFT JOIN character_pvp_ratings p ON p.character_id=c.id AND p.account=c.account WHERE c.account=@account AND c.__r95_name_key=" + CharacterDirectorySchema.NameKey("@name");
+        GuildBind(query, "@account", account);GuildBind(query, "@name", name);
         using var row = query.ExecuteReader();
         if (!row.Read()) throw new InvalidOperationException("账号下不存在该角色，请重新读取");
-        return new(checked((ushort)row.GetInt32(0)), account, row.GetString(1), row.GetInt64(2),
+        return new(checked((ushort)row.GetInt32(0)), account, DirectoryName(row, 1), row.GetInt64(2),
             checked((uint)row.GetInt64(3)), checked((ulong)row.GetInt64(4)), row.IsDBNull(5) ? null :
-            new(row.GetInt64(5), DecodePvpRating<PvpRatingState>(row.GetString(6))));
+            new(row.GetInt64(5), DecodePvpRating<PvpRatingState>(DirectoryName(row, 6))));
     }
 
     public GmProgressSnapshot SetGmHonor(AccountOwners.Lease owner, GmProgressSnapshot expected, uint level) => owner.Execute(() =>
     {
         if (level > ProficiencyCatalog.MaximumLevel) throw new InvalidDataException("荣誉等级超出资源允许范围");
-        using var db = database.Open();using var write = db.BeginWrite("CharacterRepository.SetGmHonor");using var tx = write.Transaction;
+        using var db = database.Open();using var write = database.BeginWrite(db, "CharacterRepository.SetGmHonor");using var tx = write.Transaction;
         var current = ReadGmProgress(db, tx, owner.Account, expected.Name);
         RequireGmProgress(owner, expected, current);
         if (current.HonorLevel != expected.HonorLevel || current.HonorExperience != expected.HonorExperience)
@@ -54,20 +55,20 @@ internal sealed partial class CharacterRepository : ICharacterGmProgressStore
 
     public GmProgressSnapshot SetGmPvp(AccountOwners.Lease owner, GmProgressSnapshot expected, PvpRatingState after) => owner.Execute(() =>
     {
-        using var db = database.Open();using var write = db.BeginWrite("CharacterRepository.SetGmPvp");using var tx = write.Transaction;
+        using var db = database.Open();using var write = database.BeginWrite(db, "CharacterRepository.SetGmPvp");using var tx = write.Transaction;
         var current = ReadGmProgress(db, tx, owner.Account, expected.Name);
         RequireGmProgress(owner, expected, current);
         if (current.Pvp != expected.Pvp) throw new InvalidOperationException("决斗版本已变化，请重新读取");
         using var command = db.CreateCommand();command.Transaction = tx;
-        command.Parameters.AddWithValue("$account", owner.Account);command.Parameters.AddWithValue("$id", expected.CharacterId);
-        command.CommandText = "SELECT EXISTS(SELECT 1 FROM character_pvp_rating_claims WHERE account=$account AND character_id=$id AND receipt_json IS NULL)";
+        GuildBind(command, "@account", owner.Account);GuildBind(command, "@id", expected.CharacterId);
+        command.CommandText = "SELECT EXISTS(SELECT 1 FROM character_pvp_rating_claims WHERE account=@account AND character_id=@id AND receipt_json IS NULL)";
         if (Convert.ToInt64(command.ExecuteScalar()) != 0) throw new InvalidOperationException("仍有决斗战绩待结算，不能修改等级或战斗力");
         long before = current.Pvp?.Revision ?? 0, revision = checked(before + 1);
         command.CommandText = before == 0 ?
-            "INSERT INTO character_pvp_ratings(character_id,account,revision,state_json) VALUES($id,$account,$revision,$state) ON CONFLICT DO NOTHING" :
-            "UPDATE character_pvp_ratings SET revision=$revision,state_json=$state WHERE character_id=$id AND account=$account AND revision=$before";
-        command.Parameters.AddWithValue("$revision", revision);command.Parameters.AddWithValue("$state", JsonSerializer.Serialize(after));
-        if (before != 0) command.Parameters.AddWithValue("$before", before);
+            (db is SqliteConnection ? "INSERT INTO character_pvp_ratings(character_id,account,revision,state_json) VALUES(@id,@account,@revision,@state) ON CONFLICT DO NOTHING" : "INSERT INTO character_pvp_ratings(character_id,account,revision,state_json) SELECT @id,@account,@revision,@state WHERE NOT EXISTS(SELECT 1 FROM character_pvp_ratings WHERE character_id=@id)") :
+            "UPDATE character_pvp_ratings SET revision=@revision,state_json=@state WHERE character_id=@id AND account=@account AND revision=@before";
+        GuildBind(command, "@revision", revision);GuildBind(command, "@state", JsonSerializer.Serialize(after));
+        if (before != 0) GuildBind(command, "@before", before);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("决斗数据写入冲突，请重新读取");
         AdvanceGmProgress(db, tx, owner.Account, expected);
         tx.Commit();
@@ -80,11 +81,11 @@ internal sealed partial class CharacterRepository : ICharacterGmProgressStore
             throw new InvalidOperationException("角色身份或存档版本已变化，请重新读取");
     }
 
-    static void AdvanceGmProgress(SqliteConnection db, SqliteTransaction tx, string account, GmProgressSnapshot expected)
+    static void AdvanceGmProgress(DbConnection db, DbTransaction tx, string account, GmProgressSnapshot expected)
     {
         using var update = db.CreateCommand();update.Transaction = tx;
-        update.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=$id AND account=$account AND revision=$before";
-        update.Parameters.AddWithValue("$id", expected.CharacterId);update.Parameters.AddWithValue("$account", account);update.Parameters.AddWithValue("$before", expected.Revision);
+        update.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@before";
+        GuildBind(update, "@id", expected.CharacterId);GuildBind(update, "@account", account);GuildBind(update, "@before", expected.Revision);
         if (update.ExecuteNonQuery() != 1) throw new InvalidOperationException("角色版本已变化，管理进度修改已回滚");
     }
 }

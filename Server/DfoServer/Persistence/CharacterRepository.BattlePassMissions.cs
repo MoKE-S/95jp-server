@@ -37,7 +37,7 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
             return;
         }
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ConfigureBattlePassMissions");
+        using var write = database.BeginWrite(db, "CharacterRepository.ConfigureBattlePassMissions");
         using var tx = write.Transaction;
         FreezeBattlePassRulesInTransaction(db, tx, policy);
         tx.Commit();
@@ -86,17 +86,17 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
     {
         if (battlePassMissionPolicy is not { } policy) return null;
         using var db = database.Open();
-        using (var read = db.BeginRead())
+        using (var read = AccountDatabase.ReadSnapshot(db))
         {
             using var exists = db.CreateCommand(); exists.Transaction = read;
-            exists.CommandText = "SELECT 1 FROM account_battle_pass_seasons WHERE account=$account AND season_key=$season";
-            exists.Parameters.AddWithValue("$account", owner.Account); exists.Parameters.AddWithValue("$season", policy.SeasonKey);
+            exists.CommandText = "SELECT 1 FROM account_battle_pass_seasons WHERE account=@account AND season_key=@season";
+            GuildBind(exists, "@account", owner.Account); GuildBind(exists, "@season", policy.SeasonKey);
             if (exists.ExecuteScalar() is not null)
                 return ReadBattlePassMissionState(db, read, owner.Account, policy, now);
             if (ActiveBattlePassMissions(db, read, policy, now).IsEmpty) return null;
         }
         // 仅缺失账号季才幂等初始化；已有季的一次只读快照同时提供season与missions。
-        using var write = db.BeginWrite("CharacterRepository.ReadBattlePassMissions"); using var tx = write.Transaction;
+        using var write = database.BeginWrite(db, "CharacterRepository.ReadBattlePassMissions"); using var tx = write.Transaction;
         if (ActiveBattlePassMissions(db, tx, policy, now).IsEmpty) return null;
         EnsureBattlePassSeasonInTransaction(db, tx, owner, policy.SeasonKey);
         var initialized = ReadBattlePassMissionState(db, tx, owner.Account, policy, now);
@@ -113,7 +113,7 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
             return BattlePassMissionCommit.Reject();
         // RowIndex仅是客户端显示行提示，不能选择权威18槽或参与唯一claim键。
         _ = viewRow;
-        using var db = database.Open(); using var write = db.BeginWrite("CharacterRepository.CommitBattlePassMission");
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.CommitBattlePassMission");
         using var tx = write.Transaction;
 
         var result = CommitBattlePassMissionInTransaction(db, tx, out bool commit, owner, expected, seasonRevision, sampledAt, action, key, category, viewRow, clock);

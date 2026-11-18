@@ -20,7 +20,7 @@ internal sealed partial class CharacterRepository
     /// 挂牌表 SQL。与角色库指向同一个数据库文件，因此能与背包扣减共用同一个写事务。
     /// 与邮箱同一形态：接口由本仓储实现、SQL 委托给同层的专用仓储，避免两个仓储互相构造。
     /// </summary>
-    readonly AuctionListingRepository auctionListings = new(path);
+    readonly AuctionListingRepository auctionListings = new(database);
 
     /// <summary>
     /// 上架提交（<see cref="IAuctionListingStore"/> 的写路径）：**背包扣减与新挂牌在同一个外层事务里**。
@@ -38,7 +38,7 @@ internal sealed partial class CharacterRepository
         public AuctionListingRegisterResult RegisterListing(AccountOwners.Lease owner, Character expected, AuctionRegisterPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.RegisterListing");
+        using var write = database.BeginWrite(db, "CharacterRepository.RegisterListing");
         using var tx = write.Transaction;
         var result = RegisterListingInTransaction(db, tx, owner, expected, plan);
         tx.Commit();
@@ -62,7 +62,7 @@ internal sealed partial class CharacterRepository
         public AuctionListingCancelResult CancelListing(AccountOwners.Lease owner, Character expected, AuctionCancelPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CancelListing");
+        using var write = database.BeginWrite(db, "CharacterRepository.CancelListing");
         using var tx = write.Transaction;
         var result = CancelListingInTransaction(db, tx, owner, expected, plan);
         tx.Commit();
@@ -124,7 +124,7 @@ internal sealed partial class CharacterRepository
             if (expected.Id != plan.SellerCharacterId)
                 throw new InvalidOperationException($"到期结算的卖家 {plan.SellerCharacterId} 与计划不一致（当前角色 {expected.Id}）");
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.SettleExpiredListings");
+        using var write = database.BeginWrite(db, "CharacterRepository.SettleExpiredListings");
         using var tx = write.Transaction;
         var result = SettleExpiredListingsInTransaction(db, tx, owner, expected, plan);
         tx.Commit();
@@ -193,7 +193,7 @@ internal sealed partial class CharacterRepository
         public AuctionListingBuyResult BuyListing(AccountOwners.Lease owner, Character expected, AuctionBuyPlan plan) => owner.Execute(() =>
     {
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.BuyListing");
+        using var write = database.BeginWrite(db, "CharacterRepository.BuyListing");
         using var tx = write.Transaction;
         var result = BuyListingInTransaction(db, tx, owner, expected, plan);
         tx.Commit();
@@ -303,7 +303,7 @@ internal sealed partial class CharacterRepository
     {
         if (sellerCharacterId <= 0) return false;
         using var db = database.Open();
-        using var read = db.BeginRead();
+        using var read = AccountDatabase.ReadSnapshot(db);
         return AuctionCouponActive(db, read, sellerCharacterId, now);
     }
 
@@ -349,7 +349,7 @@ internal sealed partial class CharacterRepository
         {
             // 时间自然推进不能掩盖已陈旧的库存/角色；到期拒绝前仍读真实当前快照。
             using var expiredDb = database.Open();
-            using var read = expiredDb.BeginRead();
+            using var read = AccountDatabase.ReadSnapshot(expiredDb);
             ValidateCurrentInventoryPlan(Require(expiredDb, read, owner.Account, expected.Name), expected, plan);
             throw new InventoryQualificationExpiredException();
         }
@@ -357,7 +357,7 @@ internal sealed partial class CharacterRepository
         {
             // 免费保留源等零资产变化计划仍需验证真实角色与当前期限，不启动writer。
             using var unchangedDb = database.Open();
-            using var read = unchangedDb.BeginRead();
+            using var read = AccountDatabase.ReadSnapshot(unchangedDb);
             var current = Require(unchangedDb, read, owner.Account, expected.Name);
             ValidateCurrentInventoryPlan(current, expected, plan);
             if (plan.RequiredEvent is { } required && !required.Matches(ServerEventRepository.Read(unchangedDb, read, required.Schedule.EventId)))
@@ -366,7 +366,7 @@ internal sealed partial class CharacterRepository
             return expected;
         }
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitInventory");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitInventory");
         using var transaction = write.Transaction;
         var loaded = Require(db, transaction, owner.Account, expected.Name, expected.Inventory);
         var character = CommitInventoryInTransaction(db, transaction, owner, loaded, expected, plan);
@@ -676,12 +676,12 @@ internal sealed partial class CharacterRepository
             capacity = checked((ushort)reader.GetInt32(7));
             cubeContract = new(checked((byte)reader.GetInt32(8)), checked((sbyte)reader.GetInt32(9)));
             avatarExpansion = checked((ushort)reader.GetInt32(10));
-            devilUses = System.Text.Json.JsonSerializer.Deserialize<ImmutableArray<DevilServiceUsage>>(reader.GetString(11));
+            devilUses = System.Text.Json.JsonSerializer.Deserialize<ImmutableArray<DevilServiceUsage>>(DirectoryName(reader, 11));
             staminaUntil = reader.GetInt64(12);
-            dailyBoosterUses = JsonSerializer.Deserialize<ImmutableArray<DailyBoosterUsage>>(reader.GetString(13));
-            weaponSkins = JsonSerializer.Deserialize<SkinStorageState>(reader.GetString(14)) ?? throw new InvalidDataException("角色武器幻化状态缺失");
-            avatarPresets = JsonSerializer.Deserialize<AvatarPresetState>(reader.GetString(15)) ?? throw new InvalidDataException("角色装扮预设状态缺失");
-            npcFavor = JsonSerializer.Deserialize<ImmutableArray<NpcFavorPoint>>(reader.GetString(16));
+            dailyBoosterUses = JsonSerializer.Deserialize<ImmutableArray<DailyBoosterUsage>>(DirectoryName(reader, 13));
+            weaponSkins = JsonSerializer.Deserialize<SkinStorageState>(DirectoryName(reader, 14)) ?? throw new InvalidDataException("角色武器幻化状态缺失");
+            avatarPresets = JsonSerializer.Deserialize<AvatarPresetState>(DirectoryName(reader, 15)) ?? throw new InvalidDataException("角色装扮预设状态缺失");
+            npcFavor = JsonSerializer.Deserialize<ImmutableArray<NpcFavorPoint>>(DirectoryName(reader, 16));
             itemRead = new(InventoryDatabaseIdentity(db), account, characterId, reader.GetInt64(17), reader.GetInt64(18));
         }
 
@@ -739,11 +739,11 @@ internal sealed partial class CharacterRepository
     {
         if (reader.IsDBNull(1))
             throw new InvalidDataException("物品缺少容器位置");
-        var core = JsonSerializer.Deserialize<ItemCore>(reader.GetString(3)) ?? throw new InvalidDataException("物品核心无法读取");
+        var core = JsonSerializer.Deserialize<ItemCore>(DirectoryName(reader, 3)) ?? throw new InvalidDataException("物品核心无法读取");
         return new(reader.GetInt64(0), new((InventoryListType)reader.GetInt32(1), checked((short)reader.GetInt32(2))), core)
         {
-            Avatar = reader.IsDBNull(4) ? null : JsonSerializer.Deserialize<AvatarDetail>(reader.GetString(4)),
-            Creature = reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<CreatureDetail>(reader.GetString(5))
+            Avatar = reader.IsDBNull(4) ? null : JsonSerializer.Deserialize<AvatarDetail>(DirectoryName(reader, 4)),
+            Creature = reader.IsDBNull(5) ? null : JsonSerializer.Deserialize<CreatureDetail>(DirectoryName(reader, 5))
         };
     }
 

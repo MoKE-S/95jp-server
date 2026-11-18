@@ -11,7 +11,7 @@ internal sealed partial class CharacterRepository : ISocialPresenceStore
     {
         if (observedAtUnix <= 0) return false;
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.ObserveSocialAccountOnline");
+        using var write = database.BeginWrite(db, "CharacterRepository.ObserveSocialAccountOnline");
 
         var result = ObserveSocialAccountOnlineInTransaction(db, write.Transaction, out bool commit, owner, observedAtUnix);
         if (commit) write.Transaction.Commit();

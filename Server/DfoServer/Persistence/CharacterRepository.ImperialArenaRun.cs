@@ -67,7 +67,7 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
         string eventId = plan.Death.Death.EventId.ToString("N");
         string content = JsonSerializer.Serialize(new { plan.Round, plan.Reward, plan.Items, plan.Created, plan.ElapsedMilliseconds });
         using var db = database.Open();
-        using var write = db.BeginWrite("CharacterRepository.CommitImperialArenaDeath");
+        using var write = database.BeginWrite(db, "CharacterRepository.CommitImperialArenaDeath");
         using var tx = write.Transaction;
 
         var participantResult = CommitImperialArenaDeathInTransaction(db, tx, out bool commit, owner, plan);
@@ -183,13 +183,13 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
     {
         using var db = database.Open();
         using var query = db.CreateCommand();
-        query.Parameters.AddWithValue("$account", owner.Account);
-        query.Parameters.AddWithValue("$instance", instance?.ToString("N") ?? (object)DBNull.Value);
-        query.CommandText = "SELECT instance_id FROM account_imperial_arena_runs WHERE account=$account AND mode=2 AND closed=0 AND ($instance IS NULL OR instance_id=$instance)";
+        GuildBind(query, "@account", owner.Account);
+        GuildBind(query, "@instance", instance?.ToString("N") ?? (object)DBNull.Value);
+        query.CommandText = "SELECT instance_id FROM account_imperial_arena_runs WHERE account=@account AND mode=2 AND closed=0 AND (@instance IS NULL OR instance_id=@instance)";
         var pending = new List<string>();
-        using (var reader = query.ExecuteReader()) while (reader.Read()) pending.Add(reader.GetString(0));
+        using (var reader = query.ExecuteReader()) while (reader.Read()) pending.Add(DirectoryName(reader, 0));
         if (pending.Count == 0) return ImmutableArray<ClearRewardDelivery>.Empty;
-        using var write = db.BeginWrite("CharacterRepository.CompleteImperialArenaRuns");
+        using var write = database.BeginWrite(db, "CharacterRepository.CompleteImperialArenaRuns");
         using var tx = write.Transaction;
 
         var participantResult = CompleteImperialArenaDeliveriesInTransaction(db, tx, out bool commit, owner, instance);

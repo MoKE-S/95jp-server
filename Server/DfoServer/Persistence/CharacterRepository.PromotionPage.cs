@@ -29,7 +29,7 @@ internal sealed partial class CharacterRepository
         var rules = entry.Configuration.Rules;
         var scope = rules.Scope;
         using var db = database.Open();
-        using var tx = db.BeginRead();
+        using var tx = AccountDatabase.ReadSnapshot(db);
 
         var participantResult = ReadPageInTransaction(db, tx, owner, entry);
         return participantResult;
