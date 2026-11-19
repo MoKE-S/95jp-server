@@ -54,6 +54,7 @@ internal sealed record ServerOptions
     public bool EpicRoad2019Enabled { get; init; }
     // 本服模拟装备奖励独立开关；活动与此开关同时开启才装配。
     public bool EpicRoad2019SimulatedDropsEnabled { get; init; }
+    public bool EvildomWarUnlimited { get; init; }
     // 普通副本加载后只读独立宿主资格探测；默认 Off，不改变入场、权威或结算。
     public bool EnableHostedDungeonEligibility { get; init; }
     public string? HostedDungeonEligibilityHost { get; init; }
@@ -64,7 +65,10 @@ internal sealed record ServerOptions
 
     public static ServerOptions Load(IReadOnlyDictionary<string, string>? arguments = null)
     {
-        var value = new ServerOptions();
+        var value = new ServerOptions
+        {
+            EvildomWarUnlimited = Environment.GetEnvironmentVariable("DFO_EVILDOM_WAR_UNLIMITED") == "1"
+        };
         if (arguments is not null)
         {
             if (arguments.TryGetValue("--server-ip", out string? address))
