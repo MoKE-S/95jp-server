@@ -6,9 +6,9 @@ using DfoServer.Network.Protocol;
 namespace DfoServer.Network.Handlers;
 
 // 客户端保活：CHECK_USER_CONNECTION(0x04FE，空 body) 与 PING(0x06BB) 都由客户端每 10 秒发送一次。
-// 86 版只回 CHECK_USER_CONNECTION 的同 opcode 成功 ack；本服两者都回，PING 原样回显 body，
+// CHECK_USER_CONNECTION 回同 opcode 成功 ack；PING 回成功标志与请求末尾时间戳，
 // 消除“客户端发保活、服务端不回应”的 off-by-design 隐患。
-// 包体不参与解析：任何异常只记 keepalive_rejected 并跳过，绝不因为保活包体异常终止会话。
+// 固定构建的 PING 请求为17字节；异常只记 keepalive_rejected 并跳过，不终止会话。
 internal sealed class KeepaliveHandler(ServerLog log) : IGameCommandModule
 {
     // 保活包每 10 秒一次：逐包 recv/send 日志会刷屏，由本模块每连接每 60 秒汇总一条 keepalive。
@@ -58,13 +58,13 @@ internal sealed class KeepaliveHandler(ServerLog log) : IGameCommandModule
         var tracker = trackers.GetValue(context, static _ => new Tracker());
         try
         {
-            // 只回显：不解析客户端时钟/序号，也不改写任何字节。
-            await context.Reply(CmdPacketType.PING, KeepalivePackets.Echo(request.Body), "keepalive_echo");
+            // 客户端成功回复只消费1字节成功标志与4字节时间戳。
+            await context.Reply(CmdPacketType.PING, KeepalivePackets.PingAck(request.Body), "keepalive_ack");
             tracker.Pings++;
         }
         catch (InvalidDataException error)
         {
-            Reject(context, tracker, request, "body_too_large", error);
+            Reject(context, tracker, request, "invalid_ping_body", error);
             return CommandResult.Handled;
         }
         catch (Exception error)
