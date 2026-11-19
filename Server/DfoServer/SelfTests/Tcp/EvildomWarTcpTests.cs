@@ -17,17 +17,26 @@ namespace DfoServer.Testing;
 
 internal static class EvildomWarTcpTests
 {
-    public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
+    public static Task RunAsync(ServerOptions source, string root, TcpTestResources resources) =>
+        RunScenariosAsync(source with { EvildomWarUnlimited = false }, root, resources, unlimited: false);
+
+    public static Task RunUnlimitedAsync(ServerOptions source, string root, TcpTestResources resources) =>
+        RunScenariosAsync(source with { EvildomWarUnlimited = true }, root, resources, unlimited: true);
+
+    static async Task RunScenariosAsync(ServerOptions source, string root, TcpTestResources resources, bool unlimited)
     {
         int before = Count;
-        EvildomWarPacketTests.RunCore();
         var catalog = EvildomWarCatalog.Load(resources.Archive, SelfTestCatalogs.Dungeons(resources.Archive));
-        EvildomWarTransactionTests.Run(resources, catalog, root);
-        EvildomWarRewardTransactionTests.Run(resources, catalog, root);
-        EvildomWarRewardBatchTests.Run(resources, catalog, root);
-        EvildomWarRecoveryTransactionTests.Run(resources, catalog, root);
-        EvildomWarHiddenTransactionTests.Run(resources, catalog, root);
-        EvildomWarGuideTests.Run(resources, catalog, root);
+        if (!unlimited)
+        {
+            EvildomWarPacketTests.RunCore();
+            EvildomWarTransactionTests.Run(resources, catalog, root);
+            EvildomWarRewardTransactionTests.Run(resources, catalog, root);
+            EvildomWarRewardBatchTests.Run(resources, catalog, root);
+            EvildomWarRecoveryTransactionTests.Run(resources, catalog, root);
+            EvildomWarHiddenTransactionTests.Run(resources, catalog, root);
+            EvildomWarGuideTests.Run(resources, catalog, root);
+        }
         That(catalog.Dungeons.Length == 15 && catalog.MemberLimits.OrderBy(row => row.Key).Select(row => row.Value).SequenceEqual([4, 4, 1]) &&
             catalog.IncountDungeon == 5428 && catalog.NeedFatigue == 30 && catalog.DailyLimit == 1 && catalog.WeeklyLimit == 2,
             "魔界大战准入读取自身PVF，不借用400000016、raid成员数或8672任务");
@@ -47,16 +56,19 @@ internal static class EvildomWarTcpTests
             academyMaze.MapSpecification!.Select(map => map.Id).SequenceEqual([500095, 500096, 500097, 500098]),
             "5424顶层完整布局兼容解析，尺寸与四张地图均保持真实资源");
         // 固定本组业务时钟，保留全队1671整包精确断言；实际发送跨秒不应改变同一战况的测试预期。
-        var clock = new Inventory.DailyBoosterTestClock(DateTimeOffset.UtcNow);
-        await using var fixture = new TcpTestFixture(source, Path.Combine(root, "evildom-war"), resources: resources, gm: true,
+        var clock = new Inventory.DailyBoosterTestClock(unlimited
+            ? new DateTimeOffset(2026, 11, 19, 8, 0, 0, TimeSpan.Zero) : DateTimeOffset.UtcNow);
+        await using var fixture = new TcpTestFixture(source, Path.Combine(root, unlimited ? "evildom-war-unlimited" : "evildom-war"), resources: resources, gm: true,
             evildomHiddenDraw: _ => 0, clock: clock);
         await fixture.StartAsync();
         That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "infinite-fatigue off", out var fatigueMode) &&
             fatigueMode == "OK {\"infiniteFatigue\":false}", "魔界大战资格与扣费回归显式关闭开发无限疲劳");
         var endpoints = ChannelTcpTests.Endpoints(fixture);
         int sequence = 0;
-        foreach (string scenario in new[] { "training-solo", "normal-solo", "hard-solo", "hard-duo", "normal-trio", "guide-overfull", "ticket-solo",
-            "no-party", "wrong-kind", "wrong-mode", "not-leader", "fatigue", "daily", "weekly", "rollback", "hard", "normal", "guide" })
+        int completedBattles = 0;
+        string[] scenarios = unlimited ? ["guide", "guide"] : ["training-solo", "normal-solo", "hard-solo", "hard-duo", "normal-trio", "guide-overfull", "ticket-solo",
+            "no-party", "wrong-kind", "wrong-mode", "not-leader", "fatigue", "daily", "weekly", "rollback", "hard", "normal", "guide"];
+        foreach (string scenario in scenarios)
         {
             byte mode = scenario is "normal" or "normal-solo" or "normal-trio" or "training-solo" ? (byte)0 :
                 scenario is "guide" or "guide-overfull" ? (byte)2 : (byte)1;
@@ -67,10 +79,11 @@ internal static class EvildomWarTcpTests
             {
                 for (int i = 0; i < count; i++)
                 {
-                    string account = "evil" + sequence++;
-                    ushort slot;
-                    using (var owner = new AccountOwners().Acquire(account, () => { }))
+                    string account = unlimited ? "warunlimited" : "evil" + sequence++;
+                    ushort slot = 0;
+                    if (!unlimited || completedBattles == 0)
                     {
+                        using var owner = new AccountOwners().Acquire(account, () => { });
                         var candidate = CharacterCreation.Prepare("War" + sequence, resources.Characters.Get(0),
                             catalog.WaitingArea, catalog.WaitingArea, resources.Learning.Get);
                         var learning = SkillPointLedger.Synchronize(0, 0, 95, candidate.InitialLearning with
@@ -83,11 +96,12 @@ internal static class EvildomWarTcpTests
                         if (scenario is "training-solo" or "hard-duo" or "rollback") GuildTrainingEntryTcpTests.SelectTraining(fixture, role.Id);
                         if (i == count - 1 && scenario == "fatigue")
                             fixture.Sql("UPDATE character_fatigue SET remaining=29,used=maximum-29 WHERE character_id=$p0", role.Id);
-                        if (i == count - 1 && scenario is "daily" or "weekly" or "ticket-solo")
+                        if (unlimited || i == count - 1 && scenario is "daily" or "weekly" or "ticket-solo")
                         {
                             var period = DungeonIncountPolicy.Period(fixture.UtcNow);
                             fixture.Sql("INSERT INTO character_dungeon_incount VALUES($p0,$p1,5428,$p2,$p3,$p4,$p5)",
-                                role.Id, account, period.Day, scenario is "daily" or "ticket-solo" ? 1 : 0, period.Week, scenario is "weekly" or "ticket-solo" ? 2 : 0);
+                                role.Id, account, period.Day, unlimited || scenario is "daily" or "ticket-solo" ? 1 : 0,
+                                period.Week, unlimited || scenario is "weekly" or "ticket-solo" ? 2 : 0);
                         }
                     }
                     var peer = Open(fixture, account, gamePort: endpoints[41], channelNumber: 41);
@@ -210,24 +224,30 @@ internal static class EvildomWarTcpTests
                     continue;
                 }
                 var entered = All();
+                if (unlimited)
+                    That(entered[0].Any(packet => packet is { Kind: 0, Opcode: 550 } &&
+                        packet.Body.AsSpan().SequenceEqual(new byte[] { 0x34, 0x15, 0, 0, 1, 2 })),
+                        "不限模式首次入场继续发送5428正值日周额度");
                 That(entered.All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 1671 } &&
                     packet.Body[0] == 2 && packet.Body[16 + stageOrder[0] * 7] == 1)),
                     "全员入场事务完成后同步战役state2，将选中前置图置为战斗中");
                 That(entered.All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 28 }) && rows.Any(packet => packet is { Kind: 0, Opcode: 29 })) &&
                     entered.All(rows => Array.FindIndex(rows, packet => packet.Opcode == 28) < Array.FindIndex(rows, packet => packet.Opcode == 29)),
                     "普通/困难/引导均沿正式28→29创建真实地图和怪物: " + scenario);
-                foreach (var peer in peers)
-                    That(fixture.Query("SELECT used FROM character_fatigue WHERE character_id=$p0", peer.Id) is [[30L]] &&
-                        fixture.Query("SELECT used FROM character_weekly_dungeon WHERE character_id=$p0 AND slot=7", peer.Id) is [[1L]] &&
-                        fixture.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=5428", peer.Id)
-                            .Single().SequenceEqual(scenario == "ticket-solo" ? new object?[] { 2L, 3L } : new object?[] { 1L, 1L }),
-                        "每人一次扣30疲劳并记5428日周次数、冒险团周统计");
+                long entries = completedBattles + 1;
+                long quotaBefore = unlimited || scenario == "ticket-solo" ? 1 : 0;
+                bool HasBattleCharge(TcpPeer peer) =>
+                    fixture.Query("SELECT used FROM character_fatigue WHERE character_id=$p0", peer.Id) is [[long fatigue]] && fatigue == 30 * entries &&
+                    fixture.Query("SELECT used FROM character_weekly_dungeon WHERE character_id=$p0 AND slot=7", peer.Id) is [[long weekly]] && weekly == entries &&
+                    fixture.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=5428", peer.Id)
+                        is [[long day, long week]] && day == entries + quotaBefore && week == entries + quotaBefore * 2;
+                That(peers.All(HasBattleCharge), "每场每人扣30疲劳并记5428日周次数和冒险团周统计");
                 leader.Send(16, selection);
                 All();
                 foreach (var peer in peers) { peer.Send(37, new byte[8]); All(peer); }
                 if (scenario is "training-solo" or "hard-duo")
                     foreach (var peer in peers) GuildTrainingEntryTcpTests.CheckCoins(fixture, peer.Id, 19);
-                That(fixture.Snapshot() != assets && peers.All(peer => fixture.Query("SELECT used FROM character_fatigue WHERE character_id=$p0", peer.Id) is [[30L]]),
+                That(fixture.Snapshot() != assets && peers.All(HasBattleCharge),
                     "重复16和加载不再次收费，不按房间扣魔界大战疲劳");
                 WirePacket[][] RetreatAndReenter(int stage)
                 {
@@ -269,19 +289,23 @@ internal static class EvildomWarTcpTests
                     leader.Send(16, retrySelection);
                     var retry = All();
                     That(retry.All(rows => rows.Any(packet => packet.Opcode == 28) && rows.Any(packet => packet.Opcode == 29)) &&
-                        peers.All(peer => fixture.Query("SELECT used FROM character_fatigue WHERE character_id=$p0", peer.Id) is [[30L]] &&
-                            fixture.Query("SELECT used FROM character_weekly_dungeon WHERE character_id=$p0 AND slot=7", peer.Id) is [[1L]] &&
-                            fixture.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=5428", peer.Id) is [[1L, 1L]]),
+                         peers.All(HasBattleCharge),
                         "撤退重进创建全队新Run，不重复扣疲劳、日周次数或冒险团周统计");
                     foreach (var peer in peers) { peer.Send(37, new byte[8]); All(peer); }
                     return retry;
                 }
                 if (scenario is "hard-solo" or "guide") entered = RetreatAndReenter(stageOrder[0]);
+                ItemCore[] ReadRewardBag(ushort character) => fixture.Query("""
+                    SELECT i.item_core FROM character_inventory_slots s
+                    JOIN character_inventory_items i ON i.item_uid=s.item_uid
+                    WHERE s.character_id=$p0 AND s.list_type IN (0,46) ORDER BY s.list_type,s.slot_index
+                    """, character).Select(row => JsonSerializer.Deserialize<ItemCore>((string)row[0])!).ToArray();
                 if (scenario is "hard" or "guide" or "normal-solo" or "hard-solo")
                 {
                     for (int step = 0; step < stageOrder.Length; step++)
                     {
                         int stage = stageOrder[step];
+                        var beforeReward = unlimited && stage == 4 ? peers.ToDictionary(peer => peer.Id, peer => ReadRewardBag(peer.Id)) : null;
                         if (stage == 4) clock.Advance(TimeSpan.FromMilliseconds(256780));
                         if (step == 1 && scenario is "hard" or "normal-solo")
                         {
@@ -322,9 +346,10 @@ internal static class EvildomWarTcpTests
                                         "三模式全员先收到1671成功态3，再收到1673，沿原窗口收尾而不改变奖励包序");
                                     var teamRewards = peers.Select(peer =>
                                     {
-                                        string json = (string)fixture.Query("SELECT reward_json FROM character_evildom_war_rewards WHERE character_id=$p0 AND delivered=1", peer.Id)[0][0];
+                                        string json = (string)fixture.Query("SELECT reward_json FROM character_evildom_war_rewards WHERE character_id=$p0 AND delivered=1 ORDER BY created_at DESC LIMIT 1", peer.Id)[0][0];
                                         var saved = JsonSerializer.Deserialize<EvildomWarRewardSnapshot>(json)!;
-                                        string paymentJson = (string)fixture.Query("SELECT payment_json FROM character_evildom_war_seats WHERE character_id=$p0", peer.Id)[0][0];
+                                        string paymentJson = (string)fixture.Query("SELECT payment_json FROM character_evildom_war_seats WHERE character_id=$p0 AND battle_id=$p1",
+                                            peer.Id, saved.Completion.BattleId.ToString("N"))[0][0];
                                         var payment = JsonSerializer.Deserialize<EvildomWarPayment>(paymentJson)!;
                                         return (Peer: peer, Slot: payment.Slot, Saved: saved);
                                     }).OrderBy(row => row.Slot).ToArray();
@@ -346,7 +371,8 @@ internal static class EvildomWarTcpTests
                                     {
                                         var peer = member.Peer;
                                         var peerPackets = killed[peers.IndexOf(peer)];
-                                        That(fixture.Query("SELECT count(*) FROM character_evildom_war_rewards WHERE character_id=$p0", peer.Id) is [[1L]] &&
+                                        That(fixture.Query("SELECT count(*) FROM character_evildom_war_rewards WHERE character_id=$p0", peer.Id)
+                                                is [[long rewardCount]] && rewardCount == entries &&
                                             fixture.Query("SELECT count(*) FROM mailbox_messages WHERE recipient_id=$p0 AND delivery_key LIKE 'evildom-war%'", peer.Id) is [[0L]] &&
                                             peerPackets.Any(packet => packet is { Kind: 0, Opcode: 14 }),
                                             "显示奖励之前每人独立回执已提交，翻牌奖励直接入包并下发14背包增量");
@@ -361,14 +387,23 @@ internal static class EvildomWarTcpTests
                                             "王座结算按是否通关实验室合并第1组符文原石（普通/引导9，困难15），不含第2组且护石逐格独立");
                                         That(peerPackets.Single(packet => packet.Opcode == 1673).Body.SequenceEqual(expected),
                                             "全员1673逐字节等于同一完整团队表，每槽每卡种物品数量均来自对应成员已提交奖励");
-                                        var bagItems = fixture.Query("""
-                                            SELECT i.item_core FROM character_inventory_slots s
-                                            JOIN character_inventory_items i ON i.item_uid=s.item_uid
-                                            WHERE s.character_id=$p0 AND s.list_type IN (0,46) ORDER BY s.list_type,s.slot_index
-                                            """, peer.Id).Select(row => JsonSerializer.Deserialize<ItemCore>((string)row[0])!).ToArray();
-                                        foreach (var expectedCore in saved.Items.Select(item => item.Core))
-                                            That(bagItems.Contains(expectedCore),
-                                                "直接入包持久化全部完整核心含护石孔色与符文原石，与冻结奖励逐件一致");
+                                        var bagItems = ReadRewardBag(peer.Id);
+                                        if (beforeReward is null)
+                                        {
+                                            foreach (var expectedCore in saved.Items.Select(item => item.Core))
+                                                That(bagItems.Contains(expectedCore),
+                                                    "直接入包持久化全部完整核心含护石孔色与符文原石，与冻结奖励逐件一致");
+                                        }
+                                        else
+                                        {
+                                            // 重复战役的原石可以叠入旧堆，按完整核心（叠堆数除外）比较本场真实增量。
+                                            static ItemCore CoreKey(ItemCore core) => core.IsStackable ? core with { Value = 1 } : core;
+                                            static int Units(ItemCore core) => core.IsStackable ? core.Count : 1;
+                                            foreach (var grant in saved.Items.Select(item => item.Core).GroupBy(CoreKey))
+                                                That(bagItems.Where(core => CoreKey(core) == grant.Key).Sum(Units) -
+                                                    beforeReward[peer.Id].Where(core => CoreKey(core) == grant.Key).Sum(Units) == grant.Sum(Units),
+                                                    "连续战役背包增量等于本场奖励，叠堆不漏发，独立护石保留原核心");
+                                        }
                                     }
                                 }
                                 That(killed.All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 38 })), "魔界正式怪物死亡逐成员提交后才广播");
@@ -450,7 +485,7 @@ internal static class EvildomWarTcpTests
                         That(rewardNotices == (stage == 4 ? 1 : 0), "王座必发且仅发一次1673，前置图不发");
                         foreach (var peer in peers)
                             That(fixture.Query("SELECT count(*) FROM character_evildom_war_rewards WHERE character_id=$p0", peer.Id)
-                                is [[long rewards]] && rewards == (stage == 4 ? 1 : 0), "前置图不发整场奖励，王座完成必须发奖");
+                                is [[long rewards]] && rewards == completedBattles + (stage == 4 ? 1 : 0), "前置图不发整场奖励，王座完成必须发奖");
                         if (lastDeath is not null)
                         {
                             string clearedAssets = fixture.Snapshot();
@@ -508,18 +543,21 @@ internal static class EvildomWarTcpTests
                         entered = All();
                         That(entered.All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 28 })), "后续结界及王座仍走正式全员入场");
                     }
-                    foreach (var peer in peers)
-                        That(fixture.Query("SELECT used FROM character_fatigue WHERE character_id=$p0", peer.Id) is [[30L]] &&
-                            fixture.Query("SELECT used FROM character_weekly_dungeon WHERE character_id=$p0 AND slot=7", peer.Id) is [[1L]] &&
-                            fixture.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=5428", peer.Id) is [[1L, 1L]],
-                            "同一战役五图仅计一次疲劳、日周次数及冒险团周统计");
+                    That(peers.All(HasBattleCharge), "同一战役五图仅计一次疲劳、日周次数及冒险团周统计");
+                    if (unlimited) completedBattles++;
                 }
             }
             finally { foreach (var peer in peers) peer.Dispose(); }
         }
-        GuideBindings(fixture, endpoints[41], resources, catalog);
-        GuideDirectory(fixture, endpoints[41], resources, catalog);
-        RoomExit(fixture, endpoints[41], resources);
+        if (unlimited)
+            That(completedBattles == 2 && fixture.Query("SELECT count(DISTINCT battle_id) FROM character_evildom_war_rewards WHERE delivered=1") is [[2L]],
+                "同一已耗尽日周额度的角色连续完成两场，产生两份已交付的独立奖励回执");
+        else
+        {
+            GuideBindings(fixture, endpoints[41], resources, catalog);
+            GuideDirectory(fixture, endpoints[41], resources, catalog);
+            RoomExit(fixture, endpoints[41], resources);
+        }
         Console.WriteLine($"PASS evildom war TCP {Count - before}");
     }
 

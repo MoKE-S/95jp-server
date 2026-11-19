@@ -34,7 +34,8 @@ namespace DfoServer.Infrastructure;
 internal static class ServerRuntime
 {
     // 超时空之战的世界地图次数显示用；PVF 缺这份表时不下发，解析失败照常报错。
-    static DungeonIncountCatalog? LoadIncounts(PvfArchive pvf) => pvf.Contains(DungeonIncountCatalog.Path) ? DungeonIncountCatalog.Load(pvf) : null;
+    static DungeonIncountCatalog? LoadIncounts(PvfArchive pvf, bool evildomWarUnlimited) =>
+        pvf.Contains(DungeonIncountCatalog.Path) ? DungeonIncountCatalog.Load(pvf, evildomWarUnlimited) : null;
 
     // 网吧身份默认关闭：缺少 pc-room.json 或未显式启用时为关；仅 pc-room.json 为 {"enabled":true} 时开启。
     internal static bool PremiumPcRoomDefault(string dataDirectory)
@@ -277,7 +278,9 @@ internal static class ServerRuntime
             Policy="Independent per processing operation; not original min/max scheduling" });
         var epicProductionProjection=new EpicProductionProjection(clock);
         var collectBoxProjection = new CollectBoxProjection(itemResources.CollectBoxes, clock);
-        var incounts = LoadIncounts(pvf);
+        var incounts = LoadIncounts(pvf, options.EvildomWarUnlimited);
+        if (incounts?.Find(5428) is { Unlimited: true })
+            log.Write("startup", new { Stage = "Evildom War entry quota", State = "complete", Unlimited = true });
         var ticketRewardLimits = incounts is null ? null : ClearRewardLimitCatalog.Load(pvf);
         var weaponSkinService = new InventorySkinStorageService(itemResources.Items, itemResources.Skins,
             itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock);

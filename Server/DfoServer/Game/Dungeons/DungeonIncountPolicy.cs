@@ -70,13 +70,17 @@ internal static class DungeonIncountPolicy
         new(storedPeriod.Day == now.Day ? stored.DailyUsed : 0, storedPeriod.Week == now.Week ? stored.WeeklyUsed : 0,
             storedPeriod.Day == now.Day ? stored.DailyExtra : 0, storedPeriod.Week == now.Week ? stored.WeeklyExtra : 0);
 
-    public static int DailyRemaining(DungeonIncountRow row, DungeonIncountUsage usage) => Math.Max(0, checked(row.Limit + usage.DailyExtra) - usage.DailyUsed);
+    // 不限模式保持客户端已有的正数额度展示，实际已用次数仍写原账本。
+    public static int DailyRemaining(DungeonIncountRow row, DungeonIncountUsage usage) =>
+        row.Unlimited ? row.Limit : Math.Max(0, checked(row.Limit + usage.DailyExtra) - usage.DailyUsed);
     // 无周上限（第二值 <=0）：第二个 u8 回填日剩余，使 min(+0x6C68,+0x6C7C) 仍等于日剩余。
     public static int WeeklyRemaining(DungeonIncountRow row, DungeonIncountUsage usage) =>
-        row.WeeklyLimit > 0 ? Math.Max(0, checked(row.WeeklyLimit + usage.WeeklyExtra) - usage.WeeklyUsed) : DailyRemaining(row, usage);
+        row.WeeklyLimit > 0
+            ? row.Unlimited ? row.WeeklyLimit : Math.Max(0, checked(row.WeeklyLimit + usage.WeeklyExtra) - usage.WeeklyUsed)
+            : DailyRemaining(row, usage);
 
     public static bool CanEnter(DungeonIncountRow row, DungeonIncountUsage usage) =>
-        DailyRemaining(row, usage) > 0 && WeeklyRemaining(row, usage) > 0;
+        row.Unlimited || (DailyRemaining(row, usage) > 0 && WeeklyRemaining(row, usage) > 0);
 
     // 同行每个副本一条 NOTI 550，剩余相同。
     public static IEnumerable<DungeonEnterCount> Views(DungeonIncountRow row, DungeonIncountUsage usage) =>

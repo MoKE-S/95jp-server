@@ -15,6 +15,7 @@ internal sealed record DungeonIncountRow(int ResetType, ImmutableArray<int> Dung
 {
     // 黎明裂缝复用角色日账本，并通过 1545 + 550 投影真实剩余。
     public bool HasCountNotification { get; init; } = true;
+    public bool Unlimited { get; init; }
     public int WeeklyLimit => Second;
     // 次数存储键：同行共用一份次数，取该行第一个副本编号（结构推断：客户端只为 n>1 的行建组，未见读者）。
     public int CountKey => Dungeons[0];
@@ -65,7 +66,7 @@ internal sealed class DungeonIncountCatalog
     // 进入 dungeon 时一起记账号次数的其它副本（[enter add incount dungeon index] 成对，去重、去自身）。
     public IEnumerable<int> Linked(int dungeon) => EnterAdd.Where(pair => pair.Entered == dungeon && pair.Linked != dungeon).Select(pair => pair.Linked).Distinct();
 
-    public static DungeonIncountCatalog Load(PvfArchive archive)
+    public static DungeonIncountCatalog Load(PvfArchive archive, bool evildomWarUnlimited = false)
     {
         var parsed = Parse(archive.ReadTokens(Path), archive.ResolveString);
         var available = archive.Contains("dungeon/dungeon.lst")
@@ -78,7 +79,11 @@ internal sealed class DungeonIncountCatalog
         if (parsed.Rows.Any(row => row.Dungeons.Contains(particular.CountKey)) || parsed.FindAccount(particular.CountKey) is not null ||
             parsed.SubOnClear.Contains(particular.CountKey))
             throw new InvalidDataException("魔界裂缝专表与通用次数、账号次数或通关计次冲突");
-        var catalog = new DungeonIncountCatalog(parsed.Rows, parsed.AccountRows, parsed.ResetInfo,
+        // 只覆盖已确认的魔界大战单独计次行，不改原始日周值或与其他玩法共享的行。
+        var rows = evildomWarUnlimited
+            ? parsed.Rows.Select(row => row.Dungeons is [5428] ? row with { Unlimited = true } : row).ToImmutableArray()
+            : parsed.Rows;
+        var catalog = new DungeonIncountCatalog(rows, parsed.AccountRows, parsed.ResetInfo,
             parsed.EnterAdd, parsed.SubOnClear, parsed.SpecialWeeklyResetDay)
             { DaybreakRows = daybreak, ParticularHellRow = particular, AvailableDungeons = available, SingleGroups = parsed.SingleGroups };
         if (!archive.Contains(DimensionDungeonCatalog.Path)) return catalog;
