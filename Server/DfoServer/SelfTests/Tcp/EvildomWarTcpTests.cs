@@ -69,18 +69,19 @@ internal static class EvildomWarTcpTests
         int completedBattles = 0;
         var fullRouteCoverage = new HashSet<(byte Mode, int Members, uint Dungeon)>();
         string[] scenarios = unlimited ? ["guide", "guide"] : ["training-solo", "normal-solo", "hard-solo", "hard-duo", "hard-chapel-duo", "normal-trio", "guide-overfull", "ticket-solo",
-            "no-party", "wrong-kind", "wrong-mode", "not-leader", "fatigue", "daily", "weekly", "rollback", "hard", "normal", "guide",
+            "no-party", "wrong-kind", "wrong-mode", "not-leader", "fatigue", "daily", "weekly", "rollback", "hard", "normal", "guide", "hard-esc-duo",
             "normal-duo-full", "normal-duo-hidden", "hard-duo-hidden", "guide-no-hidden"];
         foreach (string scenario in scenarios)
         {
+            bool escDuo = scenario == "hard-esc-duo";
             bool chapelDuo = scenario == "hard-chapel-duo";
             bool auditRoute = scenario is "normal-duo-full" or "normal-duo-hidden" or "hard-duo-hidden" or "guide-no-hidden" ||
                 !unlimited && (chapelDuo || scenario == "guide");
-            skipHidden = chapelDuo || scenario is "normal-duo-full" or "guide-no-hidden";
+            skipHidden = chapelDuo || escDuo || scenario is "normal-duo-full" or "guide-no-hidden";
             byte mode = scenario.StartsWith("normal", StringComparison.Ordinal) || scenario == "training-solo" ? (byte)0 :
                 scenario.StartsWith("guide", StringComparison.Ordinal) ? (byte)2 : (byte)1;
             int count = scenario switch { "normal-solo" or "training-solo" or "hard-solo" or "guide" or "ticket-solo" => 1,
-                "guide-no-hidden" => 1, "hard-duo" or "hard-chapel-duo" or "guide-overfull" or "normal-duo-full" or "normal-duo-hidden" or "hard-duo-hidden" => 2,
+                "guide-no-hidden" => 1, "hard-duo" or "hard-chapel-duo" or "hard-esc-duo" or "guide-overfull" or "normal-duo-full" or "normal-duo-hidden" or "hard-duo-hidden" => 2,
                 "normal-trio" => 3, _ => 4 };
             var peers = new List<TcpPeer>();
             try
@@ -188,7 +189,7 @@ internal static class EvildomWarTcpTests
                 var battleStartedAt = clock.GetUtcNow();
                 requester.Send(1652);
                 var started = All(requester);
-                bool accepted = auditRoute || scenario is "rollback" or "hard" or "normal" or "guide" or "training-solo" or
+                bool accepted = auditRoute || escDuo || scenario is "rollback" or "hard" or "normal" or "guide" or "training-solo" or
                     "normal-solo" or "hard-solo" or "hard-duo" or "hard-chapel-duo" or "normal-trio" or "ticket-solo";
                 That(started[peers.IndexOf(requester)].Any(packet => packet is { Kind: 1, Opcode: 1652 } && packet.Body.SequenceEqual(accepted ? new byte[] { 1 } : new byte[] { 0, 0, 0 })) &&
                     fixture.Snapshot() == assets, "1652资格拒绝或冻结战役，首次进图前不提前扣费: " + scenario);
@@ -205,7 +206,7 @@ internal static class EvildomWarTcpTests
                 int[] stageOrder = scenario == "hard-solo"
                     ? [..Enumerable.Range(0, 4).Where(index => info[15 + index * 7] < 2), 4]
                     : [0, 1, 2, 3, 4];
-                if (chapelDuo)
+                if (chapelDuo || escDuo)
                     stageOrder = stageOrder.OrderByDescending(index => U32(info, 10 + index * 7) == 5423).ToArray();
                 That(Enumerable.Range(0, 4).Select(i => info[15 + i * 7]).Order().SequenceEqual(new byte[] { 0, 1, 2, 3 }) && info[44] == 3 &&
                     started.All(rows => rows.Single(packet => packet is { Kind: 0, Opcode: 1671 }).Body.AsSpan(6).SequenceEqual(info.AsSpan(6))),
@@ -310,7 +311,7 @@ internal static class EvildomWarTcpTests
                     JOIN character_inventory_items i ON i.item_uid=s.item_uid
                     WHERE s.character_id=$p0 AND s.list_type IN (0,46) ORDER BY s.list_type,s.slot_index
                     """, character).Select(row => JsonSerializer.Deserialize<ItemCore>((string)row[0])!).ToArray();
-                if (auditRoute || scenario is "hard" or "guide" or "normal-solo" or "hard-solo")
+                if (auditRoute || escDuo || scenario is "hard" or "guide" or "normal-solo" or "hard-solo")
                 {
                     bool laboratoryCleared = false;
                     for (int step = 0; step < stageOrder.Length; step++)
@@ -341,7 +342,7 @@ internal static class EvildomWarTcpTests
                         if (auditRoute)
                             That(entered.All(rows => U32(rows.Single(packet => packet is { Kind: 0, Opcode: 28 }).Body, 0) == actualDungeon),
                                 "全员NOTI28安装同一个实际副本: " + scenario + "/" + actualDungeon);
-                        if (chapelDuo && step == 0)
+                        if ((chapelDuo || escDuo) && step == 0)
                             That(peers.Count == 2 && actualDungeon == 5423, "双人困难回归真实进入礼拜堂5423，不能被实验室替换");
                         That(actualDungeon == stageDungeon || stage < 4 && actualDungeon == catalog.HiddenDungeons.Single(row => row.Mode == mode).Id,
                             "28按冻结路线进入本模式真实副本，面板仍保留五图");
@@ -581,6 +582,37 @@ internal static class EvildomWarTcpTests
                                 That(waiting.All(rows => rows.All(packet => packet.Opcode is not (72 or 24))),
                                     "队员尚未提交结算时不能成功撤回全队，原Run仍能接收队员结算与后续重试");
                             }
+                        }
+                        if (escDuo)
+                        {
+                            var remaining = peers[1];
+                            const string seatSql = "SELECT battle_id FROM character_evildom_war_seats WHERE character_id=$p0";
+                            var original = fixture.Query(seatSql, remaining.Id).Single()[0];
+                            leader.Send(42);
+                            var left = All();
+                            That(left[0].Any(packet => packet is { Kind: 1, Opcode: 42, Body: [1] }) &&
+                                left[0].Any(packet => packet is { Kind: 0, Opcode: 24 }) &&
+                                left[1].Any(packet => packet is { Kind: 0, Opcode: 9 }) &&
+                                left[1].All(packet => packet.Opcode is not (42 or 24)),
+                                "双人困难结算后，Esc确认对应的空42只带请求者回城，仍在场的队员收到队伍状态");
+                            remaining.Send(42);
+                            var back = All(remaining)[1];
+                            That(back.Any(packet => packet is { Kind: 1, Opcode: 42, Body: [1] }) &&
+                                back.Any(packet => packet is { Kind: 0, Opcode: 24 }) &&
+                                Equals(fixture.Query(seatSql, remaining.Id).Single()[0], original),
+                                "未断线的剩余队员可自行返城，并保留原战役身份");
+                            uint next = U32(info, 10 + stageOrder[step + 1] * 7);
+                            remaining.Send(15, BitConverter.GetBytes(next));
+                            var opened = All(remaining)[1];
+                            That(opened.Any(packet => packet is { Kind: 0, Opcode: 27 }), "剩余队员可继续同一场的下一图");
+                            BinaryPrimitives.WriteUInt32LittleEndian(selection, next);
+                            remaining.Send(16, selection);
+                            var resumed = All(remaining)[1];
+                            That(resumed.Any(packet => packet is { Kind: 0, Opcode: 28 } && U32(packet.Body, 0) == next) &&
+                                resumed.Any(packet => packet is { Kind: 0, Opcode: 29 }) && HasBattleCharge(remaining),
+                                "原战役下一图真实入场且不额外收费");
+                            Console.WriteLine("PASS evildom two-player ESC native CMD42 after 5423; remaining peer returned and entered next map");
+                            break;
                         }
                         if (traceRetreat)
                         {
