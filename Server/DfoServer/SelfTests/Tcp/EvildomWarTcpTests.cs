@@ -58,24 +58,30 @@ internal static class EvildomWarTcpTests
         // 固定本组业务时钟，保留全队1671整包精确断言；实际发送跨秒不应改变同一战况的测试预期。
         var clock = new Inventory.DailyBoosterTestClock(unlimited
             ? new DateTimeOffset(2026, 11, 19, 8, 0, 0, TimeSpan.Zero) : DateTimeOffset.UtcNow);
-        bool chapelDuo = false;
+        bool skipHidden = false;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, unlimited ? "evildom-war-unlimited" : "evildom-war"), resources: resources, gm: true,
-            evildomHiddenDraw: bound => chapelDuo ? bound - 1 : 0, clock: clock);
+            evildomHiddenDraw: bound => skipHidden ? bound - 1 : 0, clock: clock);
         await fixture.StartAsync();
         That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "infinite-fatigue off", out var fatigueMode) &&
             fatigueMode == "OK {\"infiniteFatigue\":false}", "魔界大战资格与扣费回归显式关闭开发无限疲劳");
         var endpoints = ChannelTcpTests.Endpoints(fixture);
         int sequence = 0;
         int completedBattles = 0;
+        var fullRouteCoverage = new HashSet<(byte Mode, int Members, uint Dungeon)>();
         string[] scenarios = unlimited ? ["guide", "guide"] : ["training-solo", "normal-solo", "hard-solo", "hard-duo", "hard-chapel-duo", "normal-trio", "guide-overfull", "ticket-solo",
-            "no-party", "wrong-kind", "wrong-mode", "not-leader", "fatigue", "daily", "weekly", "rollback", "hard", "normal", "guide"];
+            "no-party", "wrong-kind", "wrong-mode", "not-leader", "fatigue", "daily", "weekly", "rollback", "hard", "normal", "guide",
+            "normal-duo-full", "normal-duo-hidden", "hard-duo-hidden", "guide-no-hidden"];
         foreach (string scenario in scenarios)
         {
-            chapelDuo = scenario == "hard-chapel-duo";
-            byte mode = scenario is "normal" or "normal-solo" or "normal-trio" or "training-solo" ? (byte)0 :
-                scenario is "guide" or "guide-overfull" ? (byte)2 : (byte)1;
+            bool chapelDuo = scenario == "hard-chapel-duo";
+            bool auditRoute = scenario is "normal-duo-full" or "normal-duo-hidden" or "hard-duo-hidden" or "guide-no-hidden" ||
+                !unlimited && (chapelDuo || scenario == "guide");
+            skipHidden = chapelDuo || scenario is "normal-duo-full" or "guide-no-hidden";
+            byte mode = scenario.StartsWith("normal", StringComparison.Ordinal) || scenario == "training-solo" ? (byte)0 :
+                scenario.StartsWith("guide", StringComparison.Ordinal) ? (byte)2 : (byte)1;
             int count = scenario switch { "normal-solo" or "training-solo" or "hard-solo" or "guide" or "ticket-solo" => 1,
-                "hard-duo" or "hard-chapel-duo" or "guide-overfull" => 2, "normal-trio" => 3, _ => 4 };
+                "guide-no-hidden" => 1, "hard-duo" or "hard-chapel-duo" or "guide-overfull" or "normal-duo-full" or "normal-duo-hidden" or "hard-duo-hidden" => 2,
+                "normal-trio" => 3, _ => 4 };
             var peers = new List<TcpPeer>();
             try
             {
@@ -182,7 +188,7 @@ internal static class EvildomWarTcpTests
                 var battleStartedAt = clock.GetUtcNow();
                 requester.Send(1652);
                 var started = All(requester);
-                bool accepted = scenario is "rollback" or "hard" or "normal" or "guide" or "training-solo" or
+                bool accepted = auditRoute || scenario is "rollback" or "hard" or "normal" or "guide" or "training-solo" or
                     "normal-solo" or "hard-solo" or "hard-duo" or "hard-chapel-duo" or "normal-trio" or "ticket-solo";
                 That(started[peers.IndexOf(requester)].Any(packet => packet is { Kind: 1, Opcode: 1652 } && packet.Body.SequenceEqual(accepted ? new byte[] { 1 } : new byte[] { 0, 0, 0 })) &&
                     fixture.Snapshot() == assets, "1652资格拒绝或冻结战役，首次进图前不提前扣费: " + scenario);
@@ -304,8 +310,9 @@ internal static class EvildomWarTcpTests
                     JOIN character_inventory_items i ON i.item_uid=s.item_uid
                     WHERE s.character_id=$p0 AND s.list_type IN (0,46) ORDER BY s.list_type,s.slot_index
                     """, character).Select(row => JsonSerializer.Deserialize<ItemCore>((string)row[0])!).ToArray();
-                if (chapelDuo || scenario is "hard" or "guide" or "normal-solo" or "hard-solo")
+                if (auditRoute || scenario is "hard" or "guide" or "normal-solo" or "hard-solo")
                 {
+                    bool laboratoryCleared = false;
                     for (int step = 0; step < stageOrder.Length; step++)
                     {
                         int stage = stageOrder[step];
@@ -322,6 +329,9 @@ internal static class EvildomWarTcpTests
                         uint actualDungeon = U32(stageEntry, 0);
                         var maze = SelfTestCatalogs.Dungeons(resources.Archive).Get(checked((int)actualDungeon)).Mazes[stageEntry[7]];
                         bool chapel = actualDungeon is 5417 or 5423 or 5437;
+                        if (auditRoute)
+                            That(entered.All(rows => U32(rows.Single(packet => packet is { Kind: 0, Opcode: 28 }).Body, 0) == actualDungeon),
+                                "全员NOTI28安装同一个实际副本: " + scenario + "/" + actualDungeon);
                         if (chapelDuo && step == 0)
                             That(peers.Count == 2 && actualDungeon == 5423, "双人困难回归真实进入礼拜堂5423，不能被实验室替换");
                         That(actualDungeon == stageDungeon || stage < 4 && actualDungeon == catalog.HiddenDungeons.Single(row => row.Mode == mode).Id,
@@ -390,7 +400,9 @@ internal static class EvildomWarTcpTests
                                         That(saved.Rule == EvildomWarRewardPolicy.Rule &&
                                             saved.Reward.Items.All(row => row.Group != 2) &&
                                             saved.Reward.Items.Where(row => row.Group == 0 && resources.ItemResources.Items.Get(row.ItemId).Kind == ItemKind.Talisman).All(row => row.Count == 1) &&
-                                            saved.Reward.Items.Single(row => row.Group == 1) == new EvildomWarRewardItem(1, 10310786, mode == 1 ? 15 : 9),
+                                            (laboratoryCleared ? saved.Reward.Items.Where(row => row.Group == 1)
+                                                .SequenceEqual([new EvildomWarRewardItem(1, 10310786, mode == 1 ? 15 : 9)]) :
+                                                saved.Reward.Items.All(row => row.Group != 1)),
                                             "王座结算按是否通关实验室合并第1组符文原石（普通/引导9，困难15），不含第2组且护石逐格独立");
                                         That(peerPackets.Single(packet => packet.Opcode == 1673).Body.SequenceEqual(expected),
                                             "全员1673逐字节等于同一完整团队表，每槽每卡种物品数量均来自对应成员已提交奖励");
@@ -481,6 +493,7 @@ internal static class EvildomWarTcpTests
                                 leader.Send(39, passive);
                                 var cleared = All();
                                 completed = cleared[0].Single(packet => packet is { Kind: 0, Opcode: 1671 }).Body;
+                                laboratoryCleared |= actualDungeon != stageDungeon;
                                 That(cleared.All(rows => rows.Count(packet => packet is { Kind: 0, Opcode: 1671 }) == 1 &&
                                         !rows.Any(packet => packet.Opcode is 99 or 1673)) && completed[16 + stage * 7] == 2 &&
                                     peers.All(peer => fixture.Query("SELECT count(*) FROM mailbox_messages WHERE recipient_id=$p0 AND delivery_key LIKE 'evildom-war%'", peer.Id) is [[0L]]),
@@ -538,13 +551,20 @@ internal static class EvildomWarTcpTests
                         foreach (var peer in peers)
                         {
                             peer.Send(46, DungeonSettlementProtocolTests.Report(peers.Select(member => (member.Id, (byte)99)).ToArray()));
-                            That(All(peer)[peers.IndexOf(peer)].Any(packet => packet is { Kind: 0, Opcode: 34 }), "战役前置图复用真实角色结算后允许返回");
+                            var settlement = All(peer);
+                            That(settlement[peers.IndexOf(peer)].Count(packet => packet is { Kind: 0, Opcode: 34 }) == 1,
+                                "战役各角色仅收到自己的单次结算: " + scenario + "/" + actualDungeon);
                             // 原著小图没有普通白图翻牌；发35会让客户端开翻牌层，撤退与再选图都被结算阶段挡住。
-                            That(All(peer)[peers.IndexOf(peer)].All(packet => packet.Opcode != 35), "魔界小图不发普通白图通关翻牌35");
+                            That(settlement.All(rows => rows.All(packet => packet is not { Kind: 0, Opcode: 35 })), "魔界战役不发普通白图通关翻牌35");
                         }
                         leader.Send(72, [1, 2]);
                         That(All().All(rows => rows.Any(packet => packet is { Kind: 1, Opcode: 72, Body: [1, 1, 2] }) &&
                             rows.Any(packet => packet is { Kind: 0, Opcode: 24 })), "魔界全队结算返回等待区保持原战役");
+                        if (auditRoute)
+                        {
+                            fullRouteCoverage.Add((mode, peers.Count, actualDungeon));
+                            Console.WriteLine($"PASS evildom map scenario={scenario} mode={mode} members={peers.Count} dungeon={actualDungeon}");
+                        }
                         if (scenario is "normal-solo" or "hard" && stage == 0)
                         {
                             int reconnectIndex = scenario == "normal-solo" ? 0 : 2;
@@ -584,14 +604,21 @@ internal static class EvildomWarTcpTests
                             That(entered.All(rows => rows.Single(packet => packet is { Kind: 0, Opcode: 28 }) is { Body: var body } &&
                                 U32(body, 0) == nextDungeon && rows.Any(packet => packet is { Kind: 0, Opcode: 29 })),
                                 "双人困难礼拜堂结算撤退后均进入同一战役的下一张真实地图");
-                            break;
                         }
                     }
+                    if (auditRoute)
+                        That(laboratoryCleared == !skipHidden, "固定抽样的本场是否实际清过隐藏实验室: " + scenario);
                     That(peers.All(HasBattleCharge), "同一战役各图只计一次疲劳、日周次数及冒险团周统计");
                     if (unlimited) completedBattles++;
                 }
             }
             finally { foreach (var peer in peers) peer.Dispose(); }
+        }
+        if (!unlimited)
+        {
+            var expectedCoverage = catalog.Dungeons.Select(row => (row.Mode, row.Mode == 2 ? 1 : 2, (uint)row.Id))
+                .Concat(catalog.HiddenDungeons.Select(row => (row.Mode, row.Mode == 2 ? 1 : 2, (uint)row.Id)));
+            That(fullRouteCoverage.SetEquals(expectedCoverage), "三种战役的十八张实际DGN均须通关、结算及撤退，不以面板图号代替隐藏图");
         }
         if (unlimited)
             That(completedBattles == 2 && fixture.Query("SELECT count(DISTINCT battle_id) FROM character_evildom_war_rewards WHERE delivered=1") is [[2L]],
