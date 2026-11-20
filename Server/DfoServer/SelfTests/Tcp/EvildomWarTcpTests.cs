@@ -329,6 +329,15 @@ internal static class EvildomWarTcpTests
                         uint actualDungeon = U32(stageEntry, 0);
                         var maze = SelfTestCatalogs.Dungeons(resources.Archive).Get(checked((int)actualDungeon)).Mazes[stageEntry[7]];
                         bool chapel = actualDungeon is 5417 or 5423 or 5437;
+                        bool traceRetreat = auditRoute && peers.Count == 2 && actualDungeon is 5419 or 5421 or 5423 or 5424 or 5427;
+                        void TraceRetreat(string point, WirePacket[][] packets)
+                        {
+                            if (!traceRetreat) return;
+                            var stages = packets.Select(rows => string.Join(',', rows
+                                .Where(packet => packet is { Opcode: 3 or 9 or 24 or 31 or 34 or 35 or 46 or 72 or 115 or 261 or 1671 })
+                                .Select(packet => $"{packet.Kind}:{packet.Opcode}/{packet.Body.Length}")));
+                            Console.WriteLine($"evildom retreat scenario={scenario} dungeon={actualDungeon} {point} p1/p2={string.Join('|', stages)}");
+                        }
                         if (auditRoute)
                             That(entered.All(rows => U32(rows.Single(packet => packet is { Kind: 0, Opcode: 28 }).Body, 0) == actualDungeon),
                                 "全员NOTI28安装同一个实际副本: " + scenario + "/" + actualDungeon);
@@ -452,6 +461,7 @@ internal static class EvildomWarTcpTests
                                 if (changed[0] is not null)
                                 {
                                     completed = changed[0]!;
+                                    TraceRetreat("clear", killed);
                                     bool sealsCleared = stageOrder.Take(step + 1).Count(index => index < 4 && info[15 + index * 7] < 2) == 2;
                                     That(changed.All(body => body is not null && body.AsSpan().SequenceEqual(completed)) &&
                                         completed[0] == (stage == 4 ? 3 : 2) && completed[1] == mode && U32(completed, 6) == 5 &&
@@ -492,6 +502,7 @@ internal static class EvildomWarTcpTests
                                 }
                                 leader.Send(39, passive);
                                 var cleared = All();
+                                TraceRetreat("clear", cleared);
                                 completed = cleared[0].Single(packet => packet is { Kind: 0, Opcode: 1671 }).Body;
                                 laboratoryCleared |= actualDungeon != stageDungeon;
                                 That(cleared.All(rows => rows.Count(packet => packet is { Kind: 0, Opcode: 1671 }) == 1 &&
@@ -552,14 +563,39 @@ internal static class EvildomWarTcpTests
                         {
                             peer.Send(46, DungeonSettlementProtocolTests.Report(peers.Select(member => (member.Id, (byte)99)).ToArray()));
                             var settlement = All(peer);
+                            TraceRetreat(peer == leader ? "settled-p1" : "settled-p2", settlement);
                             That(settlement[peers.IndexOf(peer)].Count(packet => packet is { Kind: 0, Opcode: 34 }) == 1,
                                 "战役各角色仅收到自己的单次结算: " + scenario + "/" + actualDungeon);
                             // 原著小图没有普通白图翻牌；发35会让客户端开翻牌层，撤退与再选图都被结算阶段挡住。
                             That(settlement.All(rows => rows.All(packet => packet is not { Kind: 0, Opcode: 35 })), "魔界战役不发普通白图通关翻牌35");
+                            if (traceRetreat && peer == leader)
+                            {
+                                leader.Send(72, [2, 2]);
+                                var focus = All();
+                                TraceRetreat("focus-p1", focus);
+                                That(focus[0].Any(packet => packet is { Kind: 1, Opcode: 72, Body: [1, 2, 2] }) &&
+                                    focus[1].All(packet => packet is not { Kind: 1, Opcode: 72 }), "仅已结算的队长收到自己的焦点确认");
+                                leader.Send(72, [1, 2]);
+                                var waiting = All();
+                                TraceRetreat("return-before-p2-settled", waiting);
+                                That(waiting.All(rows => rows.All(packet => packet.Opcode is not (72 or 24))),
+                                    "队员尚未提交结算时不能成功撤回全队，原Run仍能接收队员结算与后续重试");
+                            }
+                        }
+                        if (traceRetreat)
+                        {
+                            peers[1].Send(72, [1, 2]);
+                            var follower = All(peers[1]);
+                            TraceRetreat("follower-return", follower);
+                            That(follower.All(rows => rows.All(packet => packet.Opcode is not (72 or 24))), "非队长提交不能撤回全队");
                         }
                         leader.Send(72, [1, 2]);
-                        That(All().All(rows => rows.Any(packet => packet is { Kind: 1, Opcode: 72, Body: [1, 1, 2] }) &&
-                            rows.Any(packet => packet is { Kind: 0, Opcode: 24 })), "魔界全队结算返回等待区保持原战役");
+                        var returned = All();
+                        TraceRetreat("leader-return", returned);
+                        That(returned.All(rows => rows.Any(packet => packet is { Kind: 1, Opcode: 72, Body: [1, 1, 2] }) &&
+                            rows.Any(packet => packet is { Kind: 0, Opcode: 24 }) &&
+                            Array.FindIndex(rows, packet => packet is { Kind: 1, Opcode: 72 }) <
+                            Array.FindIndex(rows, packet => packet is { Kind: 0, Opcode: 24 })), "魔界全队先收到撤退确认，再返回等待区，保留原战役");
                         if (auditRoute)
                         {
                             fullRouteCoverage.Add((mode, peers.Count, actualDungeon));
