@@ -100,8 +100,10 @@ internal static class EvildomWarRewardBatchTests
                 {
                     const uint target = 109049760;
                     string fingerprint = new('C', 64);
+                    bool deferLast = false;
                     PartyDungeonNotice[] ReportChapelObject() => instance.ObservePassive(sessions[0], target, fingerprint,
-                        member => member.ObserveFormalPassiveDeath(target, true, fingerprint, rooms));
+                        member => deferLast && ReferenceEquals(member, sessions[^1]) ? null :
+                            member.ObserveFormalPassiveDeath(target, true, fingerprint, rooms));
                     byte StageState() => battle.View.Dungeons.Single(row => row.Id == dungeon).State;
                     long SceneReceipts(GameSession member) => Scalar("SELECT count(*) FROM character_dungeon_scene_clear_receipts WHERE character_id=$id",
                         member.Selected!.Id);
@@ -111,6 +113,11 @@ internal static class EvildomWarRewardBatchTests
                     Reject<SqliteException>(() => ReportChapelObject(), "礼拜堂最后成员物件提交失败不完成全队战况");
                     That(StageState() == 1 && SceneReceipts(sessions[^1]) == 0, "未提交的原成员仍无清图回执");
                     Sql("DROP TRIGGER reject_chapel_clear");
+                    deferLast = true;
+                    That(ReportChapelObject().Length == 0 && StageState() == 1 &&
+                        sessions.Take(sessions.Count - 1).All(member => SceneReceipts(member) == 1) && SceneReceipts(sessions[^1]) == 0,
+                        "末成员暂未提交时，不向部分队员发布清图，也不消费原报告");
+                    deferLast = false;
                     That(ReportChapelObject().Count(notice => notice.Kind == PartyDungeonNoticeKind.EvildomWarUpdated) == sessions.Count &&
                         StageState() == 2 && battle.HiddenCompletion is null && sessions.All(member => SceneReceipts(member) == 1),
                         "重试补齐原成员事务，普通礼拜堂完成但不登记实验室奖励资格");

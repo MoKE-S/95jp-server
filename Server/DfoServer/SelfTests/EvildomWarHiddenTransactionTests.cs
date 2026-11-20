@@ -108,8 +108,17 @@ internal static class EvildomWarHiddenTransactionTests
                 That(target is { Type: "destroy object", Count: 1 } && battle.View.Dungeons[hiddenIndex].State == 1 &&
                     sessions.All(session => session.Phase == SessionPhase.Dungeon), "真实物件缺失时仍在战斗且不开放结算");
                 string fingerprint = new('A', 64);
+                bool deferLast = count > 1;
                 PartyDungeonNotice[] Observe() => instance.ObservePassive(sessions[0], (uint)target.TargetId, fingerprint,
-                    session => session.ObserveFormalPassiveDeath((uint)target.TargetId, true, fingerprint, rooms));
+                    session => deferLast && ReferenceEquals(session, sessions[^1]) ? null :
+                        session.ObserveFormalPassiveDeath((uint)target.TargetId, true, fingerprint, rooms));
+                if (deferLast)
+                {
+                    That(Observe().Length == 0 && battle.View.Dungeons[hiddenIndex].State == 1 &&
+                        Scalar("SELECT count(*) FROM character_dungeon_scene_clear_receipts") == count - 1,
+                        "实验室末成员暂拒绝只保留已提交回执，不发布部分清图");
+                    deferLast = false;
+                }
                 Sql($"CREATE TRIGGER reject_hidden_clear AFTER INSERT ON character_dungeon_scene_clear_receipts WHEN NEW.character_id={sessions[^1].Selected!.Id} BEGIN SELECT RAISE(ABORT,'hidden clear rollback'); END");
                 Reject<SqliteException>(() => Observe(), "最后成员物件事务失败不提前推进全队战况");
                 That(battle.View.Dungeons[hiddenIndex].State == 1, "部分成员物件事实不能完成原面板图");
@@ -122,9 +131,11 @@ internal static class EvildomWarHiddenTransactionTests
                 Sql("DROP TRIGGER reject_hidden_checkpoint");
                 var completed = Observe();
                 That(completed.Count(notice => notice.Kind == PartyDungeonNoticeKind.EvildomWarUpdated) == count &&
+                    completed.Count(notice => notice.Kind == PartyDungeonNoticeKind.Passive) == count &&
+                    completed.Take(count).All(notice => notice.Kind == PartyDungeonNoticeKind.Passive) &&
                     battle.View.Dungeons[hiddenIndex].State == 2 && battle.View.Dungeons[^1].State == 3 &&
                     sessions.All(session => session.CurrentFormalDungeonScene()!.Entry.DungeonId == hidden.Dungeon &&
-                        session.Phase == SessionPhase.Settlement), "物件重试只推进原前置图一次，真实Run可结算且王座仍封锁");
+                        session.Phase == SessionPhase.Settlement), "战况重试保留并发布全员原结算许可，只推进一次且王座仍封锁");
                 long revision = battle.View.Revision;
                 That(Observe().Count(notice => notice.Kind == PartyDungeonNoticeKind.EvildomWarUpdated) == count &&
                     battle.View.Revision == revision && Scalar("SELECT count(*) FROM character_dungeon_scene_clear_receipts") == count &&
