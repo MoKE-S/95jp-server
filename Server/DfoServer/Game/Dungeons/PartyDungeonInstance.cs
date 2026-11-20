@@ -317,7 +317,10 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         bool tremor = scene.Entry.RaidEntry is { Kind: DfoServer.Game.Raids.RaidKind.Anton, Phase: 0 } &&
             scene.Entry.DungeonId is 212 or 214;
         bool energy = current.Any(member => member.Actor.Session.IsLukeEnergyDungeon);
-        bool requireAll = energy || tremor;
+        bool evildomTerminal = scene.Entry.EvildomWarMode is not null && scene.Entry.IsTerminalMap(scene.Snapshot.CurrentMap) &&
+            scene.Entry.Maze.ClearConditions is [{ Type: "destroy object", Count: 1 } terminal] && terminal.TargetId == template &&
+            (scene.Entry.IsEvildomWarHidden || scene.Entry.EvildomWarChapelClearTarget == terminal.TargetId);
+        bool requireAll = energy || tremor || evildomTerminal;
         if (tremor && (loaded.Count != 0 || !current.Any(member => member.Slot == Leader && ReferenceEquals(member.Actor.Session, reporter)) ||
             current.Any(member => member.Actor.Session.CurrentFormalDungeonScene() is not { } own ||
                 own.Snapshot.CurrentMap != scene.Snapshot.CurrentMap || own.Snapshot.Identity.InstanceId != Id))) return [];
@@ -342,11 +345,12 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
             if (!pending.Completed.ContainsKey(id))
             {
                 var receipt = pending.Observe(member.Actor.Session);
-                // 能源图必须全员持久化；SQL失败保留已提交成员，重放只补剩余事务。
+                // 终末报告必须等全员提交；暂未完成的成员不计入回执，重放只补剩余事务。
                 if (!requireAll || receipt is not null) pending.Completed.Add(id, receipt);
             }
         }
-        if (requireAll && pending.Completed.Count != current.Length)
+        if (requireAll && (evildomTerminal ? current.Any(member => !pending.Completed.ContainsKey(member.Actor.Character.Id)) :
+                pending.Completed.Count != current.Length))
         {
             // 无成员提交的非法报告不得占住事件；部分提交仍保留原候选供重放补齐。
             if (pending.Completed.Count == 0) pendingScene = null;
@@ -355,14 +359,16 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         var notices = current.Where(m => pending.Completed[m.Actor.Character.Id] is not null).Select(m =>
             new PartyDungeonNotice(PartyDungeonNoticeKind.Passive,m,current,m.Actor.Session.CurrentFormalDungeonScene(),
                 QuestScene: pending.Completed[m.Actor.Character.Id])).ToArray();
+        var completed = new List<PartyDungeonNotice>(notices);
+        // 魔界战况保存失败时保留原结算通知，重试不重复提交个人回执。
+        if (evildomTerminal) AppendBattleNotices(current, completed);
         if (notices.Length > 0)
         {
             scenes.Add(key);
             if (sequenced) sceneReports[reportKey] = ordinal+1;
         }
         pendingScene = null;
-        var completed = new List<PartyDungeonNotice>(notices);
-        AppendBattleNotices(current, completed);
+        if (!evildomTerminal) AppendBattleNotices(current, completed);
         return completed.ToArray();
     });
 

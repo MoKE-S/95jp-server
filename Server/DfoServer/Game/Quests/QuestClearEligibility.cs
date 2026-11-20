@@ -86,7 +86,8 @@ internal static class QuestClearEligibility
             (entry.QuestId == 0 ? entry.ActiveQuestSlot == byte.MaxValue && entry.QuestAcceptanceId == Guid.Empty :
                 entry.QuestId < 30000 && entry.ActiveQuestSlot <= 29 && entry.QuestAcceptanceId != Guid.Empty &&
                 entry.QuestAcceptances.Any(row => row.QuestId == entry.QuestId && row.Slot == entry.ActiveQuestSlot && row.AcceptanceId == entry.QuestAcceptanceId)) &&
-            (entry.IsEvildomWarHidden && entry.PartyRoute is not null && entry.QuestId == 0 && entry.RouteQuestId == 0 ||
+            ((entry.IsEvildomWarHidden || entry.EvildomWarChapelClearTarget == scene.TemplateId) &&
+                entry.PartyRoute is not null && entry.QuestId == 0 && entry.RouteQuestId == 0 ||
              run.IsAntonTremor && entry.QuestId == 0 && entry.RouteQuestId == 0 && scene.TemplateId == 15467 ||
              entry.RaidEntry is { Kind: DfoServer.Game.Raids.RaidKind.Luke, Phase: 1 } && entry.QuestId == 0 &&
              entry.RouteQuestId == 0 && clear?.ClearMap is { } energyMap && entry.LukeEnergyObject?.MatchesEnergy(

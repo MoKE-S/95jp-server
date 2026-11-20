@@ -1005,7 +1005,17 @@ internal sealed partial class GameSession
         var route = new DungeonFixedRoute(Array.AsReadOnly(plans.ToArray()),
             Array.AsReadOnly(topology.Links!.Select(link => new DungeonRouteConnection(link.First, link.Second)).ToArray()));
         // 原生clear condition/destroy object独立发送39，不要求OBJ另声明quest type。
-        if (entry.Maze.ClearConditions is [{ Type: "destroy object", Count: 1 } condition] && questCatalog is not null &&
+        if (entry.EvildomWarChapelClearTarget is { } chapelTarget)
+        {
+            if (questCatalog is null || entry.Maze.ClearConditions is not [{ Type: "destroy object", Count: 1 } chapel] ||
+                chapel.TargetId != chapelTarget ||
+                plans.Sum(plan => plan.Room.PassiveObjects.Count(source => source.ObjectId == chapelTarget)) != 1 ||
+                !plans.Any(plan => entry.IsTerminalMap(plan.Room.Map) &&
+                    plan.Room.PassiveObjects.Any(source => source.ObjectId == chapelTarget)))
+                return RejectFormal("evildom-chapel-clear-source-unavailable");
+            route = route with { PassiveClearTarget = chapelTarget };
+        }
+        else if (entry.Maze.ClearConditions is [{ Type: "destroy object", Count: 1 } condition] && questCatalog is not null &&
             (entry.IsEvildomWarHidden || entry.RaidEntry is { Kind: DfoServer.Game.Raids.RaidKind.Anton, Phase: 0 } &&
                 entry.DungeonId is 212 or 214 && condition.TargetId == 15467 ||
              entry.RaidEntry is { Kind: DfoServer.Game.Raids.RaidKind.Luke, Phase: 1 } &&
