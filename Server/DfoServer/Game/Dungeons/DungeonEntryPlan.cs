@@ -70,6 +70,12 @@ internal sealed record DungeonEntryPlan(
     // 仅由当前战役冻结路线审核后设置，允许无任务接取的真实物件终末。
     public bool IsEvildomWarHidden { get; init; }
     public byte? EvildomWarMode { get; init; }
+    internal int? EvildomWarChapelClearTarget => (EvildomWarMode, DungeonId) switch
+    {
+        (0, 5417) or (1, 5423) => 109049760,
+        (2, 5437) => 109050930,
+        _ => null
+    };
     public (byte Job, byte Grow, byte Level)? EvildomWarProfession { get; init; }
     // 正式普通卢克准入冻结；组队共用入场日，但进度与源怪日资格仍按角色独立。
     public int? OrdinaryLukeDay { get; init; }

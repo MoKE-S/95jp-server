@@ -96,6 +96,29 @@ internal static class EvildomWarRewardBatchTests
                     That(instance.Move(sessions[0], checked((byte)destination.X), checked((byte)destination.Y), 0).Length == 3,
                         "三人沿原迷宫连接真实过房");
                 }
+                if (entry.DungeonId == 5417)
+                {
+                    const uint target = 109049760;
+                    string fingerprint = new('C', 64);
+                    PartyDungeonNotice[] ReportChapelObject() => instance.ObservePassive(sessions[0], target, fingerprint,
+                        member => member.ObserveFormalPassiveDeath(target, true, fingerprint, rooms));
+                    byte StageState() => battle.View.Dungeons.Single(row => row.Id == dungeon).State;
+                    long SceneReceipts(GameSession member) => Scalar("SELECT count(*) FROM character_dungeon_scene_clear_receipts WHERE character_id=$id",
+                        member.Selected!.Id);
+                    That(StageState() == 1 && sessions.All(member => member.Phase == SessionPhase.Dungeon && SceneReceipts(member) == 0),
+                        "普通礼拜堂杀完Boss仍等原物件，没有清图回执");
+                    Sql($"CREATE TRIGGER reject_chapel_clear AFTER INSERT ON character_dungeon_scene_clear_receipts WHEN NEW.character_id={sessions[^1].Selected!.Id} BEGIN SELECT RAISE(ABORT,'chapel clear rollback'); END");
+                    Reject<SqliteException>(() => ReportChapelObject(), "礼拜堂最后成员物件提交失败不完成全队战况");
+                    That(StageState() == 1 && SceneReceipts(sessions[^1]) == 0, "未提交的原成员仍无清图回执");
+                    Sql("DROP TRIGGER reject_chapel_clear");
+                    That(ReportChapelObject().Count(notice => notice.Kind == PartyDungeonNoticeKind.EvildomWarUpdated) == sessions.Count &&
+                        StageState() == 2 && battle.HiddenCompletion is null && sessions.All(member => SceneReceipts(member) == 1),
+                        "重试补齐原成员事务，普通礼拜堂完成但不登记实验室奖励资格");
+                    long revision = battle.View.Revision;
+                    ReportChapelObject();
+                    That(battle.View.Revision == revision && sessions.All(member => SceneReceipts(member) == 1),
+                        "重复礼拜堂报告不推进战况或新增清图回执");
+                }
                 That(sessions.All(member => member.CurrentFormalDungeonScene()!.Snapshot.Phase == SinglePlayerDungeonPhase.Settlement),
                     "每人原Run均到达真实终点结算状态");
                 if (stage == 4) break;
