@@ -1,6 +1,7 @@
 using System.Data.Common;
 using DfoServer.Game.Mailbox;
 using DfoServer.Game.Raids;
+using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
 
@@ -39,11 +40,16 @@ internal sealed partial class CharacterRepository : IRaidFailureRefundStore
             if (state == 1)
             {
                 // 新开战放弃的旧行不能补退；仅回放原邮件，或接续安徒恩已提交的阶段超时。
-                command.CommandText = """
+                const string phase0 = "json_extract(phase0_receipt,'$.Reason')";
+                const string phase1 = "json_extract(phase1_receipt,'$.Reason')";
+                string timeout = db is SqliteConnection
+                    ? $"{phase0}='phase-timeout' OR {phase1}='phase-timeout'"
+                    : $"BINARY JSON_UNQUOTE({phase0})='phase-timeout' OR BINARY JSON_UNQUOTE({phase1})='phase-timeout'";
+                command.CommandText = $"""
                     SELECT EXISTS(SELECT 1 FROM mailbox_messages WHERE delivery_key=@key AND recipient_id=@id AND recipient_account=@account)
                       OR EXISTS(SELECT 1 FROM character_raid_runs WHERE character_id=@id AND account=@account
                         AND instance_id=@instance AND raid_type=0 AND source=@source AND admitted_at=@admitted
-                        AND (json_extract(phase0_receipt,'$.Reason')='phase-timeout' OR json_extract(phase1_receipt,'$.Reason')='phase-timeout'))
+                        AND ({timeout}))
                     """;
                 if (Convert.ToInt32(command.ExecuteScalar()) == 0) continue;
             }

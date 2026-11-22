@@ -21,8 +21,9 @@ internal sealed partial class CharacterRepository
             if (reset.Count == 0) return rows;
             using var query = db.CreateCommand();
             query.Transaction = transaction;
-            query.CommandText = """
-                SELECT a.attachment_id,a.item_uid,a.mail_id,i.item_core,CAST(json_extract(i.item_core,'$.ItemId') AS INTEGER)
+            string integer = db is SqliteConnection ? "INTEGER" : "SIGNED";
+            query.CommandText = $"""
+                SELECT a.attachment_id,a.item_uid,a.mail_id,i.item_core,CAST(json_extract(i.item_core,'$.ItemId') AS {integer})
                 FROM mailbox_attachments a JOIN mailbox_messages m USING(mail_id)
                 JOIN character_inventory_items i USING(item_uid)
                 WHERE m.recipient_id=@id AND m.recipient_account=@account AND a.claimed=0

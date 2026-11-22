@@ -97,7 +97,7 @@ internal sealed partial class CharacterRepository
             SELECT EXISTS(SELECT 1 FROM characters WHERE account=@account AND
               (stamina_until>0 OR id IN (SELECT character_id FROM character_fatigue WHERE account=@account AND maximum=@base)))
             """;
-        if (query.ExecuteScalar() is 0L) return;
+        if (Convert.ToInt32(query.ExecuteScalar()) == 0) return;
         query.CommandText = """
             UPDATE characters SET revision=revision+1,stamina_until=0
               WHERE account=@account AND (@committed IS NULL OR id<>@committed) AND

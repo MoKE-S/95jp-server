@@ -78,7 +78,13 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
             { eligible = false; reason = "phase-participation"; }
             if (eligible)
             {
-                command.CommandText = $"SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND instance_id<>@instance AND reward_epoch=@rewardEpoch AND json_extract({prefix}_receipt,'$.Eligible')=1 AND json_extract({prefix}_receipt,'$.Week')=@week";
+                // SQLite 提取标量后按类型比较；MariaDB 不得把带引号的数字计入资格。
+                string eligibleValue = $"json_extract({prefix}_receipt,'$.Eligible')";
+                string weekValue = $"json_extract({prefix}_receipt,'$.Week')";
+                string priorEligible = $"{eligibleValue}=1 AND {weekValue}=@week";
+                if (db is not SqliteConnection)
+                    priorEligible = $"JSON_TYPE({eligibleValue}) IN ('BOOLEAN','INTEGER','DOUBLE') AND JSON_TYPE({weekValue}) IN ('BOOLEAN','INTEGER','DOUBLE') AND {priorEligible}";
+                command.CommandText = $"SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND instance_id<>@instance AND reward_epoch=@rewardEpoch AND {priorEligible}";
                 if (Convert.ToInt32(command.ExecuteScalar()) >= candidate.Policy.WeeklyEligibilityLimit)
                 { eligible = false; reason = "phase-eligibility-limit"; }
             }

@@ -99,7 +99,8 @@ internal sealed partial class CharacterRepository
         using(var identity=db.CreateCommand())
         {
             identity.Transaction=tx;identity.CommandText="SELECT EXISTS(SELECT 1 FROM account_pvp_private_characters WHERE character_id=@id)";
-            DirectoryBind(identity, "@id",characterId);if(identity.ExecuteScalar() is 1L) return null;
+            DirectoryBind(identity, "@id",characterId);
+            if (Convert.ToInt32(identity.ExecuteScalar()) != 0) return null;
         }
         EnsureAdventureRow(db, tx, account, now);
         var before = ReadAdventureState(db, tx, account, catalog, now) ??
