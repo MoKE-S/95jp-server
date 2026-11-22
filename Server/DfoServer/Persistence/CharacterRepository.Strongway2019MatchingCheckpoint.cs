@@ -161,7 +161,8 @@ internal sealed partial class CharacterRepository
             changed |= insert.ExecuteNonQuery() != 0;
             insert.CommandText = """
                 SELECT 1 FROM character_strongway2019_statistics WHERE account=@account AND character_id=@character AND instance_id=@instance
-                  AND task_attempt=@attempt AND run_epoch=@epoch AND dungeon_id=5360 AND mode=3 AND elapsed_ms IS @elapsed AND fact_json=@statistics
+                  AND task_attempt=@attempt AND run_epoch=@epoch AND dungeon_id=5360 AND mode=3
+                  AND (elapsed_ms=@elapsed OR (elapsed_ms IS NULL AND @elapsed IS NULL)) AND fact_json=@statistics
                 """;
             if (insert.ExecuteScalar() is null) throw new InvalidDataException("匹配已有统计与原共享事实不一致");
         }

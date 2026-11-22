@@ -5,6 +5,7 @@ using DfoServer.Game.Guild;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Mailbox;
 using DfoServer.GameWorld.Guilds;
+using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
 
@@ -125,13 +126,7 @@ internal sealed partial class CharacterRepository
         }
         else
         {
-            command.CommandText = """
-                UPDATE character_guild_npc_item_crafts SET state=2
-                WHERE character_id=@id AND guild_id=@guild AND joined_at=@joined AND npc_id=@npc
-                  AND benefit_id=@benefit AND state=0 AND deadline>@now
-                RETURNING deadline
-                """;
-            if (command.ExecuteScalar() is not long savedDeadline) return new(14);
+            if (CancelGuildNpcItemCraft(command) is not long savedDeadline) return new(14);
             deadline = savedDeadline;
         }
         SaveNpcBenefitReceipt(db, tx, actor, guild, joined, definition.NpcId, action, definition.Id, requestId, deadline);
@@ -139,6 +134,36 @@ internal sealed partial class CharacterRepository
         var result = ReadNpcBenefits(db, tx, actor.Owner.Account, actor.CharacterId, now);
         if (!actor.IsCurrent()) return new(14);
         commit = true; return new(0, result, Character: committed, Inventory: inventory);
+    }
+
+    static long? CancelGuildNpcItemCraft(DbCommand command)
+    {
+        if (command.Connection is SqliteConnection)
+        {
+            command.CommandText = """
+                UPDATE character_guild_npc_item_crafts SET state=2
+                WHERE character_id=@id AND guild_id=@guild AND joined_at=@joined AND npc_id=@npc
+                  AND benefit_id=@benefit AND state=0 AND deadline>@now
+                RETURNING deadline
+                """;
+            return command.ExecuteScalar() as long?;
+        }
+        // 活动制作按角色/NPC 唯一；持原事务行锁，防止完成工件与取消争抢同一行。
+        command.CommandText = """
+            SELECT craft_id,deadline FROM character_guild_npc_item_crafts
+            WHERE character_id=@id AND guild_id=@guild AND joined_at=@joined AND npc_id=@npc
+              AND benefit_id=@benefit AND state=0 AND deadline>@now FOR UPDATE
+            """;
+        string craft; long deadline;
+        using (var row = command.ExecuteReader())
+        {
+            if (!row.Read()) return null;
+            craft = DirectoryName(row, 0);
+            deadline = row.GetInt64(1);
+        }
+        GuildBind(command, "@cancelCraft", craft);
+        command.CommandText = "UPDATE character_guild_npc_item_crafts SET state=2 WHERE craft_id=@cancelCraft AND state=0";
+        return command.ExecuteNonQuery() == 1 ? deadline : null;
     }
 
     public GuildNpcItemCraftCompletion[] CompleteGuildNpcItemCrafts(long now)

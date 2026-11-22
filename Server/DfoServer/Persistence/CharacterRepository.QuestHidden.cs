@@ -25,7 +25,7 @@ internal sealed partial class CharacterRepository : IQuestHiddenHistoryStore
                  UNION ALL
                  SELECT 1 FROM character_raid_runs WHERE character_id=@id AND account=@account
                    AND raid_type=3 AND state=2 AND phase1_event IS NOT NULL AND @dungeon=291100397
-                 LIMIT @count))=@count
+                 LIMIT @count) AS clears)=@count
             """;
         return Convert.ToInt32(command.ExecuteScalar()) != 0;
     });
