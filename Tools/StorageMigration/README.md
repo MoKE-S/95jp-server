@@ -2,7 +2,9 @@
 
 # 离线存档保全工具
 
-将冻结SQLite副本导出为有类型的数据包，经独立MariaDB运输schema回读，再恢复为全新SQLite。`stage_only`目标没有游戏业务约束，不能配置成游戏存储或作为正式切库依据。当前不提供运行中游戏库迁移或任意MariaDB业务新进度的逆向导出。
+将冻结 SQLite 副本导出为有类型的数据包，经独立 MariaDB 运输 schema 回读，再恢复为全新 SQLite。`stage_only` 目标没有游戏业务约束，不能配置成游戏存储或作为正式切库依据。已审的游戏运行表另有隔离逆向恢复入口；不支持运行中迁移。
+
+`restore-game-schema --template <原SQLite导入包> --expected-template-sha <manifest.json的SHA256> --connection-file <私有JSON> --output <新目录>` 只接受原包对应的 MariaDB 215/physical12 隔离库。配置使用 `isolated-r95-migration`，连接串带明确数据库名。调用前先停游戏及其它写入者；工具取得与 Serve 相同的命名锁后，按只读一致快照提取 264 张业务表，重建全新的 SQLite 并逐表核对原行标识、所有值、结构约束和自增高水位。仅当新库重开及完整性检查通过才生成 `reverse-receipt.json`。此命令不覆盖旧库、不重启程序、不切换正式服。
 
 从仓库根构建和运行：
 

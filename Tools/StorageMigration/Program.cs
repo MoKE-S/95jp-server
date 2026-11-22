@@ -24,6 +24,7 @@ internal static class Program
         verify-stage --package <数据包目录> --connection-file <私有JSON> --receipt <新JSON>
         restore-stage --package <数据包目录> --connection-file <私有JSON> --output <新目录>
         restore-package --package <数据包目录> --output <新目录>
+        restore-game-schema --template <原SQLite导入包> --expected-template-sha <原manifest摘要> --connection-file <隔离连接JSON> --output <新目录>
         selftest --output <新测试目录>
         selftest-maria --connection-file <私有JSON> --output <新测试目录>
         私有连接JSON: {"ConnectionString":"...","Purpose":"isolated-r95-migration"}
@@ -137,6 +138,9 @@ internal static class Program
                     Print(new { State = "restored_verified", Tables = package.Tables.Length, RuntimeCompatibleClaim = false }); break;
                 }
                 case "selftest": Tests.Run(Get("--output")); break;
+                case "restore-game-schema":
+                    MariaGameRestore.Run(Get("--template"), Get("--expected-template-sha"), Get("--connection-file"), Get("--output"));
+                    break;
                 case "selftest-maria": MariaTests.Run(Get("--connection-file"), Get("--output")); break;
                 default: throw new ArgumentException("Unknown command");
             }
