@@ -1,10 +1,12 @@
 using System.Data.Common;
 using System.Text;
+using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
 
 internal sealed record GmAccountRow(string Account, bool Disabled, long Revision, int Characters);
 internal sealed record GmCharacterRow(int Id, int Slot, string Name, int Job, int GrowType, int Level, long Gold, long Revision);
+internal sealed record GmCharacterIdentityRow(int Id, string Account, string Name);
 
 // GM 站点的只读账号目录：只执行 SELECT，不取账号 owner，因此不会顶掉在线玩家；不读取口令字段。
 internal sealed class GmAccountDirectory(AccountDatabase database)
@@ -47,6 +49,31 @@ internal sealed class GmAccountDirectory(AccountDatabase database)
                 Convert.ToInt32(reader.GetValue(3)), Convert.ToInt32(reader.GetValue(4)), Convert.ToInt32(reader.GetValue(5)),
                 Convert.ToInt64(reader.GetValue(6)), Convert.ToInt64(reader.GetValue(7))));
         return [.. rows];
+    }
+
+    internal GmCharacterIdentityRow? ResolveCharacter(ushort? id, string? account, string? name)
+    {
+        using var db = database.Open();
+        using var cmd = db.CreateCommand();
+        const string prefix = "SELECT c.id,c.account,c.name FROM characters c JOIN accounts a ON a.account_id=c.account WHERE ";
+        if (id is ushort numeric)
+        {
+            cmd.CommandText = prefix + "c.id=@id LIMIT 2";
+            AccountDatabase.Bind(cmd, "@id", numeric);
+        }
+        else if (name is not null)
+        {
+            // 精确拼写与原身份接口一致；MariaDB 用二进制列保存原 UTF-8 字节。
+            cmd.CommandText = prefix + (db is SqliteConnection ? "c.name COLLATE BINARY=@name" : "c.name=@name") +
+                (account is null ? "" : " AND c.account=@account") + " LIMIT 2";
+            AccountDatabase.Bind(cmd, "@name", db is SqliteConnection ? name : Encoding.UTF8.GetBytes(name));
+            if (account is not null) AccountDatabase.Bind(cmd, "@account", database.AccountValue(account));
+        }
+        else return null;
+        using var rows = cmd.ExecuteReader();
+        if (!rows.Read()) return null;
+        var identity = new GmCharacterIdentityRow(rows.GetInt32(0), Text(rows, 1), Text(rows, 2));
+        return rows.Read() ? null : identity;
     }
 
     static string Text(DbDataReader reader, int ordinal) => reader.GetValue(ordinal) is byte[] bytes

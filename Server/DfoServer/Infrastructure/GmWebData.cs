@@ -32,6 +32,9 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
     public GmWebCharacter[]? Characters(string account) => accounts.ListCharacters(account)?.Select(row =>
         new GmWebCharacter(row.Id, row.Slot, row.Name, row.Job, row.GrowType, row.Level, row.Gold, row.Revision)).ToArray();
 
+    public GmWebCharacterIdentity? ResolveCharacter(ushort? id, string? account, string? name) =>
+        accounts.ResolveCharacter(id, account, name) is { } row ? new(row.Id, row.Account, row.Name) : null;
+
     public string Command(string line) => command(line);
     public object ReadCharacterAppearance(string account, string name) =>
         (appearanceManagement ?? throw new InvalidOperationException("外观管理尚未装配")).Read(account, name);

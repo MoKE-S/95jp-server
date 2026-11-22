@@ -16,6 +16,7 @@ internal sealed record GmWebStatus(int Pid, DateTimeOffset StartedAt, int Channe
     string PvfPath, string DataDirectory, int Online);
 internal sealed record GmWebAccount(string Account, bool Disabled, long Revision, int Characters);
 internal sealed record GmWebCharacter(int Id, int Slot, string Name, int Job, int GrowType, int Level, long Gold, long Revision);
+internal sealed record GmWebCharacterIdentity(int Id, string Account, string Name);
 
 // GM 站点读取服务进程内数据的窄接口；由 ServerRuntime 用同一份已加载资源与存档实现。
 internal interface IGmWebData
@@ -24,6 +25,7 @@ internal interface IGmWebData
     OnlineCharacterView[] Online();
     GmWebAccount[] Accounts();
     GmWebCharacter[]? Characters(string account);
+    GmWebCharacterIdentity? ResolveCharacter(ushort? id, string? account, string? name) => null;
     // 经服务进程内的开发 GM 执行器运行一行命令（与 --gm-port 同一入口，在线角色走原 owner 的在线提交路径）。
     string Command(string line);
     object ManageAccount(string operation, string account, string? password, long revision, bool? disabled) =>
@@ -182,6 +184,21 @@ internal static partial class GmWebServer
     static void MapReads(WebApplication app, IGmWebData data)
     {
         app.MapGet("/api/professions", () => Reply(data.Command("profession-options")));
+        app.MapGet("/api/characters/resolve", (string? id, string? account, string? name) =>
+        {
+            ushort? numeric = null;
+            if (id is not null)
+            {
+                if (account is not null || name is not null || !ushort.TryParse(id, System.Globalization.NumberStyles.None,
+                    System.Globalization.CultureInfo.InvariantCulture, out ushort value) || value == 0) return Bad("角色编号无效");
+                numeric = value;
+            }
+            else if (name is null || !Token.IsMatch(name) || (account is not null && !Token.IsMatch(account)))
+                return Bad("账号或角色名无效");
+            var resolved = data.ResolveCharacter(numeric, account, name);
+            return resolved is null ? Results.NotFound(new { ok = false, error = "角色不存在或无法唯一确认" }) :
+                Results.Json(new { ok = true, data = resolved });
+        });
         app.MapGet("/api/characters/{account}/{name}/identity", (string account, string name) =>
         {
             if (!Token.IsMatch(account) || !Token.IsMatch(name)) return Bad("账号或角色名无效");
