@@ -23,8 +23,12 @@ internal sealed partial class CharacterRepository
         GuildBind(command, "@luke_quest", CharacterRosterEntry.LukeEntryQuest);
         GuildBind(command, "@prey_quest", CharacterRosterEntry.PreyEntryQuest);
         GuildBind(command, "@beast_quest", BeastChannel.EntryQuest);
+        // MariaDB 的 JSON_EXTRACT 返回 JSON 文本；名册需要整数列，保留 SQLite 原读取语义。
+        string selectedSkin = db is SqliteConnection
+            ? "coalesce(json_extract(c.weapon_skin_state,'$.Selected'),0)"
+            : "coalesce(CAST(json_extract(c.weapon_skin_state,'$.Selected') AS SIGNED),0)";
         // 选角前资格与完整角色同源：任务完成读 character_completed_quests（ReadProgress 的 CompletedQuests），公会读 guild_members。
-        command.CommandText = """
+        command.CommandText = $"""
             SELECT c.id,c.slot,c.name,c.job,c.grow_type,c.level,
                 EXISTS(SELECT 1 FROM character_completed_quests q WHERE q.character_id=c.id AND q.quest_id=@fiendwar_quest),
                 EXISTS(SELECT 1 FROM guild_members m WHERE m.character_id=c.id),
@@ -32,7 +36,7 @@ internal sealed partial class CharacterRepository
                 EXISTS(SELECT 1 FROM character_completed_quests q WHERE q.character_id=c.id AND q.quest_id=@luke_quest),
                 EXISTS(SELECT 1 FROM character_completed_quests q WHERE q.character_id=c.id AND q.quest_id=@prey_quest),
                 EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id),c.clone_title_item_id,
-                coalesce(json_extract(c.weapon_skin_state,'$.Selected'),0),
+                {selectedSkin},
                 EXISTS(SELECT 1 FROM character_rename_pending p WHERE p.character_id=c.id AND p.account=c.account),
                 EXISTS(SELECT 1 FROM character_completed_quests q WHERE q.character_id=c.id AND q.quest_id=@beast_quest)
             FROM characters c WHERE c.account=@account ORDER BY c.slot
