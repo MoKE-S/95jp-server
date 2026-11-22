@@ -203,7 +203,8 @@ internal sealed partial class CharacterRepository
             DirectoryBind(command, "@id", expected.Id);
             DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
             command.CommandText = """
-                UPDATE character_dungeon_state SET recommended_dungeon_clears=min(recommended_dungeon_clears+1,65535)
+                UPDATE character_dungeon_state
+                SET recommended_dungeon_clears=CASE WHEN recommended_dungeon_clears<65535 THEN recommended_dungeon_clears+1 ELSE 65535 END
                 WHERE character_id=@id AND account=@account
                 """;
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("推荐地下城计数缺少角色副本状态");

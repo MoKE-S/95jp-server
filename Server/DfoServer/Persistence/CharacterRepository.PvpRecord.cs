@@ -1,6 +1,7 @@
 using System.Data.Common;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Pvp;
+using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
 
@@ -21,9 +22,11 @@ internal sealed partial class CharacterRepository : IPvpRecordStore
         using var query = db.CreateCommand(); query.Transaction = tx;
         // 仅消费已到账个人匹配来源。普通手动局、取消、总力角色经验及未结算局均不冒充个人排位。
         // 数据库聚合标量，不装载历史整局JSON或其它角色资产；近期按最后十局计算。
-        query.CommandText = """
+        string streak = db is SqliteConnection ? "json_extract(receipt_json,'$.Change.After.WinStreak')" :
+            "CAST(JSON_EXTRACT(receipt_json,'$.Change.After.WinStreak') AS SIGNED)";
+        query.CommandText = $"""
             WITH settled AS (
-                SELECT outcome, json_extract(receipt_json,'$.Change.After.WinStreak') AS streak,
+                SELECT outcome, {streak} AS streak,
                     row_number() OVER (ORDER BY sequence DESC) AS recent
                 FROM character_pvp_rating_claims
                 WHERE account=@account AND character_id=@id AND rating_mode=1

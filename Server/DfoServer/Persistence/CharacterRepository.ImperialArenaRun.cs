@@ -151,8 +151,9 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
         GuildBind(command, "@record", JsonSerializer.Serialize(new { Event = eventId, Content = content, Mail = delivered }));
         GuildBind(command, "@elapsed", plan.Round == admission.Route.Opponents(admission.Mode).Length ? plan.ElapsedMilliseconds : (object)DBNull.Value);
         GuildBind(command, "@previous", previous);
-        command.CommandText = """
-            UPDATE account_imperial_arena_runs SET cleared_round=@round,events_json=json_insert(events_json,'$[#]',json(@record)),elapsed_ms=@elapsed
+        string appendEvent = db is SqliteConnection ? "json_insert(events_json,'$[#]',json(@record))" : "JSON_ARRAY_APPEND(events_json,'$',JSON_EXTRACT(@record,'$'))";
+        command.CommandText = $"""
+            UPDATE account_imperial_arena_runs SET cleared_round=@round,events_json={appendEvent},elapsed_ms=@elapsed
             WHERE account=@account AND instance_id=@instance AND cleared_round=@previous
             """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("帝国竞技场回合提交冲突");
@@ -168,7 +169,9 @@ internal sealed partial class CharacterRepository : IImperialArenaRunStore
             granted = CompleteImperialArenaRun(db, tx, owner, instance);
             delivered = granted?.MailId ?? 0;
             GuildBind(command, "@completedMail", delivered);
-            command.CommandText = "UPDATE account_imperial_arena_runs SET events_json=json_set(events_json,'$[#-1].Mail',@completedMail) WHERE account=@account AND instance_id=@instance";
+            command.CommandText = db is SqliteConnection
+                ? "UPDATE account_imperial_arena_runs SET events_json=json_set(events_json,'$[#-1].Mail',@completedMail) WHERE account=@account AND instance_id=@instance"
+                : "UPDATE account_imperial_arena_runs SET events_json=JSON_SET(events_json,CONCAT('$[',@round-1,'].Mail'),@completedMail) WHERE account=@account AND instance_id=@instance AND cleared_round=@round";
             command.ExecuteNonQuery();
         }
         ApplyBattlePassDungeonDeath(db,tx,owner.Account,plan.Run,plan.Death);

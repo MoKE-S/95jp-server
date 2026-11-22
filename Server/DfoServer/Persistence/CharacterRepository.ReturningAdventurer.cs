@@ -179,7 +179,7 @@ internal sealed partial class CharacterRepository : IReturningAdventurerStore
             INSERT INTO account_returning_mission_progress(account,period_until,mission_id,progress) VALUES(@account,@until,@id,@value)
             ON CONFLICT(account,period_until,mission_id) DO UPDATE SET progress=min(@maximum,progress+@value)
             WHERE progress<@maximum
-            """ : "UPDATE account_returning_mission_progress SET progress=min(@maximum,progress+@value) WHERE account=@account AND period_until=@until AND mission_id=@id AND (progress<@maximum); INSERT INTO account_returning_mission_progress(account,period_until,mission_id,progress) SELECT @account,@until,@id,@value WHERE NOT EXISTS(SELECT 1 FROM account_returning_mission_progress WHERE account=@account AND period_until=@until AND mission_id=@id)");
+            """ : "UPDATE account_returning_mission_progress SET progress=LEAST(@maximum,progress+@value) WHERE account=@account AND period_until=@until AND mission_id=@id AND (progress<@maximum); INSERT INTO account_returning_mission_progress(account,period_until,mission_id,progress) SELECT @account,@until,@id,@value WHERE NOT EXISTS(SELECT 1 FROM account_returning_mission_progress WHERE account=@account AND period_until=@until AND mission_id=@id)");
         DirectoryBind(command, "@account", DirectoryText(db, account)); DirectoryBind(command, "@until", until);
         DirectoryBind(command, "@id", id); DirectoryBind(command, "@maximum", maximum);
         DirectoryBind(command, "@value", increment ? 1 : maximum);

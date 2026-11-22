@@ -49,3 +49,5 @@ git diff <last-integrated-upstream>..<upstream-target> -- Server/DfoServer/Persi
 清单需有：上游起止SHA、功能分支父/结果SHA、实际迁入/暂缓提交、受影响接口/schema/锁/GM、MariaDB revision及映射指纹、SQLite与MariaDB各自验证、逆向导出能力变化、尚未真人验证项。只改逻辑且持久化未变时按准确身份复用旧数据迁移证据，不重跑全库冒充新证据；触及共享事务或编码语义时按实际影响重新验证。
 
 完成标准是“新逻辑在两个provider所声明的范围内语义成立且可追溯”，不是Git无冲突或编译成功。生产部署另走[切换与回退](MariaDB切换与回退.md)，上游拉取本身不触发切服。
+
+`server-MariaDB` 的目标运行后端是 MariaDB。SQLite 专有表达式只允许用于明确的 SQLite 来源、迁移、对照夹具或显式 SQLite 分支。同步时先检查 MariaDB 实际执行的 SQL，包括分支的后半段、JSON 路径和读取类型；共享表达式优先用两个后端语义一致的写法。合并后的基本烟测在隔离 MariaDB 上走正式 TCP 登录、名册、进城、购买、结算、领奖和重登；另按实际受影响的 SQL 验证复杂玩法。

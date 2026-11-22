@@ -50,8 +50,10 @@ internal sealed partial class CharacterRepository : IMarriageStore
         if (recipient is null) return null;
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = """
-            SELECT s.slot_index,json_extract(i.item_core,'$.ItemId'),COALESCE(json_extract(a.detail,'$.ClearAvatarId'),0)
+        string item = db is SqliteConnection ? "json_extract(i.item_core,'$.ItemId')" : "CAST(JSON_EXTRACT(i.item_core,'$.ItemId') AS SIGNED)";
+        string avatar = db is SqliteConnection ? "json_extract(a.detail,'$.ClearAvatarId')" : "CAST(JSON_EXTRACT(a.detail,'$.ClearAvatarId') AS SIGNED)";
+        query.CommandText = $"""
+            SELECT s.slot_index,{item},COALESCE({avatar},0)
             FROM character_inventory_slots s JOIN character_inventory_items i
               ON i.item_uid=s.item_uid AND i.account=s.account AND i.character_id=s.character_id
             LEFT JOIN inventory_avatar_details a ON a.item_uid=i.item_uid

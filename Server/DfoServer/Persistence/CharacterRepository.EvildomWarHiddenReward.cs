@@ -16,12 +16,15 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var command = WarCommand(db, null, owner.Account, characterId, Guid.Empty);
         // 隐藏真实事实独立于最新进图、席位超时及王座奖励；后续进图不会抹掉资格。
-        command.CommandText = """
+        string hiddenCompletion = db is SqliteConnection
+            ? "json_type(b.checkpoint_json,'$.HiddenCompletion')='object'"
+            : "JSON_TYPE(JSON_EXTRACT(b.checkpoint_json,'$.HiddenCompletion'))='OBJECT'";
+        command.CommandText = $"""
             SELECT b.checkpoint_json FROM character_evildom_war_seats s
             JOIN evildom_war_battles b ON b.battle_id=s.battle_id
             JOIN characters c ON c.id=s.character_id AND c.account=s.account
             WHERE s.character_id=@id AND s.account=@account
-              AND json_type(b.checkpoint_json,'$.HiddenCompletion')='object'
+              AND {hiddenCompletion}
               AND NOT EXISTS(SELECT 1 FROM character_evildom_war_hidden_rewards r
                 WHERE r.character_id=s.character_id AND r.battle_id=s.battle_id)
             ORDER BY b.deadline,s.battle_id
