@@ -437,14 +437,16 @@ internal sealed partial class CharacterRepository
                 WHERE reset.character_id=r.character_id AND reset.instance_id=r.instance_id)
             """;
         int daily = 0, weekly = 0;
-        using var reader = command.ExecuteReader();
-        while (reader.Read())
+        using (var reader = command.ExecuteReader())
         {
-            var card = JsonSerializer.Deserialize<DungeonCardReward>(DirectoryName(reader, 0));
-            if (card?.Item is null) continue;
-            var rowPeriod = DungeonIncountPolicy.Period(DateTimeOffset.FromUnixTimeSeconds(card.CreatedAt));
-            if (rowPeriod.Day == period.Day) daily++;
-            if (rowPeriod.Week == period.Week) weekly++;
+            while (reader.Read())
+            {
+                var card = JsonSerializer.Deserialize<DungeonCardReward>(DirectoryName(reader, 0));
+                if (card?.Item is null) continue;
+                var rowPeriod = DungeonIncountPolicy.Period(DateTimeOffset.FromUnixTimeSeconds(card.CreatedAt));
+                if (rowPeriod.Day == period.Day) daily++;
+                if (rowPeriod.Week == period.Week) weekly++;
+            }
         }
         // 容器沿共享组的真实领奖历史计数，追加额度按券声明的具体容器独立读取。
         var extra = ReadRewardTicketExtra(db, null, owner.Account, characterId, containerItemId is null ? 0 : 1,
