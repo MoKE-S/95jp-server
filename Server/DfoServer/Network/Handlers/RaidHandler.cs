@@ -481,7 +481,8 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
         ushort target = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(request.Body);
         var change = start is null ? registry.Leave(actor, target) : start.Leave(actor, target);
         log.Write("raid_leave_request", new { Connection = context.Id, Target = target, Self = actor.Character, Accepted = change is not null,
-            Key = change?.Before.Key.ToString("X8"), Leader = change?.After?.Leader, Revision = change?.After?.Revision });
+            Key = change?.Before.Key.ToString("X8"), Leader = change?.After?.Leader, Revision = change?.After?.Revision,
+            change?.TownReturnReason });
         if (change is null) return CommandResult.Unhandled;
         registry.Publish(change);
         // 踢人成功由被踢者消费ACK665，不能让队长的ACK关掉队长自己的团本窗口。

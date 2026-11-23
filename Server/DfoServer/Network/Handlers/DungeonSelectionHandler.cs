@@ -3,6 +3,7 @@ using DfoServer.Network.Protocol;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Parsers;
 using DfoServer.Network.Projection;
+using DfoServer.Game.Dungeons;
 using DfoServer.Game.Session;
 
 namespace DfoServer.Network.Handlers;
@@ -172,19 +173,22 @@ internal sealed class DungeonSelectionHandler(TownProjection projection, ServerL
             if (entry.DungeonIndex == 0)
             {
                 // 这里只打开原生团本选图；图号、路线及成员资格在16经领域服务一起确认。
-                var opened = !context.BlocksTownActions ? lukeRaid?.OpenSelection(context.Session, selectedParty) ?? [] : [];
+                var (opened, reason) = !context.BlocksTownActions ? lukeRaid?.SelectWithReason(context.Session, null, selectedParty) ??
+                    (Array.Empty<PartyDungeonNotice>(), "luke-runtime-unavailable") : (Array.Empty<PartyDungeonNotice>(), "luke-town-actions-blocked");
                 log.Write("dungeon_entry", new { Connection = context.Id, Accepted = opened.Length > 0, Party = true,
-                    RaidType = 1, Dungeon = 0, Reason = "luke-selection-open" });
+                    RaidType = 1, Dungeon = 0, Reason = reason ?? "luke-selection-open" });
                 if (opened.Length == 0)
                     await context.Reply(CmdPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionUnavailable(), "luke_selection_rejected");
                 else await PartyDungeonProjection.PublishAsync(opened);
                 return CommandResult.Handled;
             }
             lukeRaid?.CancelSelection(context.Session, selectedParty, preserveScene: true);
-            var selected = entry.DungeonIndex <= int.MaxValue && !context.BlocksTownActions
-                ? lukeRaid?.Select(context.Session, (int)entry.DungeonIndex, selectedParty) ?? [] : [];
+            var (selected, rejection) = entry.DungeonIndex <= int.MaxValue && !context.BlocksTownActions
+                ? lukeRaid?.SelectWithReason(context.Session, (int)entry.DungeonIndex, selectedParty) ??
+                    (Array.Empty<PartyDungeonNotice>(), "luke-runtime-unavailable")
+                : (Array.Empty<PartyDungeonNotice>(), context.BlocksTownActions ? "luke-town-actions-blocked" : "luke-dungeon-invalid");
             log.Write("dungeon_entry", new { Connection = context.Id, Accepted = selected.Length > 0, Party = true,
-                RaidType = 1, Dungeon = entry.DungeonIndex, Members = selected.Length });
+                RaidType = 1, Dungeon = entry.DungeonIndex, Members = selected.Length, Reason = rejection });
             if (selected.Length == 0)
                 await context.Reply(CmdPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionUnavailable(), "luke_selection_rejected");
             else await PartyDungeonProjection.PublishAsync(selected);
