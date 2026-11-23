@@ -292,7 +292,8 @@ internal sealed partial class GameSession
 
     InventoryResult PlanAndCommitInventory(Func<Character, InventoryResult> plan, ushort invalidStateError,
         bool requireTown, bool allowSettlement, SessionPhase? requiredPhase = null, Func<bool>? additionalGuard = null,
-        int? consumableItemId = null, InventorySlot? usedItem = null, InventorySlot? effectItem = null, InventorySlot? useTarget = null)
+        int? consumableItemId = null, InventorySlot? usedItem = null, InventorySlot? effectItem = null, InventorySlot? useTarget = null,
+        Action? afterCommit = null)
     {
         bool requiresPcRoom = false;
         bool Qualified() => additionalGuard?.Invoke() != false && (!requiresPcRoom || PremiumPcRoom);
@@ -337,6 +338,11 @@ internal sealed partial class GameSession
                 result = result with { Plan = WithPcRoomQualification(character, pcRoomPlan) };
             var committed = CommitInventory(character, result, invalidStateError);
             if (committed.Accepted && UsedItemId(character) is { } itemId) CommitDungeonItemUse(itemId);
+            if (committed is { Accepted: true, Receipt: not null } && afterCommit is not null)
+            {
+                afterCommit();
+                committed = committed with { Receipt = InventoryReceipt(character) };
+            }
             return committed;
         });
 

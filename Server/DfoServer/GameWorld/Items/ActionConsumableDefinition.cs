@@ -8,6 +8,7 @@ internal sealed record ActionConsumableDefinition(ItemTemplate Item, string Labe
 {
     public const uint RidingAction = 100;
     public const uint StoryBookAction = 139;
+    public const uint MoveMapAction = 102;
     public int EffectMilliseconds { get; init; }
     public byte EffectMaintenance { get; init; }
     public ImmutableHashSet<int> AllowedTargets { get; init; } = [];
@@ -31,6 +32,7 @@ internal sealed record ActionConsumableDefinition(ItemTemplate Item, string Labe
                 { Label: "[charm charging]", Parameters: [> 0, > 0, ..] } or
                 { Label: "[add dimension dungeon enter count]", Parameters: [> 0 and <= 5] } or
                 { Label: "[story book]", Parameters: [> 0 and < 30000] } or
+                { Label: "[move map]", Parameters: [>= 0 and <= 255, >= 0 and <= 255, >= 0 and <= 65535, >= 0 and <= 65535, 0] } or
                 // 装扮预设扩展券（CMD515 action216）：无参数，容量由所属玩法落库。
                 { Label: "[add avatar preset]", Parameters.Count: 0 } or
                 { Label: "[character name change]", Parameters.Count: 0 } or

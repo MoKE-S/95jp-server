@@ -40,6 +40,8 @@ internal sealed partial class StackableActionHandler(QuestCatalog quests,ItemCat
             return CommandResult.Unhandled;
         if (request.Action == ActionConsumableDefinition.StoryBookAction)
             return await UseStoryBookAsync(context, request);
+        if (request.Action == ActionConsumableDefinition.MoveMapAction)
+            return await UseLostLandCapsuleAsync(context, request);
         if (request.Action == 146 && guildEconomy is not null)
             return await guildEconomy.UseGiftAsync(context, request, packet.RequestSerial);
         if (request.Action == 145 && guildExperience is not null)

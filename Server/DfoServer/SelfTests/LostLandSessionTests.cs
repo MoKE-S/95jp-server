@@ -2,6 +2,7 @@ using static DfoServer.Testing.TestCheck;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Inventory.Models;
+using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Quests;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Characters;
@@ -163,12 +164,46 @@ internal static class LostLandSessionTests
         session.ReturnToRoster();
         That(session.TickLostLandTimer(thirdTimer) is null && !session.CanPublishLostLandTimer(thirdTimer), "换角使旧计时失效");
         VerifyAcceptedQuestEntry(towns, pvf, characters, incounts, dungeons, rooms);
+        VerifyCapsule(towns, pvf, characters, incounts, dungeons, rooms);
         Console.WriteLine($"PASS {Count - checks} 遗忘之地正式Session次数事务、1800秒和退出生命周期断言（非客户端验收）");
 
         FormalDungeonReceipt? Enter() => session.EnterFormalDungeon(4000, 0, 0, dungeons, rooms);
         string State() => $"{f.Query("SELECT printf('%d|%d|%d',c.revision,s.last_attempt,s.next_object_key) FROM characters c JOIN character_dungeon_state s ON s.character_id=c.id")};" +
             $"{f.Query("SELECT coalesce(sum(daily_used),0) FROM character_dungeon_incount WHERE dungeon=4000")};" +
             $"{f.Query("SELECT coalesce(sum(used),0) FROM account_dungeon_incount WHERE dungeon=4000")}";
+    }
+
+    static void VerifyCapsule(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters,
+        DungeonIncountCatalog incounts, DungeonCatalog dungeons, DungeonRoomCatalog rooms)
+    {
+        const int itemId = 10093345;
+        var items = new DfoServer.Infrastructure.ItemResources(pvf).Items;
+        var clock = new LostLandTestClock();
+        var slot = new InventorySlot(InventoryListType.Main, 65);
+        using var f = new QuestSceneTests.Fixture(towns, characters, SelfTestCatalogs.SkillLearning(pvf),
+            SelfTestCatalogs.Growth(pvf), SelfTestCatalogs.Quests(pvf), false, level: 95, job: 4,
+            completed: [3156], position: new(40, 0, 845, 155), timeProvider: clock, incounts: incounts, itemCatalog: items,
+            inventorySetup: character => new(character.Inventory, character.Inventory with
+            {
+                Items = character.Inventory.Items.Add(new(0, slot, InventoryRewardGrantService.Create(items.Get(itemId), 2)))
+            }, "test_lost_land_capsule"));
+        var session = f.Session;
+        session.BeginDungeonSelection();
+        That(session.EnterFormalDungeon(4000, 0, 0, dungeons, rooms) is not null, "真实胶囊夹具沿正式入口入场");
+        var origin = session.CompleteFormalDungeonLoading()!;
+        var from = origin.Snapshot.CurrentMap.Position;
+        That(!session.UseLostLandCapsule(slot, new(255, 255), items, clock).Inventory.Accepted &&
+            f.Read().Inventory.Find(slot)?.Core.Count == 2, "客户端来源格不符时保留两个道具");
+        f.Sql("CREATE TRIGGER capsule_fail BEFORE INSERT ON inventory_audit_log WHEN NEW.action_name='action_consumable_source' BEGIN SELECT RAISE(ABORT,'capsule rollback'); END");
+        Reject<SqliteException>(() => session.UseLostLandCapsule(slot, from, items, clock), "库存 SQL 错误中止瞬移胶囊");
+        That(session.DungeonSnapshot?.Identity == origin.Snapshot.Identity && f.Read().Inventory.Find(slot)?.Core.Count == 2,
+            "回滚后仍在原房间且数量未变");
+        f.Sql("DROP TRIGGER capsule_fail");
+        var moved = session.UseLostLandCapsule(slot, from, items, clock);
+        That(moved is { Inventory.Accepted: true, Move: { } scene } &&
+            scene.Snapshot.CurrentMap.Position == new DungeonPoint(4, 5) &&
+            f.Read().Inventory.Find(slot)?.Core.Count == 1 && session.CanPublishInventory(moved.Inventory.Receipt!),
+            "真实胶囊只扣一件，落到 STK 目的地，库存通知绑定新场景");
     }
 
     static void VerifyAcceptedQuestEntry(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters,
