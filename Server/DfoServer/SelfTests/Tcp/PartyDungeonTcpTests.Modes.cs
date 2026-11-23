@@ -454,11 +454,14 @@ internal static partial class PartyDungeonTcpTests
         public void Settle()
         {
             var report=DungeonSettlementProtocolTests.Report(Peers.Select(p => (p.Id,(byte)99)).ToArray());
-            foreach (var peer in Peers)
+            foreach (var peer in Peers.SkipLast(1))
             {
-                peer.Send(46,report); var rows=Drain(peer);
-                That(rows.Any(p => p is {Kind:0,Opcode:34}),"普通任务地图各人正常提交经验和结算");
+                peer.Send(46, report);
+                That(!Drain(peer).Any(p => p is {Kind:0,Opcode:34}),"普通任务地图等待其他成员报告");
             }
+            Peers[^1].Send(46, report);
+            That(All(Peers[^1]).All(rows => rows.Any(p => p is {Kind:0,Opcode:34})),
+                "普通任务地图收齐报告后向各成员发布结果");
             That(fixture.Query("SELECT count(*) FROM character_dungeon_settlement_receipts WHERE character_id IN ("+
                 string.Join(',',Peers.Select((_,i)=>"$p"+i))+")",Peers.Select(p => (object)p.Id).ToArray()) is [[long count]] && count==Peers.Length,"每人的真实结算分别落库");
         }

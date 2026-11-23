@@ -45,7 +45,8 @@ internal static class DungeonSettlementPackets
         return body;
     }
 
-    public static byte[] PlayResult(ushort actorId, DungeonSettlementPresentation presentation, IReadOnlyList<ushort>? members = null)
+    public static byte[] PlayResult(ushort actorId, DungeonSettlementPresentation presentation,
+        IReadOnlyList<ushort>? members = null, IReadOnlyDictionary<ushort, DungeonBestClearTime>? records = null)
     {
         if (members is null || members.Count == 0) members = [actorId];
         byte[] body = new byte[9 + 7 * members.Count];
@@ -56,7 +57,8 @@ internal static class DungeonSettlementPackets
         body[8] = checked((byte)members.Count);
         for (int index = 0; index < members.Count; index++)
         {
-            var best = members[index] == actorId ? presentation.BestClearTime : null;
+            var best = records?.GetValueOrDefault(members[index], new(presentation.ClearTimeMilliseconds, false))
+                ?? (members[index] == actorId ? presentation.BestClearTime : null);
             BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(9 + 7 * index), members[index]);
             BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(11 + 7 * index), best?.Milliseconds ?? presentation.ClearTimeMilliseconds);
             body[15 + 7 * index] = best is { IsNewRecord: true } ? (byte)1 : (byte)0;

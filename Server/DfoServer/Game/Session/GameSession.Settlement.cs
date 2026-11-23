@@ -125,6 +125,24 @@ internal sealed partial class GameSession
             !dungeon.Run.Snapshot.LivingMonsters.Contains(bossKey) ? FormalReceipt() : null;
     });
 
+    internal Func<DungeonPlayReport, Task<FormalDungeonSettlementResult?>>? PartyResultPreparing { get; set; }
+    internal Func<FormalDungeonSettlementResult, DungeonCardView?[], IReadOnlyDictionary<ushort, DungeonBestClearTime>, Task<Action>>?
+        PartyResultPublishing { get; set; }
+
+    bool UsesPartyResult(FormalDungeon dungeon) =>
+        PartyDungeon is not null && dungeon.PartyActors.Length > 1 && dungeon.EvildomWarEntry is null &&
+        dungeon.Entry is { RaidEntry: null, IsPractice: false, IsTutorial: false, IsCosmo: false,
+            IsTournament: false, Maze.IsGriefTower: false, IsBossRush: false, SuppressOrdinaryResultBoard: false };
+
+    internal bool UsesPartyResult() => owner.Execute(() => formalDungeon is { } dungeon && UsesPartyResult(dungeon));
+
+    internal DungeonRunIdentity? CapturePartySettlementReport(DungeonPlayReport report) => owner.Execute(() =>
+        Ready && Phase == SessionPhase.Settlement && Selected?.Id == report.Actor &&
+        formalDungeon is { SettlementEnabled: true, Run.ClearFact: not null, Run.CurrentAltar: null } dungeon &&
+        UsesPartyResult(dungeon) && !dungeon.Ground.HasPendingOperation && pendingQuestCompletion is null &&
+        !HasPendingQuestScene && ValidSettlementReport(dungeon, report.Actor, report.Rank, report.MaximumRank, report.Members)
+            ? dungeon.Run.Snapshot.Identity : null);
+
     public FormalDungeonSettlementResult SettleFormalDungeon(ushort actorId, byte rankPoint, byte maximumRankPoint,
         byte[] reportBody, DungeonCatalog dungeons, DungeonClearExperienceCatalog rewards, CharacterGrowthCatalog growth,
         DungeonCardRewardPolicy? cards = null, int luckyStarLimit = 0,
@@ -459,7 +477,8 @@ internal sealed partial class GameSession
 
     public FormalDungeonReceipt? AdvanceFormalDungeonCards(bool showCards) => owner.Execute(() =>
     {
-        if (!Ready || Phase != SessionPhase.Settlement || formalDungeon?.Entry.IsTournament == true || formalDungeon?.Entry.IsCosmo == true || formalDungeon?.Entry.Maze.IsGriefTower == true ||
+        if (!Ready || Phase != SessionPhase.Settlement || PartyDungeon?.ResultPending == true ||
+            formalDungeon?.Entry.IsTournament == true || formalDungeon?.Entry.IsCosmo == true || formalDungeon?.Entry.Maze.IsGriefTower == true ||
             formalDungeon?.Entry.IsBossRush == true ||
             formalDungeon?.Settlement is not { Committed: true } settlement)
             return null;
@@ -629,7 +648,8 @@ internal sealed partial class GameSession
         pendingQuestCompletion is null && !HasPendingQuestScene;
 
     public FormalDungeonReceipt? FormalDungeonResultFocus() => owner.Execute(() =>
-        Ready && !HasPendingFormalCard && Phase == SessionPhase.Settlement && HasFinishedDungeon(formalDungeon) ? FormalReceipt() : null);
+        Ready && !HasPendingFormalCard && Phase == SessionPhase.Settlement && PartyDungeon?.ResultPending != true &&
+        HasFinishedDungeon(formalDungeon) ? FormalReceipt() : null);
 
     // 强袭副本不支持原地重开（再次挑战需重新走 CMD1547 授权与扣券）；handler 据此把再次挑战按返回城镇处理，避免客户端无应答卡死。
     public bool IsFormalDungeonAssault() => owner.Execute(() => formalDungeon?.Assault is not null);
