@@ -14,14 +14,19 @@ internal static class GuildManagementPackets
         PacketEncoding.WriteString(writer, state.Guild.Name);
         PacketEncoding.WriteString(writer, invite.Inviter.Name);
         PacketEncoding.WriteString(writer, state.Promotion);
-        writer.Write((uint)state.Guild.Level);
+        writer.Write(invite.AttendanceCount);
         writer.Write(state.Guild.MemberCount);
-        byte[] tags = Enumerable.Range(0, 32).Where(bit => (state.Tags & (1u << bit)) != 0).Select(bit => (byte)bit).ToArray();
+        byte[] tags = Enumerable.Range(0, 7).Where(bit => (state.Tags & (1u << bit)) != 0).Select(bit => (byte)bit).ToArray();
         writer.Write((byte)tags.Length);
         writer.Write(tags);
         writer.Write(state.Guild.Id);
         PacketEncoding.WriteString(writer, state.Guild.MasterName);
+        writer.Write(0u);
+        writer.Write(invite.Ranking);
+        writer.Write(state.Guild.CreatedAtUnix);
         writer.Write((uint)Math.Max(invite.Capacity, state.Members.Length));
+        writer.Write(state.Guild.Tier);
+        writer.Write(state.Guild.Level);
         return stream.ToArray();
     }
 

@@ -206,6 +206,25 @@ internal static partial class TownPackets
         }
     }
 
+    public static byte[] GuildAura(Character character)
+    {
+        using var stream = new MemoryStream(33);
+        using var writer = new BinaryWriter(stream);
+        writer.Write((byte)6);
+        writer.Write((ushort)1);
+        writer.Write((ushort)0);
+        writer.Write(character.Id);
+        writer.Write(1);
+        writer.Write(0);
+        writer.Write(character.Guild?.Appearance.AuraMark ?? uint.MaxValue);
+        writer.Write(character.Guild?.Appearance.AuraFrame ?? uint.MaxValue);
+        writer.Write(-1);
+        writer.Write((byte)0);
+        writer.Write(0);
+        writer.Write(character.Guild?.Tier ?? (byte)0);
+        return stream.ToArray();
+    }
+
     public static byte[] Position(Character character, bool area, ushort scaledSpeed = 100)
     {
         var position = character.Position;

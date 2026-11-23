@@ -71,19 +71,19 @@ internal static class EquipmentEmblemTests
         int now = 1_800_000_000;
         var closed = fixture.Character(
             fixture.Equipment(1, new(InventoryListType.Main, 9), 100, expiry: now + 10),
-            fixture.Stack(2, new(InventoryListType.Main, 121), 500, ItemKind.Material, 2, expiry: now + 20));
-        var opened = fixture.Service.OpenSockets(closed, new(9, 100, 121),
+            fixture.Stack(2, new(InventoryListType.Main, 65), 500, ItemKind.Consumable, 2, expiry: now + 20));
+        var opened = fixture.Service.OpenSockets(closed, new(9, 100, 65),
             out var openReceipt, out var openRejection, now);
         var openedTarget = opened.Plan!.After.Find(new(InventoryListType.Main, 9))!;
         That(opened.Accepted && openRejection is null &&
-            openReceipt == new EquipmentSocketReceipt(new(InventoryListType.Main, 9), 121) &&
+            openReceipt == new EquipmentSocketReceipt(new(InventoryListType.Main, 9), 65) &&
             openedTarget.Core is { EmblemSocketCount: 2, Emblem1: -1, Emblem2: -1, Attr: 7, Durability: 44 } &&
-            opened.Plan.After.Find(new(InventoryListType.Main, 121))?.Core.Count == 1 &&
+            opened.Plan.After.Find(new(InventoryListType.Main, 65))?.Core.Count == 1 &&
             opened.Plan.CharacterPrecondition!.Matches(closed, now + 9) &&
             !opened.Plan.CharacterPrecondition.Matches(closed, now + 10),
             "普通装备开两孔、扣一件材料、保留完整核心并冻结最早期限");
         That(closed.Inventory.Find(new(InventoryListType.Main, 9))!.Core.EmblemSocketCount == 0 &&
-            closed.Inventory.Find(new(InventoryListType.Main, 121))!.Core.Count == 2,
+            closed.Inventory.Find(new(InventoryListType.Main, 65))!.Core.Count == 2,
             "开孔仅生成不可变计划，不修改原角色快照");
 
         var openCharacter = fixture.Character(
@@ -134,8 +134,8 @@ internal static class EquipmentEmblemTests
             fixture.Service.OpenSockets(closed with
             {
                 Inventory = new([fixture.Equipment(1, new(InventoryListType.Main, 9), 100, locked: true),
-                    fixture.Stack(2, new(InventoryListType.Main, 121), 500, ItemKind.Material, 2)])
-            }, new(9, 100, 121), out _, out _, now),
+                    fixture.Stack(2, new(InventoryListType.Main, 65), 500, ItemKind.Consumable, 2)])
+            }, new(9, 100, 65), out _, out _, now),
             fixture.Service.OpenSockets(openCharacter, new(9, 100, 289), out _, out _, now)
         })
             That(!denied.Accepted && denied.Plan is null && denied.Error == InventoryEquipmentEmblemService.Rejection,
@@ -172,7 +172,7 @@ internal static class EquipmentEmblemTests
                 [300] = Template(300, ItemKind.Emblem, mask: 4),
                 [301] = Template(301, ItemKind.Emblem, mask: 1),
                 [302] = Template(302, ItemKind.Emblem, mask: 16),
-                [500] = Template(500, ItemKind.Material)
+                [500] = Template(500, ItemKind.Consumable) with { IsEquipmentSocketOpener = true }
             });
             Service = new(Items);
         }

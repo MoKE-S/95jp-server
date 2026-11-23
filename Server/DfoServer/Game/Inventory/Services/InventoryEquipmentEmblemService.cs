@@ -39,7 +39,8 @@ internal sealed class InventoryEquipmentEmblemService(ItemCatalog items, TimePro
                 !ItemSlotBoundService.Allows(before, material.Position, material.Core.Kind))
                 return InventoryResult.Reject(Rejection);
             var materialTemplate = items.Get(material.Core.ItemId);
-            if (materialTemplate.Id != material.Core.ItemId || materialTemplate.Kind != material.Core.Kind)
+            if (materialTemplate.Id != material.Core.ItemId || materialTemplate.Kind != material.Core.Kind ||
+                !materialTemplate.IsEquipmentSocketOpener)
                 return InventoryResult.Reject(Rejection);
 
             var consumed = InventoryDeleteService.Plan(before, material.Position, material.Core.ItemId, 1);
@@ -184,7 +185,7 @@ internal sealed class InventoryEquipmentEmblemService(ItemCatalog items, TimePro
 
     static bool TargetEligible(InventorySnapshot inventory, InventoryItem target, long utcSeconds) =>
         target.Uid > 0 && target.Core.Kind == ItemKind.Equipment && !target.Core.IsStackable &&
-        target.Core.EquipmentLockId == 0 && !target.IsExpired(utcSeconds) &&
+        target.Core.EquipmentLockId == 0 && !target.Core.IsRental && !target.IsExpired(utcSeconds) &&
         ItemSlotBoundService.Allows(inventory, target.Position, ItemKind.Equipment);
 
     static bool ValidState(ItemCore core, bool requireOpen)

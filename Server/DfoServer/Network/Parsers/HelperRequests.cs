@@ -20,7 +20,7 @@ internal static class HelperRequests
         return new(nonce, id, false, CapabilityVersion: version == "95_HELPER_CAPS/2" ? (byte)2 : (byte)1);
     }
 
-    static bool Identity(string nonce, string character, out ushort id)
+    internal static bool Identity(string nonce, string character, out ushort id)
     {
         id = 0;
         return nonce.Length == 32 && nonce.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f') &&

@@ -8,6 +8,7 @@ using DfoServer.Game.Auth;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Mailbox;
+using DfoServer.Game.Trade;
 using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Network.Builders;
@@ -193,6 +194,17 @@ internal static class CharacterTransferStorageTests
         if (storage is SqliteAccountDatabase) repository.ExpireMailbox(secondOwner, second.Id, now);
         else Write(secondOwner, (db, tx) => { repository.ExpireMailboxInTransaction(db, tx, secondOwner, second.Id, now); return true; });
         TestCheck.That(Mail(secondOwner, expiredMail.MailId).State == 0, "过期回收的附件、UID与邮件状态共同落库");
+        var feeRepository = new CharacterRepository(storage);
+        var feeFirst = Load(firstOwner);
+        var feeSecond = Load(secondOwner);
+        var feeTicket = new TradeTicket(new(feeFirst.Id, firstOwner.Generation, 1), new(feeSecond.Id, secondOwner.Generation, 1),
+            new(100, []), new(0, []));
+        var feePlan = TradeSettlement.Plan(feeFirst, feeSecond, feeTicket)!;
+        var charged = feeRepository.CommitPlayerTrade(firstOwner, secondOwner, feeFirst, feeSecond, feeTicket, feePlan);
+        TestCheck.That(charged.First.Inventory.Gold == feeFirst.Inventory.Gold - 100 &&
+            charged.Second.Inventory.Gold == feeSecond.Inventory.Gold + 97 &&
+            Load(firstOwner).Inventory.Gold == charged.First.Inventory.Gold &&
+            Load(secondOwner).Inventory.Gold == charged.Second.Inventory.Gold, "双账号交易真实落库并精确收取3%手续费");
     }
 
     static void Fault(AccountDatabase database, string table, bool create, ushort? second = null, string? key = null)

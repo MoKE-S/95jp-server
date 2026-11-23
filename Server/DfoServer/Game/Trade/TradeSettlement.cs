@@ -24,12 +24,14 @@ internal static class TradeSettlement
         return new(firstPlan!, secondPlan!, firstReceived, secondReceived);
     }
 
+    internal static uint GoldFee(uint offeredGold) => (uint)((long)offeredGold * 3 / 100);
+
     static bool PlanSide(InventorySnapshot before, TradeOffer outgoing, TradeOffer incoming, ItemCatalog? catalog,
         out InventoryPlan? plan, out ImmutableArray<(ushort TradeSlot, InventorySlot Destination)> received)
     {
         plan = null;
         received = [];
-        long gold = (long)before.Gold - outgoing.Gold + incoming.Gold;
+        long gold = (long)before.Gold - outgoing.Gold + incoming.Gold - GoldFee(incoming.Gold);
         if (outgoing.Gold > before.Gold || gold < 0 || gold > int.MaxValue ||
             outgoing.Items.Select(line => line.Item.Uid).Distinct().Count() != outgoing.Items.Length)
             return false;
@@ -48,6 +50,8 @@ internal static class TradeSettlement
                 items[index] = line.Item with { Core = line.Item.Core with { Value = line.Item.Core.Count - line.Count } };
         }
         var destinations = ImmutableArray.CreateBuilder<(ushort, InventorySlot)>();
+        if (incoming.Gold != 0)
+            destinations.Add((0, new(InventoryListType.Main, 0)));
         var used = items.Select(item => item.Position).ToHashSet();
         foreach (var line in incoming.Items)
         {

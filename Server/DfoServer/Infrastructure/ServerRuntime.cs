@@ -234,6 +234,10 @@ internal static class ServerRuntime
             log.Write("startup", new { Stage = "Guild level recovery", State = "complete", repair.GuildId,
                 repair.Tier, repair.PreviousLevel, repair.Level, repair.Experience });
         var guildDungeons = new GameWorld.Guilds.GuildDungeonCatalog(pvf);
+        int raisedGuildCargo = repository.RaiseGuildCargoCapacity(guildParameters.CargoSizeLimit);
+        if (raisedGuildCargo != 0)
+            log.Write("startup", new { Stage = "Guild cargo capacity", State = "raised",
+                Count = raisedGuildCargo, Capacity = guildParameters.CargoSizeLimit });
         var titleService = new Game.Titles.TitleAchievementService(titleCatalog, quests, itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces);
         var titleProjection = new TitleProjection(titleService);
         adventureCatalog ??= new GameWorld.Adventure.AdventureCatalog(pvf);
@@ -277,7 +281,7 @@ internal static class ServerRuntime
         log.Write("startup",new { Stage="Epic production compatibility",State="complete",epicPolicy.GreatSuccessPercent,
             Policy="Independent per processing operation; not original min/max scheduling" });
         var epicProductionProjection=new EpicProductionProjection(clock);
-        var collectBoxProjection = new CollectBoxProjection(itemResources.CollectBoxes, clock, itemResources.EpicCollection is not null);
+        var collectBoxProjection = new CollectBoxProjection(itemResources.CollectBoxes, clock, itemResources.EpicCollection);
         var incounts = LoadIncounts(pvf, options.EvildomWarUnlimited);
         if (incounts?.Find(5428) is { Unlimited: true })
             log.Write("startup", new { Stage = "Evildom War entry quota", State = "complete", Unlimited = true });
@@ -392,7 +396,8 @@ internal static class ServerRuntime
             new GameWorld.Guilds.GuildRankingCatalog(pvf), guildDungeons, pvpRatingCatalog, clock);
         var guildProjection = new GuildProjection(inventoryProjection, presence, guildPanels);
         var guildInvitations = new Game.Guild.GuildInvitations();
-        var guildManagement = new Game.Guild.GuildManagementService(repository, online, guildInvitations, guildPermits);
+        var guildManagement = new Game.Guild.GuildManagementService(repository, online, guildInvitations, guildPermits,
+            clock: clock, ranking: guildRanking);
         var guildApplications = new Game.Guild.GuildApplications(repository, guildManagement, clock, guildRanking);
         var guildManagementProjection = new GuildManagementProjection(guildManagement, guildPanels, presence) { Dungeons = guildDungeonProjection };
         var guildCargoService = new Game.Guild.GuildCargoService(repository, itemResources.Items, itemResources.GuildCargo, online,
@@ -429,8 +434,9 @@ internal static class ServerRuntime
         var guildDungeonScrollHandler = new GuildDungeonScrollHandler(new Game.Guild.GuildDungeonScrollService(repository,
             itemResources.Items, guildDungeons, guildManagement, clock), inventoryProjection, log);
         var guildTeleportService = new Game.Guild.GuildTeleportService(repository, parties, towns, guildManagement, clock,
-            error => log.Write("guild_teleport_failed", new { Error = error.Message }));
-        var guildTeleportHandler = new GuildTeleportHandler(guildTeleportService, projection, log);
+            error => log.Write("guild_teleport_failed", new { Error = error.Message }), guildParameters.TeleportCost,
+            itemResources.EpicPieces);
+        var guildTeleportHandler = new GuildTeleportHandler(guildTeleportService, projection, log, inventoryProjection);
         projection.GuildPanels = guildPanels;
         projection.GuildDungeons = guildDungeonProjection;
         projection.GuildEconomy = guildEconomyProjection;
@@ -948,7 +954,7 @@ internal static class ServerRuntime
             new EpicProductionHandler(epicProduction,epicAbilities,epicPolicy,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,
                 epicProductionProjection,inventoryProjection,clock),
             new InventoryHandler(new InventoryService(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock), inventoryProjection, log, tradeHandler,
-                knightShields),
+                knightShields, collectBoxProjection),
             new ItemChangeHandler(new(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, clock), inventoryProjection, log),
             new CubeContractHandler(new CubeContractService(itemResources.Contracts), inventoryProjection, log, clock),
             new ConsumableUseHandler(new InventoryConsumableUseService(itemResources.RecoveryConsumables, clock), log, tutorials, itemResources.Items, inventoryProjection,
@@ -1149,7 +1155,7 @@ internal static class ServerRuntime
         {
             if (dungeon is DungeonHandler formal) formal.PreparePartyContext(context);
             settlement?.PreparePartyContext(context);
-            if (collectBoxProjection.HasEpicDisplayBoxes)
+            if (itemResources.EpicCollection is not null)
                 context.RefreshEpicCollection = () => collectBoxProjection.RefreshEpicAsync(context);
         }
 

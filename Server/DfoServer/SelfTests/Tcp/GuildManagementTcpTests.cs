@@ -43,9 +43,11 @@ internal static class GuildManagementTcpTests
             using (var reader = new BinaryReader(new MemoryStream(invitation)))
                 That(Text(reader) == "管理测试" && Text(reader) == "BWireMaster" && Text(reader) == "" &&
                     reader.ReadUInt32() == 1 && reader.ReadUInt16() == 1 && reader.ReadByte() == 0 &&
-                    reader.ReadUInt32() == 91 && Text(reader) == "BWireMaster" && reader.ReadUInt32() == 300 &&
+                    reader.ReadUInt32() == 91 && Text(reader) == "BWireMaster" &&
+                    reader.ReadUInt32() == 0 && reader.ReadUInt32() == 0 && reader.ReadUInt32() == 1600000000 &&
+                    reader.ReadUInt32() == 300 && reader.ReadByte() == 0 && reader.ReadByte() == 1 &&
                     reader.BaseStream.Position == reader.BaseStream.Length,
-                    "真实151→147邀请窗口字段独立解码完整，末尾容量300");
+                    "真实151→147邀请窗口含签到、排名、创建时间、容量、阶级和等级");
             target.Send(152, [0]);
             target.Send(156, Dstr("BRejectBar"));
             target.Expect(1, 156, [1]);

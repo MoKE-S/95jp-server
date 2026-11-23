@@ -5,23 +5,32 @@ namespace DfoServer.GameWorld.Items;
 internal sealed class EpicCollectionCatalog
 {
     readonly ItemCatalog items;
-    readonly FrozenSet<int> ids;
+    readonly FrozenDictionary<int, byte> levels;
     readonly FrozenDictionary<(byte Level, string Name), int> byTemplate;
+    internal IReadOnlyList<int> EntryIds { get; }
+    internal CollectBoxEntry? NativeBox { get; }
 
     internal static bool IsDisplayBox(CollectBoxEntry box) =>
         box.Index is >= 1 and <= 3 && box.Slots.Any(slot => slot.Metadata is >= 201 and <= 203);
 
     internal static EpicCollectionCatalog? Load(CollectBoxCatalog boxes, ItemCatalog items)
     {
-        if (!boxes.Entries.Any(IsDisplayBox)) return null;
-        if (boxes.Entries.Length != 3 || boxes.Entries.Any(box => !IsDisplayBox(box)))
+        bool display = boxes.Entries.Any(IsDisplayBox);
+        boxes.TryGet(9, out var native);
+        if (native is not null && (native.Slots.Length != 24 || native.ResolveExpiration(null) is not null ||
+            !native.Slots.Select(slot => slot.Metadata).SequenceEqual(Enumerable.Range(101, 24)) ||
+            native.Slots.Any(slot => slot.ItemId <= 0)))
+            throw new InvalidDataException("史诗收集箱 9 号属性资源无效");
+        if (!display && native is null) return null;
+        if (display && (boxes.Entries.Length != 3 || boxes.Entries.Any(box => !IsDisplayBox(box))))
             throw new InvalidDataException("史诗收集箱必须配置三个展示箱");
-        return new(boxes, items);
+        return new(boxes, items, native);
     }
 
-    EpicCollectionCatalog(CollectBoxCatalog boxes, ItemCatalog items)
+    EpicCollectionCatalog(CollectBoxCatalog boxes, ItemCatalog items, CollectBoxEntry? native)
     {
         this.items = items;
+        NativeBox = native;
         using var stream = typeof(EpicCollectionCatalog).Assembly.GetManifestResourceStream("DfoServer.Resources.epic-collection.txt")
             ?? throw new InvalidDataException("史诗收集目录缺失");
         using var reader = new StreamReader(stream);
@@ -43,6 +52,9 @@ internal sealed class EpicCollectionCatalog
 
         foreach (var (level, count) in new (byte Level, int Count)[] { (85, 185), (90, 110), (95, 245) })
         {
+            if (representatives.Count(item => item.MinimumLevel == level) != count)
+                throw new InvalidDataException($"史诗收集目录分级件数不符：{level}");
+            if (native is not null) continue;
             byte index = checked((byte)(3 - (level - 85) / 5));
             var box = boxes.Get(index);
             var rows = box.Slots.Where(slot => slot.ItemId > 0).ToArray();
@@ -53,13 +65,16 @@ internal sealed class EpicCollectionCatalog
                     .OrderBy(item => item.Id).Select(item => item.Id)))
                 throw new InvalidDataException($"史诗收集箱格位与发行目录不符：{index}");
         }
-        ids = representatives.Select(item => item.Id).ToFrozenSet();
+        EntryIds = representatives.OrderBy(item => item.MinimumLevel).ThenBy(item => item.Id).Select(item => item.Id).ToArray();
+        levels = representatives.ToFrozenDictionary(item => item.Id, item => item.MinimumLevel);
         byTemplate = representatives.ToFrozenDictionary(item => (item.MinimumLevel, item.Name), item => item.Id);
     }
 
+    internal int Level(int id) => levels.GetValueOrDefault(id);
+
     internal int Resolve(int id)
     {
-        if (ids.Contains(id)) return id;
+        if (levels.ContainsKey(id)) return id;
         return items.TryGet(id, out var item) && Eligible(item) ? byTemplate.GetValueOrDefault((item.MinimumLevel, item.Name)) : 0;
     }
 

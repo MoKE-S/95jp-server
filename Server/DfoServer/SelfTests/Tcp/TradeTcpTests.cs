@@ -342,17 +342,19 @@ internal static class TradeTcpTests
         invitee.Expect(0, 655, []);
         Confirm(inviter, invitee);
         Confirm(invitee, inviter);
-        inviter.Expect(0, 18);
-        invitee.Expect(0, 18);
-        inviter.Expect(0, 1681);
-        invitee.Expect(0, 1681);
-        inviter.Barrier();
-        invitee.Barrier();
+        foreach (var peer in new[] { inviter, invitee })
+        {
+            var finish = peer.Expect(0, 18).Body;
+            That(finish.Length == 10 && U16(finish, 0) == 2 && U16(finish, 2) == 0 && U16(finish, 4) == 0,
+                "金币与道具同时成交时，结果先列金币槽再列道具槽");
+            peer.Expect(0, 1681);
+            peer.Barrier();
+        }
         inviter.NoFrame(150, "成交后不能发送取消通知", (0, 16));
         invitee.NoFrame(150, "成交后不能发送取消通知", (0, 16));
-        That(Convert.ToInt64(fixture.Query("SELECT gold FROM characters WHERE id=$p0", inviter.Id)[0][0]) == 975 &&
-            Convert.ToInt64(fixture.Query("SELECT gold FROM characters WHERE id=$p0", invitee.Id)[0][0]) == 1025,
-            "交易提交双方金币并保留取回的金额");
+        That(Convert.ToInt64(fixture.Query("SELECT gold FROM characters WHERE id=$p0", inviter.Id)[0][0]) == 974 &&
+            Convert.ToInt64(fixture.Query("SELECT gold FROM characters WHERE id=$p0", invitee.Id)[0][0]) == 1023,
+            "双方按实际收到的金币分别扣除向下取整的百分之三手续费");
         var repository = new CharacterRepository(fixture.Database);
         using var firstOwner = new AccountOwners().Acquire("tradea", () => { });
         using var secondOwner = new AccountOwners().Acquire("tradeb", () => { });
@@ -405,7 +407,7 @@ internal static class TradeTcpTests
             writer.Write((byte)received.Position.List); writer.Write((ushort)received.Position.Index); writer.Write(received.Core.ItemId);
             writer.Write(1u); writer.Write((byte)4); writer.Write((ushort)3); writer.Write(0u); writer.Write(0u); writer.Write(-1); writer.Write((ushort)0);
         }));
-        second.Expect(1, 19, [0, 1, 0]);
+        second.Expect(1, 19, [0, 1, 0, (byte)received.Position.List, 4]);
         first.Send(24, [0]); first.Expect(1, 24, [1]); first.Expect(0, 16); second.Expect(0, 16);
         first.Barrier(); second.Barrier();
         That(repository.List(secondOwner).Single().Inventory.Items.Single(item => item.Uid == received.Uid) == received,
@@ -445,6 +447,11 @@ internal static class TradeTcpTests
         That(update.Length == 123 && BitConverter.ToUInt16(update, 0) == 3 &&
             BitConverter.ToUInt32(update, 2) == (take ? uint.MaxValue : (uint)item.Core.ItemId),
             "交易物品放入和取回同步对方行号与模板");
+        uint expectedValue = take ? 0 : item.Core.IsStackable ? count : 999_999_998;
+        That(BitConverter.ToUInt32(update, 6) == expectedValue, "交易通知携带实际堆叠报价量或装备标记");
+        if (!take && item.Core.IsStackable)
+            That(update[10] == item.Core.Attr && update[120] == item.Core.Extension120,
+                "堆叠报价保留物品属性和交易状态");
     }
 
     private static void MoveGold(TcpPeer actor, TcpPeer other, byte source, byte destination, uint amount, uint offered)

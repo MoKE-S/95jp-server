@@ -113,7 +113,9 @@ internal static class GuildStorageTests
                 string.Join(",", Enumerable.Range(0, 55).Select(_ => $"({created.GuildId},{now},1,'seed','{seedCore}',1)")) +
                 $",({other.GuildId},{now},1,'other','{seedCore}',1)");
             var request = new GuildCargoRequest(true, InventoryListType.Main, 121, 0, item.ItemId, 100);
-            var template = new ItemTemplate(item.ItemId, item.Kind, 0, 0, 0, 10000, 0, 0, 0, "[trade]", ushort.MaxValue, 0, "Cargo item");
+            var template = new ItemTemplate(item.ItemId, item.Kind, 0, 0, 0, 10000, 0, 0, 0, "[free]", ushort.MaxValue, 0, "Cargo item");
+            TestCheck.That(GuildCargoRules.Plan(characters[0], cargo, request, template with { AttachType = "[trade]" },
+                true, now, 56).Error != 0, "普通可交易物品不满足公会仓存入资格");
             var deposit = GuildCargoRules.Plan(characters[0], cargo, request, template, true, now, 56);
             GuildCargoCommit Deposit() => Write(leases[0], (DbConnection db, DbTransaction tx, out bool commit) => repository.CommitGuildCargoInTransaction(db, tx, out commit, CargoActor(0), deposit, Key(1), now));
             Fault(storage, "guild_cargo_receipts", true);
@@ -167,6 +169,38 @@ internal static class GuildStorageTests
             RejectConstraint(() => Sql($"INSERT INTO guild_npc_training_receipts(request_id,selection) VALUES('{Key(105)}','[]')"), 1452, "训练选择回执不能引用不存在的父回执");
             Sql($"DELETE FROM character_guild_npc_item_crafts WHERE character_id={characters[0].Id}");
             TestCheck.That(State(2).Revision == secondBefore.Revision, "整批公会资产、贡献、NPC和申请未修改另一公会版本");
+            var runtime = new CharacterRepository(storage);
+            uint guildId = checked((uint)created.GuildId);
+            TestCheck.That(runtime.ReadGuildAttendanceCount(guildId, now) == 1 &&
+                runtime.ReadGuildAttendanceCount(guildId, now - 1) == 0, "公会人数只计当前会籍与截止前出勤");
+            long cargoRevision = Cargo(0).Revision;
+            TestCheck.That(runtime.RaiseGuildCargoCapacity(56) > 0 && Cargo(0).Capacity == 56 &&
+                Cargo(0).Revision == cargoRevision + 1 && runtime.RaiseGuildCargoCapacity(56) == 0 &&
+                Cargo(0).Revision == cargoRevision + 1, "启动扩展公会仓容量只递增一次");
+            var leader = new GuildTeleportPeer(Actor(1), 0, _ => { }, (_, _) => Task.CompletedTask, 0);
+            var follower = new GuildTeleportPeer(Actor(0), 1, _ => { }, (_, _) => Task.CompletedTask, 0);
+            var leadBefore = Load(1);
+            var followBefore = Load(0);
+            var target = new Location(2, 0, 30, 40);
+            var stack = leadBefore.Inventory.Items[0];
+            var after = leadBefore.Inventory with
+                { Items = leadBefore.Inventory.Items.Replace(stack, stack with { Core = stack.Core with { Value = stack.Core.Count - 1 } }) };
+            var expense = new InventoryPlan(leadBefore.Inventory, after, "guild_teleport_coin", new(leadBefore));
+            var entitlement = runtime.ReadGuildTeleportEntitlement(leases[1], leadBefore.Id)!;
+            var plan = new GuildTeleportCommitPlan(Key(106), entitlement, leader,
+                [new(leader, leadBefore, target, location), new(follower, followBefore, target, location)],
+                () => true, Source: 5, LeaderInventory: expense);
+            Fault(storage, "guild_teleport_receipts", true);
+            try { RejectDb(() => runtime.CommitGuildTeleport(plan), "传送回执晚失败整组回滚"); }
+            finally { Fault(storage, "guild_teleport_receipts", false); }
+            TestCheck.That(Load(0).Position == followBefore.Position && Load(1).Position == leadBefore.Position &&
+                Load(1).Inventory.Items.SequenceEqual(leadBefore.Inventory.Items), "晚失败不保留扣币或半队传送");
+            TestCheck.That(runtime.CommitGuildTeleport(plan).Success && Load(0).Position == target && Load(1).Position == target &&
+                Load(1).Inventory.Items.SequenceEqual(after.Items) && Load(1).Revision == leadBefore.Revision + 1 &&
+                runtime.ReadGuildTeleportEntitlement(leases[1], leadBefore.Id) == entitlement,
+                "带费用组队传送同事务扣资产和落点，并保留公会福利次数");
+            TestCheck.That(runtime.CommitGuildTeleport(plan).Replayed && Load(1).Inventory.Items.SequenceEqual(after.Items),
+                "原传送回执重放不重复扣费");
             if (storage is SqliteAccountDatabase)
             {
                 var gm = repository.ReadGmSocial(leases[0].Account, characters[0].Name);

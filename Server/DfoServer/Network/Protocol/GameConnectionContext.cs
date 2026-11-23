@@ -1,6 +1,7 @@
 using DfoServer.Game.Session;
 using DfoServer.Game.Accounts;
 using System.Net;
+using System.Collections.Immutable;
 using DfoServer.GameWorld.Channels;
 using DfoServer.Network.Builders;
 
@@ -22,6 +23,8 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal (long Epoch, int[] ItemIds)? ActivityCalendarItems { get; set; }
     internal PartyCardTemplate? PartyCardTemplate { get; set; }
     internal (long Epoch, int Count)? EpicCollectionDisplay { get; set; }
+    internal (long Epoch, string Nonce, long RequestedAt)? EpicCollectionSubscription { get; set; }
+    internal (long Epoch, string Nonce, ImmutableSortedSet<int> Owned)? EpicCollectionGalleryDisplay { get; set; }
     internal Func<Task>? RefreshEpicCollection { get; set; }
     internal DfoServer.Network.Projection.FiendwarCounterRoom? FiendwarCounterRoom { get; set; }
     internal DfoServer.Game.Dungeons.FiendwarKeyLeaseMessage? FiendwarWrittenOffer { get; set; }

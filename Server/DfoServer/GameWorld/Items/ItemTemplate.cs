@@ -45,6 +45,7 @@ internal sealed record ItemTemplate(int Id, ItemKind Kind, byte EquipmentSlot, b
     public AccountCargoAcquisition? AcquisitionAccountCargo { get; init; }
     public bool HasAcquisitionEffect => AcquisitionContract is not null || PersonalCargoUpgradeTarget > 0 || AcquisitionAccountCargo is not null;
     public bool PvpFreeEquipment { get; init; }
+    public bool IsEquipmentSocketOpener { get; init; }
     public bool PersonalCargoForbidden { get; init; }
     public bool AccountCargoForbidden { get; init; }
     public AccountMaterialDefinition? AccountMaterial { get; init; }

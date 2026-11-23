@@ -4,6 +4,13 @@ namespace DfoServer.Network.Builders;
 
 internal static class GuildPackets
 {
+    public static byte[] HallWaitDeadline(uint unix)
+    {
+        var body = new byte[4];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(body, unix);
+        return body;
+    }
+
     public static byte[] Invite(GuildPermit permit)
     {
         using var stream = new MemoryStream();

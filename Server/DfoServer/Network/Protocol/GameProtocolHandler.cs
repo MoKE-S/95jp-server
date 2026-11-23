@@ -216,6 +216,10 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             if (notice.NpcsChanged) guildNpcs?.Post(context);
         };
         session.GuildCargoNoticeArrived = notice => guildCargo?.Post(context, notice);
+        session.GuildHallWaitDeadlineArrived = notice => sender.Post(0, (ushort)NotiPacketType.GUILD_AGIT_WAIT_CONTRIB_INFO,
+            GuildPackets.HallWaitDeadline(notice.DeadlineUnix), "guild_hall_wait_deadline",
+            () => context.Owner.IsCurrent && session.Ready && session.SelectionEpoch == notice.Epoch &&
+                session.Selected?.Id == notice.CharacterId);
         session.GuildManagementClosing = () => { guildInvitations?.Close(session); guildEconomy?.Close(session); guildTeleportService?.Close(session); };
         guildTeleport?.PrepareContext(context);
         session.GuildPresenceFailed = failure => log.Write("guild_presence_failed", new

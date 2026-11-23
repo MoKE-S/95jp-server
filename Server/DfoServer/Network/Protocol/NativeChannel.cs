@@ -63,6 +63,8 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
         var next = entry.Context.Owner.Execute(() =>
         {
             if (!IsRegistered(entry)) throw new InvalidDataException("Expired native association");
+            if (!NormalizePeer(connection.Peer).Equals(NormalizePeer(entry.Context.Peer)))
+                throw new InvalidDataException("Native association peer does not match game connection");
             var value = new NativeLease(entry, connection, () => Disconnect(connection));
             previous = Interlocked.Exchange(ref entry.Current, value);
             return value;
@@ -71,6 +73,8 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
         try { previous?.Disconnect(); return next; }
         catch { next.Dispose(); throw; }
     }
+
+    static IPAddress NormalizePeer(IPAddress peer) => peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer;
 
     void Disconnect(ConnectionContext connection)
     {
@@ -85,7 +89,12 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
 
     public async Task RunAsync(ConnectionContext connection)
     {
-        var packet = await NativeFrame.ReadAsync(connection.Stream, connection.Stop);
+        NativePacket packet;
+        using (var firstFrame = CancellationTokenSource.CreateLinkedTokenSource(connection.Stop))
+        {
+            firstFrame.CancelAfter(TimeSpan.FromSeconds(15));
+            packet = await NativeFrame.ReadAsync(connection.Stream, firstFrame.Token);
+        }
         await using var lease = Bind(packet.Association, connection);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection.Stop, lease.Context.Stop);
         log.Write("native_associated", new { Connection = connection.Id, GameConnection = lease.Context.Id,

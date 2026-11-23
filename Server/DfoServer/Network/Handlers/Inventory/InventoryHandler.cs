@@ -3,13 +3,15 @@ using DfoServer.Game.Inventory.Services;
 using DfoServer.Infrastructure;
 using DfoServer.Network.Builders.Inventory;
 using DfoServer.Network.Parsers.Inventory;
+using DfoServer.Network.Projection;
 using DfoServer.Network.Projection.Inventory;
 using DfoServer.Network.Protocol;
 
 namespace DfoServer.Network.Handlers.Inventory;
 
 internal sealed partial class InventoryHandler(InventoryService inventory, InventoryProjection projection,
-    ServerLog? log = null, TradeHandler? trade = null, InventoryKnightShieldService? knightShields = null) : IGameCommandModule
+    ServerLog? log = null, TradeHandler? trade = null, InventoryKnightShieldService? knightShields = null,
+    CollectBoxProjection? collectBoxes = null) : IGameCommandModule
 {
     public void Register(GameCommandRegistry commands)
     {
