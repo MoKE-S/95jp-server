@@ -2804,6 +2804,13 @@ CREATE TABLE account_strongway2019_event_claims(
   CHECK((spec_id<2 AND period>0) OR (spec_id>=2 AND period=0))
 );
 
+CREATE TABLE account_epic_collection (
+    account TEXT NOT NULL,
+    item_id INTEGER NOT NULL CHECK(item_id>0),
+    acquired_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY(account,item_id)
+) STRICT;
+
 CREATE TABLE character_dungeon_best_clear_times(
   character_id INTEGER NOT NULL CHECK(typeof(character_id)='integer' AND character_id BETWEEN 1 AND 65535),
   account TEXT NOT NULL CHECK(typeof(account)='text' AND length(account)>0),

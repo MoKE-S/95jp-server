@@ -99,11 +99,13 @@ internal sealed partial class CharacterRepository
 
     // 仅在一次完整列表读取中共享，不跨请求缓存账号余额、限购或仓库。
     sealed record AccountInventory(AccountWallet Wallet, AccountCargoState Cargo, EpicPieceBook Pieces,
-        ImmutableArray<InventoryItem> Items, ImmutableArray<ShopPurchaseCount> Purchases, SkinStorageState Skins);
+        ImmutableArray<InventoryItem> Items, ImmutableArray<ShopPurchaseCount> Purchases, SkinStorageState Skins,
+        ImmutableSortedSet<int> EpicCollection);
 
     static AccountInventory ReadAccountInventory(SqliteConnection db, string account, SqliteTransaction? transaction, bool includeItems = true,
         EpicPieceBook? reuseEpicPieces = null) =>
         new(ReadAccountWallet(db, account, transaction), ReadAccountCargo(db, account, transaction),
             ReadEpicPieces(db, account, transaction, reuseEpicPieces), includeItems ? ReadInventoryItems(db, account, null, transaction) : [],
-            ReadShopPurchases(db, account, 0, transaction), ReadAccountSkins(db, account, transaction));
+            ReadShopPurchases(db, account, 0, transaction), ReadAccountSkins(db, account, transaction),
+            ReadEpicCollection(db, transaction, account));
 }

@@ -21,6 +21,8 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     // 本连接当前目录的账号材料显示槽；余额仍只取Selected的钱包，不进入实体库存。
     internal (long Epoch, int[] ItemIds)? ActivityCalendarItems { get; set; }
     internal PartyCardTemplate? PartyCardTemplate { get; set; }
+    internal (long Epoch, int Count)? EpicCollectionDisplay { get; set; }
+    internal Func<Task>? RefreshEpicCollection { get; set; }
     internal DfoServer.Network.Projection.FiendwarCounterRoom? FiendwarCounterRoom { get; set; }
     internal DfoServer.Game.Dungeons.FiendwarKeyLeaseMessage? FiendwarWrittenOffer { get; set; }
     internal DfoServer.Network.Projection.AntonNativeRoom? AntonNativeRoom { get; set; }

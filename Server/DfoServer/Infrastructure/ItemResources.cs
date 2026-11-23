@@ -60,6 +60,7 @@ internal sealed class ItemResources
     public MedalUpgradeCatalog MedalUpgrades { get; }
     public CreatureEggCatalog CreatureEggs { get; }
     public CollectBoxCatalog CollectBoxes { get; }
+    public EpicCollectionCatalog? EpicCollection { get; }
     public GameWorld.Creatures.CreatureCatalog Creatures { get; }
     public GameWorld.Creatures.CreatureGroupCatalog CreatureGroups { get; }
     public AvatarPackageCatalog AvatarPackages { get; }
@@ -125,6 +126,7 @@ internal sealed class ItemResources
         EpicPieceBonusDrops = new(archive, Items);
         expertJobs = new(() => ExpertJobScriptCatalog.Load(archive, Items, stackable));
         CollectBoxes = new(archive, Items);
+        EpicCollection = EpicCollectionCatalog.Load(CollectBoxes, Items);
         CashShop = CashShopCatalog.Load(archive);
         PrivilegeServices = PrivilegeServiceCatalog.Load(archive, CashShop, Items);
         DevilContracts = new(archive, stackable, CashShop);

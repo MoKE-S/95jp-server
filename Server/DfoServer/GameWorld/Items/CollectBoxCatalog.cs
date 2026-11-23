@@ -135,8 +135,9 @@ internal sealed class CollectBoxCatalog
 
     void ValidateTemplates(Func<int, ItemTemplate> item)
     {
-        foreach (int itemId in Entries.SelectMany(entry => entry.Slots).Where(slot => slot.ItemId > 0).Select(slot => slot.ItemId)
-                     .Concat(Entries.SelectMany(entry => entry.Extensions).Select(extension => extension.ItemId)).Distinct())
+        var beadBoxes = Entries.Where(entry => !EpicCollectionCatalog.IsDisplayBox(entry)).ToArray();
+        foreach (int itemId in beadBoxes.SelectMany(entry => entry.Slots).Where(slot => slot.ItemId > 0).Select(slot => slot.ItemId)
+                     .Concat(beadBoxes.SelectMany(entry => entry.Extensions).Select(extension => extension.ItemId)).Distinct())
         {
             var template = item(itemId);
             if (template.Id != itemId || template.Kind is not (ItemKind.Consumable or ItemKind.Material or ItemKind.Quest or
@@ -144,7 +145,7 @@ internal sealed class CollectBoxCatalog
                 template.StackLimit <= 0 || template.IsPremiumService || template.AcquisitionContract is not null)
                 throw new InvalidDataException("PVF宝珠收集箱只允许普通堆叠模板: " + itemId);
         }
-        foreach (var extension in Entries.SelectMany(entry => entry.Extensions))
+        foreach (var extension in beadBoxes.SelectMany(entry => entry.Extensions))
             if (extension.RequiredCount > item(extension.ItemId).StackLimit)
                 throw new InvalidDataException("PVF宝珠收集箱续期数量超过模板堆叠上限: " + extension.ItemId);
     }
