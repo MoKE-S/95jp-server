@@ -407,6 +407,11 @@ internal static class SqliteMigrations
             if (!KnownTable(db, tx, "account_epic_collection", CharacterRepository.EpicCollectionSchema))
                 Execute(db, tx, CharacterRepository.EpicCollectionSchema);
         }),
+        new(219, "账号注销后保留身份记录", (db, tx) =>
+        {
+            if (!KnownTable(db, tx, "retired_accounts", AuthenticationRepository.RetiredAccountsSchema))
+                Execute(db, tx, AuthenticationRepository.RetiredAccountsSchema);
+        }),
     ];
 
     static void UpgradeFatigueBattery209(SqliteConnection db, SqliteTransaction tx)
@@ -2811,6 +2816,7 @@ internal static class SqliteMigrations
             (DazzlementTowerSchema.ProgressTable,DazzlementTowerSchema.ProgressDefinition),
             (DazzlementTowerSchema.ClearTable,DazzlementTowerSchema.ClearDefinition),
             ("account_epic_collection",CharacterRepository.EpicCollectionSchema),
+            ("retired_accounts",AuthenticationRepository.RetiredAccountsSchema),
             (Strongway2019CompletionSchema.Table,Strongway2019CompletionSchema.Definition),
             (Strongway2019MatchingCheckpointSchema.Table,Strongway2019MatchingCheckpointSchema.Definition),
             ("evildom_war_battles",EvildomWarRecoverySchema.Battles.Replace(" IF NOT EXISTS", "", StringComparison.Ordinal)),

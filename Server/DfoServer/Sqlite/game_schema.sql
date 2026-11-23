@@ -383,6 +383,8 @@ CREATE TABLE accounts(
     revision INTEGER NOT NULL DEFAULT 1
 );
 
+CREATE TABLE retired_accounts(account_id TEXT NOT NULL PRIMARY KEY REFERENCES accounts(account_id));
+
 CREATE TABLE guild_settings(
     guild_id INTEGER PRIMARY KEY REFERENCES guilds(guild_id) ON DELETE CASCADE,
     revision INTEGER NOT NULL DEFAULT 0 CHECK(revision>=0),

@@ -5,6 +5,7 @@ namespace DfoServer.Persistence;
 
 public sealed class AuthenticationRepository(string path) : IAccountCredentialStore
 {
+    internal const string RetiredAccountsSchema = "CREATE TABLE retired_accounts(account_id TEXT NOT NULL PRIMARY KEY REFERENCES accounts(account_id))";
     readonly SqliteGameDatabase database = new(path);
 
     public AccountCredential? Find(string accountId)
@@ -44,7 +45,7 @@ public sealed class AuthenticationRepository(string path) : IAccountCredentialSt
         using var write = db.BeginWrite("AuthenticationRepository.SetDisabled");
         using var cmd = db.CreateCommand();
         cmd.Transaction = write.Transaction;
-        cmd.CommandText = "UPDATE accounts SET disabled=$disabled,revision=revision+1 WHERE account_id=$account";
+        cmd.CommandText = "UPDATE accounts SET disabled=$disabled,revision=revision+1 WHERE account_id=$account AND NOT EXISTS (SELECT 1 FROM retired_accounts WHERE account_id=$account)";
         cmd.Parameters.AddWithValue("$disabled", disabled ? 1 : 0);
         cmd.Parameters.AddWithValue("$account", accountId);
         bool changed = cmd.ExecuteNonQuery() == 1;
@@ -59,7 +60,7 @@ public sealed class AuthenticationRepository(string path) : IAccountCredentialSt
         using var tx = write.Transaction;
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
-        cmd.CommandText = "UPDATE accounts SET salt=$salt,password_hash=$hash,iterations=$iterations,revision=revision+1 WHERE account_id=$account";
+        cmd.CommandText = "UPDATE accounts SET salt=$salt,password_hash=$hash,iterations=$iterations,revision=revision+1 WHERE account_id=$account AND NOT EXISTS (SELECT 1 FROM retired_accounts WHERE account_id=$account)";
         cmd.Parameters.AddWithValue("$salt", password.Salt.ToArray());
         cmd.Parameters.AddWithValue("$hash", password.Hash.ToArray());
         cmd.Parameters.AddWithValue("$iterations", password.Iterations);
@@ -78,8 +79,8 @@ public sealed class AuthenticationRepository(string path) : IAccountCredentialSt
         using var cmd = db.CreateCommand();
         cmd.Transaction = write.Transaction;
         cmd.CommandText = password is not null
-            ? "UPDATE accounts SET salt=$salt,password_hash=$hash,iterations=$iterations,revision=revision+1 WHERE account_id=$account AND revision=$revision RETURNING disabled,revision"
-            : "UPDATE accounts SET disabled=$disabled,revision=revision+1 WHERE account_id=$account AND revision=$revision RETURNING disabled,revision";
+            ? "UPDATE accounts SET salt=$salt,password_hash=$hash,iterations=$iterations,revision=revision+1 WHERE account_id=$account AND revision=$revision AND NOT EXISTS (SELECT 1 FROM retired_accounts WHERE account_id=$account) RETURNING disabled,revision"
+            : "UPDATE accounts SET disabled=$disabled,revision=revision+1 WHERE account_id=$account AND revision=$revision AND NOT EXISTS (SELECT 1 FROM retired_accounts WHERE account_id=$account) RETURNING disabled,revision";
         cmd.Parameters.AddWithValue("$account", accountId);
         cmd.Parameters.AddWithValue("$revision", expectedRevision);
         if (password is not null)
@@ -95,5 +96,28 @@ public sealed class AuthenticationRepository(string path) : IAccountCredentialSt
             result = row.Read() ? new(row.GetInt32(0) != 0, row.GetInt64(1)) : null;
         write.Transaction.Commit();
         return result;
+    }
+
+    internal bool TryRetire(string accountId, long expectedRevision)
+    {
+        if (expectedRevision is < 0 or long.MaxValue) return false;
+        using var db = database.Open();
+        using var write = db.BeginWrite("AuthenticationRepository.TryRetire");
+        using var cmd = db.CreateCommand();
+        cmd.Transaction = write.Transaction;
+        cmd.CommandText = """
+            UPDATE accounts SET disabled=1,revision=revision+1
+            WHERE account_id=$account AND revision=$revision
+              AND NOT EXISTS (SELECT 1 FROM retired_accounts WHERE account_id=$account)
+              AND NOT EXISTS (SELECT 1 FROM characters WHERE account=$account)
+            """;
+        cmd.Parameters.AddWithValue("$account", accountId);
+        cmd.Parameters.AddWithValue("$revision", expectedRevision);
+        if (cmd.ExecuteNonQuery() != 1) return false;
+        cmd.Parameters.RemoveAt("$revision");
+        cmd.CommandText = "INSERT INTO retired_accounts(account_id) VALUES($account)";
+        cmd.ExecuteNonQuery();
+        write.Transaction.Commit();
+        return true;
     }
 }

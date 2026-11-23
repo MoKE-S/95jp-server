@@ -53,7 +53,11 @@ internal sealed class LoginHandler(ServerOptions options, AccountOwners owners, 
                 return null;
             }
             connection.Stop.ThrowIfCancellationRequested();
-            owner.Execute(() => true);
+            if (!owner.Execute(() => accounts.StillValid(identity)))
+            {
+                log.Write("auth_rejected", new { Connection = connection.Id, Failure = "AccountStateChanged" });
+                return null;
+            }
             log.Write("authenticated", new { Connection = connection.Id, Account = identity.AccountId, owner.Generation, Channel = channel.Entry,
                 UserMode = DfoServer.Game.Session.UserStatePolicy.Mode(channel.Entry.Type).ToString() });
             transferred = true;
