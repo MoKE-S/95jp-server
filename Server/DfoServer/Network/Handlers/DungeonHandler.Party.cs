@@ -235,6 +235,14 @@ internal sealed partial class DungeonHandler
             foreach (var member in notice.Members)
                 await context.Notify(NotiPacketType.USER_STATE, DungeonPackets.DungeonPlayerState(member.Actor.Character.Id), "party_selection_state", Guard);
             await PublishPartyHostAsync(context, notice.Members, Guard);
+            if (DfoServer.Game.Characters.BeastChannel.IsEntry(context.Session.ChannelEntry))
+            {
+                await town.RefreshRevisedBeastCountsAsync(context, Guard);
+                await context.Notify(NotiPacketType.ENTER_SELECT_DUNGEON,
+                    DungeonPackets.RevisedBeastSelectNotice([RevisedBeastSelection.DailyDungeon(context.Session.DungeonBusinessNow)]),
+                    "party_revised_beast_selection", Guard);
+                return;
+            }
             RaidCombatProjection.Selection(context, Guard);
             // 与修炼场指定直入、TAG/帝国15相同：城镇直入先发42B空27建立scene2，585之后、28/29之前；已在选图的不重复打开。
             if (notice.Kind == PartyDungeonNoticeKind.RaidSelection && notice.SceneTransition)
@@ -335,6 +343,8 @@ internal sealed partial class DungeonHandler
                 if (scene.Entry.Hope is { } hope)
                     await context.Reply(CmdPacketType.ACCEPT_QUEST, QuestPackets.Accepted(hope.Acceptance.QuestId,1,[]),
                         "party_operation_hope_quest_assigned",Current);
+                if (scene.Entry.IsRevisedBeast)
+                    await RevisedBeastCountProjection.RefreshAsync(context, rooms, Current);
                 if (notice.State == 1)
                 {
                     await context.Reply(CmdPacketType.EPLP_COMMAND, DungeonSettlementPackets.ResultCommand(1, (byte)DungeonResultOption.Retry), "party_result_retry", Current);

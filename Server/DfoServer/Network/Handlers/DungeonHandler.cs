@@ -380,14 +380,14 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 member.Slot == soloParty.Leader && ReferenceEquals(member.Actor.Session, context.Session));
         if (multiplePartyMembers || soloPartyEntry || context.Session.ReadEvildomWar() is not null)
         {
-            if (partyDungeons is null || revisedBeast || direct || replay || practice || continuation || sealDoor)
+            if (partyDungeons is null || direct || replay || practice || continuation || sealDoor)
                 return await RejectAsync();
             using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, context.Session.CurrentParty?.Invoke()?.Members ?? []);
             (string Reason, byte MemberSlot)? partyRejection = null;
             var entered = partyDungeons.Enter(context.Session, selection.DungeonIndex, selection.Parameter,
                 dungeons, rooms, drops, items, pieces, prepareDrops,
                 questId: hell ? 0u : selection.Unknown16, hellParty: hell, hellLegend: legend,
-                crackRewards: crackRewards,
+                crackRewards: crackRewards, beastMode: revisedBeast,
                 onRejected: (reason, slot) => partyRejection = (reason, slot));
             log.Write("formal_dungeon_entry", new { Connection = context.Id, Accepted = entered.Length > 0, Party = true,
                 Members = entered.Count(notice => notice.Kind == PartyDungeonNoticeKind.Entry), Dungeon = selection.DungeonIndex, Quest = selection.Unknown16, HellParty = hell, HellLegend = legend,

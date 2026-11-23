@@ -203,7 +203,7 @@ internal sealed partial class GameSession
         OperationHopeAdmission? hopeRetry = null)
     {
         if (revisedBeast && (!RevisedBeastSelection.IsQuestContext(questId) || hellParty || hellLegend || sealDoor || practice ||
-            classExperience || retry is not null || partyAdmission)) return RejectFormal("revised-beast-mode-conflict");
+            classExperience || retry is not null)) return RejectFormal("revised-beast-mode-conflict");
         if (hellParty) questId = 0;
         InventoryEventPrecondition? requiredEvent = null;
         if (dungeonId is 400000097 or 400000098)
@@ -820,6 +820,8 @@ internal sealed partial class GameSession
             var participantEntry = entry with { CharacterRevision = checked(expected.Revision + 1),
                 CompanionMapRows = source.Entry.CompanionMapRows, CompanionProfiles = source.Entry.CompanionProfiles,
                 AccountSupports = source.Entry.AccountSupports,
+                RevisedBeastEncounter = source.Entry.RevisedBeastEncounter,
+                CoinLimit = entry.IsRevisedBeast ? source.Entry.CoinLimit : entry.CoinLimit,
                 DropControlCaptured = source.Entry.DropControlCaptured, DropMultipliers = source.Entry.DropMultipliers };
             var participantAuthority = new NativeDungeonCombatAuthority();
             if (!SinglePlayerDungeonRun.TryCreate(participantEntry, state.LastAttempt + 1, epoch, source.Route, participantAuthority,

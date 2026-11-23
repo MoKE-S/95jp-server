@@ -95,7 +95,7 @@ internal sealed partial class GameSession
         Guid instance, uint firstKey, PartyDungeonPreparation? shared = null, uint questId = 0,
         bool hellParty = false, bool hellLegend = false, CrackDimensionRewardServices? crackRewards = null, bool allowDimensionHidden = true,
         byte memberCount = 1,
-        DfoServer.Game.Strongway2019.Strongway2019Admission? strongwayAdmission = null)
+        DfoServer.Game.Strongway2019.Strongway2019Admission? strongwayAdmission = null, bool revisedBeast = false)
     {
         LastFormalDungeonRejection = null;
         var retry = Phase == SessionPhase.Settlement ? FormalDungeonResultFocus() : null;
@@ -134,7 +134,7 @@ internal sealed partial class GameSession
             prepareDrops: prepareDrops ?? previousDrops, shared: shared, partyFirstKey: firstKey, partyInstance: instance, partyAdmission: true,
             hellParty: hellParty, hellLegend: hellLegend, crackRewards: crackRewards, allowDimensionHidden: allowDimensionHidden,
             partyMemberCount: memberCount,
-            strongwayAdmission: strongwayAdmission, hopeRetry: hopeRetry);
+            strongwayAdmission: strongwayAdmission, revisedBeast: revisedBeast, hopeRetry: hopeRetry);
         if (prepared is null && shared is not null) shared.Session.LastFormalDungeonRejection = LastFormalDungeonRejection;
         return owner.Execute(() =>
         {
@@ -336,7 +336,7 @@ internal sealed partial class GameSession
             PartyDungeonExitKind.FiendwarKeyRecovery => CanRecoverFiendwarKeys(dungeon.Run.Scene.Identity.InstanceId),
             PartyDungeonExitKind.FiendwarDefeat => raidCombat?.Battle.CanReturnFiendwarDefeat(raidCombat.Actor, dungeon.Run.Scene.Identity.InstanceId) == true,
             PartyDungeonExitKind.ResultSelection or PartyDungeonExitKind.ResultReturn =>
-                FormalDungeonResultFocus() is not null || RaidDungeonResultFocus() is not null,
+                FormalDungeonResultFocus() is not null || RaidDungeonResultFocus() is not null || CurrentRevisedBeastSettlement() is not null,
             _ => FormalDungeonResultFocus() is not null
         };
         if (!canExit)

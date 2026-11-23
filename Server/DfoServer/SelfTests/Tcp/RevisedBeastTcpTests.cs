@@ -166,5 +166,97 @@ internal static class RevisedBeastTcpTests
             That(f.Query("SELECT town,area FROM characters WHERE id=$p0", role.Id) is [[38L, 1L]] && ReturnSnapshot() == ordinaryReturn,
                 "离开魔兽频道回普通共享房间及原返回地区，不复用51号快照");
         }
+        await RunPartyResultAsync(source, root, resources);
+    }
+
+    static async Task RunPartyResultAsync(ServerOptions source, string root, TcpTestResources resources)
+    {
+        await using var f = new TcpTestFixture(source, Path.Combine(root, "revised-beast-party"), resources: resources);
+        var repo = new CharacterRepository(f.Database, resources.Quests);
+        string[] accounts = ["beast-duo-a", "beast-duo-b"];
+        foreach (string account in accounts)
+        {
+            using var owner = new AccountOwners().Acquire(account, () => { });
+            var seed = CharacterCreation.Prepare(account.Replace("-", ""), resources.Characters.Get(0),
+                resources.Towns.Room, resources.Towns.InitialReturn, resources.Learning.Get);
+            var role = repo.Create(owner, seed with
+            {
+                Level = 95, AcceptedStoryLevel = 95, CompletedQuests = [5927],
+                InitialLearning = SkillPointLedger.Synchronize(0, 0, 95, seed.InitialLearning with
+                    { Experience = resources.Growth.GetLevelStartExperience(95) }, resources.Learning)
+            });
+            var items = resources.ItemResources;
+            var inventory = new InventoryService(items.Items, items.GoldLimits, items.EpicPieces);
+            InventoryService.Commit(repo, owner, role, inventory.Grant(role, [new(10303752, 20)]));
+        }
+        await f.StartAsync();
+        int port = ChannelTcpTests.Endpoints(f)[49];
+        using var leader = Open(f, accounts[0], gamePort: port, channelNumber: 49);
+        using var member = Open(f, accounts[1], gamePort: port, channelNumber: 49);
+        foreach (var peer in new[] { leader, member })
+        {
+            peer.Select(prepared: true, nativeSwitch: true);
+            peer.Barrier();
+            var done = new HashSet<int> { 5927 };
+            var street = ChannelAreaLanding.DecideArea(resources.Towns, 51, 1, 95, done).Spot!;
+            peer.Travel(51, 1, street.X, street.Y, 38, 1, bottom: true);
+            var waiting = resources.Towns.Entrance(street, new Location(51, 2, 0, 0), done)!;
+            peer.Send(36, Area(51, 2, waiting.X, waiting.Y, 51, 1));
+            That(Drain(peer).Any(packet => packet is { Kind: 0, Opcode: 24 }), "双人夹具到达魔兽候战区");
+        }
+        leader.Send(10, Build(w => { w.Write(member.Id); w.Write((byte)0); w.Write(0u); w.Write(new byte[6]); }));
+        Both();
+        member.Send(11, Build(w => { w.Write(leader.Id); w.Write((byte)0); w.Write(0u); }));
+        Drain(member); Drain(leader);
+        leader.Send(15, new byte[4]);
+        int dungeon = RevisedBeastSelection.DailyDungeon(f.UtcNow);
+        That(Both().All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 27, Body.Length: 46 } && U32(packet.Body, 42) == dungeon)),
+            "魔兽两人都收到当日地图和选图界面");
+        byte[] entry = new byte[25]; BinaryPrimitives.WriteUInt32LittleEndian(entry, (uint)dungeon);
+        entry[9] = entry[10] = 255;
+        leader.Send(16, entry);
+        var entered = Both();
+        That(entered.All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 29 })), "魔兽两人成功进入同一局");
+        foreach (var peer in new[] { leader, member }) { peer.Send(37, new byte[8]); Drain(peer); }
+        Both();
+        var move = new byte[100]; move[0] = 1;
+        leader.Send(45, move);
+        var map = Both()[0].Single(packet => packet is { Kind: 0, Opcode: 29 }).Body;
+        foreach (var peer in new[] { leader, member }) { peer.Send(37, new byte[8]); Drain(peer); }
+        Both();
+        var encounter = SelfTestCatalogs.Rooms(resources.Archive).RevisedBeastEncounter(0);
+        foreach (int at in Enumerable.Range(0, map[18]).Select(index => 19 + 22 * index)
+                     .OrderBy(at => U32(map, at + 8) == encounter.AnneId ? 0 : 1))
+        {
+            leader.Send(39, FormalDungeonTcpTests.Death(U16(map, at + 6), leader.Id, map[at + 12]));
+            Both();
+        }
+        That(f.Query("SELECT count(*) FROM character_revised_beast_rewards WHERE character_id IN ($p0,$p1)", leader.Id, member.Id)
+            is [[2L]], "组队终局按两名原成员独立提交");
+        member.Send(72, [1, 2]);
+        That(Drain(member).All(packet => packet is not { Kind: 0, Opcode: 24 }), "非队长不能替全队回城");
+        leader.Send(72, [1, 2]);
+        That(Both().All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 24 }) &&
+            rows.Any(packet => packet is { Kind: 1, Opcode: 72, Body: [1, 1, 2] })), "队长的结果回城同时释放双端");
+
+        WirePacket[][] Both() => [Drain(leader), Drain(member)];
+        static WirePacket[] Drain(TcpPeer peer)
+        {
+            peer.SendBarrier();
+            var rows = new List<WirePacket>();
+            for (int i = 0; i < 200; i++)
+            {
+                var packet = peer.Read();
+                if (packet is { Kind: 1, Opcode: 1347 })
+                {
+                    Bytes(packet.Body, [1], "魔兽双人命令屏障");
+                    return rows.ToArray();
+                }
+                That(packet.Kind == 0 || packet.Opcode is 10 or 11 or 15 or 16 or 37 or 39 or 45 or 72 or 1002,
+                    $"魔兽双人仅允许组队和副本应答，实际 {packet.Kind}/{packet.Opcode}");
+                rows.Add(packet);
+            }
+            throw new InvalidOperationException("魔兽双人应答超过预算");
+        }
     }
 }

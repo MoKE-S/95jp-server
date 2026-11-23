@@ -507,6 +507,14 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
                     "revised_beast_result_focus", () => context.Session.CanUseRevisedBeastResult(beastResult));
                 return CommandResult.Handled;
             }
+            if (context.Session.PartyDungeon is { } beastParty)
+            {
+                using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, beastParty.Members);
+                var notices = option == 1 ? beastParty.ResultSelection(context.Session) : beastParty.ResultReturn(context.Session);
+                if (notices.Length == 0) return CommandResult.Unhandled;
+                await PartyDungeonProjection.PublishAsync(notices);
+                return CommandResult.Handled;
+            }
             if (option == 1)
             {
                 var selection = context.Session.OpenRevisedBeastOtherSelection(beastResult);
