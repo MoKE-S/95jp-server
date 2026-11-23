@@ -15,6 +15,27 @@ namespace DfoServer;
 
 internal static class LostLandSessionTests
 {
+    static void VerifyLabGates(PvfArchive pvf, DungeonRoomCatalog rooms)
+    {
+        var directory = DungeonRoomCatalog.ParsePassiveDirectory(pvf.ReadTokens("passiveobject/passiveobject.lst"), pvf.ResolveString);
+        Verify(new("map", new(3, 4), 38056, "map/lost_land/disappeared_town/38056(2,1)hidden_normal.map"),
+            37066, new(1, 2), null, 10);
+        Verify(new("boss", new(1, 2), 38062, "map/lost_land/disappeared_town/38062(0,0)hidden.map"),
+            37250, new(0, 2), 69660, 2);
+
+        void Verify(DungeonMap map, int objectId, DungeonPoint destination, int? requiredDeath, int fileCount)
+        {
+            var room = rooms.Get(map);
+            var warp = rooms.WithLostLandWarps(room).LostLandWarps.Single(row => row.ObjectId == objectId);
+            That(warp.Destination == destination && warp.RequiredDeadMonsterId == requiredDeath && warp.SourceChain.Count == fileCount,
+                $"实验室门 {objectId} 核对真实地图、机关链和死亡条件");
+            foreach (var path in warp.SourceChain)
+                That(DungeonLostLandLabGate.Read(warp.ObjectOrdinal, room, directory,
+                    file => file == path ? [] : pvf.ReadTokens(file), pvf.ResolveString) is null,
+                    "实验室机关链缺一份资源时不开放");
+        }
+    }
+
     public static void Run(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters)
     {
         int checks = Count;
@@ -23,6 +44,7 @@ internal static class LostLandSessionTests
         var rooms = SelfTestCatalogs.Rooms(pvf);
         VerifyWhirlwindSources(pvf,rooms);
         VerifyRescueSources(pvf,rooms);
+        VerifyLabGates(pvf, rooms);
         var incounts = DungeonIncountCatalog.Load(pvf);
         using var f = new QuestSceneTests.Fixture(towns, characters, SelfTestCatalogs.SkillLearning(pvf),
             SelfTestCatalogs.Growth(pvf), SelfTestCatalogs.Quests(pvf), false, level: 95, job: 4,

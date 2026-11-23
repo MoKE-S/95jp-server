@@ -14,6 +14,7 @@ internal static partial class FormalDungeonTcpTests
 {
     public static async Task RunLostLandAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        SinglePlayerDungeonRunTests.VerifyLostLandClock();
         LostLandSessionTests.Run(resources.Towns, resources.Archive, resources.Characters);
         int checks = Count;
         var clock = new Inventory.DailyBoosterTestClock(DateTimeOffset.Parse("2026-10-27T12:00:00+08:00"));
