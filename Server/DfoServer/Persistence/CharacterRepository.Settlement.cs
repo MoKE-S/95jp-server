@@ -101,6 +101,7 @@ internal sealed partial class CharacterRepository
                 restored = restored with { MailId = mockMail };
             if (prepared.MockBattle?.Inventory.Changed == true)
                 restored = restored with { Inventory = new(expected.Inventory, current.Inventory, "monster_mock_battle_reward") };
+            ApplyDazzlementClear(db, tx, owner, prepared, duplicate: true);
             restored = restored with { BestClearTime = SaveBestClearTime(db, tx, owner.Account, run, prepared, duplicate: true) };
             tx.Commit();
             return restored;
@@ -236,6 +237,7 @@ internal sealed partial class CharacterRepository
         ApplyBattlePassTayberrsClear(db, tx, owner.Account, run, prepared);
         ApplyBattlePassFormalClear(db, tx, owner.Account, run, prepared);
         ApplyBattlePassDazzlementClear(db, tx, owner.Account, run, prepared);
+        ApplyDazzlementClear(db, tx, owner, prepared, duplicate: false);
         if (!run.Entry.IsPractice && !run.Entry.IsTrainingRoom && !run.Entry.IsTutorial &&
             !run.Entry.IsClassExperience && !run.Entry.IsQuestReplay && reward.TotalExperience > 0)
             ApplyBattlePassExperienceGain(db, tx, owner.Account, "dungeon_settlement",

@@ -121,6 +121,7 @@ internal sealed record DungeonEntryPlan(
     public bool IsTournament => Maze.IsTournament;
     public ushort TournamentRoundFatigue { get; init; }
     public int? GriefLayer { get; init; }
+    public DazzlementTowerCatalog? DazzlementCatalog { get; init; }
     public bool IsBossRush { get; init; }
     public int TimeoutMilliseconds { get; init; }
     public bool RequiresFatigueOwner => MockBattle is null && (IsOrdinary || RouteQuestId != 0 && !IsQuestReplay) && LostLand is null &&

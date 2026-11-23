@@ -38,6 +38,8 @@ internal sealed class PreparedDungeonSettlement(DungeonClearFact fact, ReadOnlyS
     private readonly byte[] report = reportBody.ToArray();
     public Guid EventId { get; } = Guid.NewGuid();
     public uint? RecordableClearTime { get; private set; }
+    public DazzlementFloorClear? Dazzlement { get; private set; }
+    public void FreezeDazzlement(DazzlementFloorClear? clear) => Dazzlement ??= clear;
     public void FreezeRecordableClearTime(uint milliseconds) => RecordableClearTime ??= milliseconds;
     public DfoServer.Game.Events.EndlessAdventureClear? EndlessAdventure { get; private set; }
     bool endlessAdventureFrozen;

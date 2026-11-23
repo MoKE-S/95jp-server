@@ -24,7 +24,8 @@ internal sealed class DazzlementTowerProjection(GameConnectionContext context, S
         bool CanSend() => (guard?.Invoke() ?? true) && context.Session.CanPublishDazzlementTower(notice);
         await context.Notify(NotiPacketType.TOWER_OF_DAZZLEMENT_ENTER_CHARAC_LIST, DazzlementTowerPackets.Bindings(notice.Binding),
             "dazzlement_tower_bindings", CanSend);
-        await context.Notify(NotiPacketType.TOWER_OF_DAZZLEMENT_INFO, DazzlementTowerPackets.State(notice.UsedToday),
+        await context.Notify(NotiPacketType.TOWER_OF_DAZZLEMENT_INFO, context.DazzlementCatalog is { } catalog
+            ? DazzlementTowerPackets.FullState(notice, catalog) : DazzlementTowerPackets.State(notice.UsedToday),
             "dazzlement_tower_state", CanSend);
         if (CanSend() && context.Dazzlement is { } projection)
             projection.announced = (notice.Epoch, notice.Binding.Period, !notice.Binding.Bindings.IsEmpty);

@@ -131,7 +131,7 @@ internal sealed partial class GameSession
 
     bool UsesPartyResult(FormalDungeon dungeon) =>
         PartyDungeon is not null && dungeon.PartyActors.Length > 1 && dungeon.EvildomWarEntry is null &&
-        dungeon.Entry is { RaidEntry: null, IsPractice: false, IsTutorial: false, IsCosmo: false,
+        dungeon.Entry is { RaidEntry: null, IsPractice: false, IsTutorial: false, IsCosmo: false, DazzlementCatalog: null,
             IsTournament: false, Maze.IsGriefTower: false, IsBossRush: false, SuppressOrdinaryResultBoard: false };
 
     internal bool UsesPartyResult() => owner.Execute(() => formalDungeon is { } dungeon && UsesPartyResult(dungeon));
@@ -205,6 +205,16 @@ internal sealed partial class GameSession
                 rushCharacter with { Inventory = creatureInventory?.After ?? rushCharacter.Inventory },griefItems,griefPieces,
                 capture.Dungeon.Draw,(timeProvider ?? TimeProvider.System).GetUtcNow());
         }
+        DazzlementFloorClear? dazzlementClear = null;
+        if (!capture.Prepared && capture.ValidReport && capture.Character is { } towerCharacter &&
+            capture.Dungeon is { Dazzlement: { } admission, Entry.DazzlementCatalog: { } tower, Run.ClearFact: not null } towerRun)
+        {
+            if (!tower.DungeonsById.TryGetValue(checked((int)towerRun.Entry.DungeonId), out var floor))
+                return new(DungeonRunOutcome.Rejected);
+            var progress = repository.LoadDazzlementTowerSnapshot(owner, towerCharacter.Id).Progress.ForPeriod(admission.Week);
+            if (progress.EntryRejection(admission, tower) is not null) return new(DungeonRunOutcome.Rejected);
+            dazzlementClear = progress.Clear(tower, admission, floor, towerRun.Draw);
+        }
         DungeonTournamentReward? tournament = null;
         if (!capture.Prepared && capture.ValidReport && capture.Character is not null &&
             capture.Dungeon is { Entry.IsTournament: true, Run.ClearFact: not null } tournamentDungeon)
@@ -257,7 +267,7 @@ internal sealed partial class GameSession
         // 魔界大战的小图与超星空、悲叹之塔同一口径：没有普通白图的通关翻牌，结果页只留“重选地图/返回城镇”。
         // 翻牌层会一直占着结算阶段（客户端跳过翻牌的 1434 本服未实现），撤退与再选图都被阶段门挡住。
         bool noClearCards = dungeon.Entry.MockBattle is not null || dungeon.Entry.IsTutorial || dungeon.Entry.IsCosmo || dungeon.Entry.IsTournament || dungeon.Entry.Maze.IsGriefTower ||
-            dungeon.Entry.IsBossRush || dungeon.EvildomWarEntry is not null || dungeon.Entry.DisableClearReward;
+            dungeon.Entry.IsBossRush || dungeon.Entry.DazzlementCatalog is not null || dungeon.EvildomWarEntry is not null || dungeon.Entry.DisableClearReward;
         DungeonCardReward? normalCard = null;
         var settlementNow = (timeProvider ?? TimeProvider.System).GetUtcNow();
         var rarityItems = items ?? griefItems;
@@ -294,6 +304,7 @@ internal sealed partial class GameSession
             dungeon.Settlement?.Pending.Grief ?? griefReward, dungeon.Settlement?.Pending.BossRush ?? bossRushReward);
         if (prepared.Pending is null || prepared.Outcome is not (DungeonRunOutcome.Accepted or DungeonRunOutcome.Duplicate))
             return new FormalDungeonSettlementResult(DungeonRunOutcome.Rejected);
+        prepared.Pending.FreezeDazzlement(dazzlementClear);
         prepared.Pending.FreezeAncientGate(ancientGate);
         prepared.Pending.FreezeTournament(tournament);
         if (dungeon.Entry.DungeonId is 5097 or 5098 && !dungeon.Entry.IsPractice && dungeon.Entry.IsOrdinary)
@@ -458,6 +469,7 @@ internal sealed partial class GameSession
                 GuildDungeon = settlement.GuildDungeon,
                 Options = settlement.Pending.Options,BlackDiamond = settlement.BlackDiamond,GriefReward = settlement.GriefReward,
                 BossRushReward = settlement.BossRushReward ?? settlement.Pending.BossRush,
+                DazzlementClear = settlement.Pending.Dazzlement,
                 EvildomWarClear = dungeon.EvildomWarEntry is not null,
                 BattlePassMissionClock = settlement.Pending.BattlePassBossRushReward?.Clock ?? settlement.Pending.BattlePassDazzlementClear?.Clock ?? settlement.Pending.BattlePassFormalClear?.Clock ?? settlement.Pending.BattlePassTayberrsClear?.Clock };
         });
@@ -479,6 +491,7 @@ internal sealed partial class GameSession
     {
         if (!Ready || Phase != SessionPhase.Settlement || PartyDungeon?.ResultPending == true ||
             formalDungeon?.Entry.IsTournament == true || formalDungeon?.Entry.IsCosmo == true || formalDungeon?.Entry.Maze.IsGriefTower == true ||
+            formalDungeon?.Entry.DazzlementCatalog is not null ||
             formalDungeon?.Entry.IsBossRush == true ||
             formalDungeon?.Settlement is not { Committed: true } settlement)
             return null;

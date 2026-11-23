@@ -4,6 +4,7 @@ using DfoServer.GameWorld.Towns;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Dungeons;
 using DfoServer.GameWorld.Characters;
+using DfoServer.GameWorld.Dungeons;
 using DfoServer.Game.Quests;
 using DfoServer.Game.Skills;
 namespace DfoServer.Game.Characters;
@@ -130,6 +131,12 @@ internal interface ICharacterRepository
     PreyNormalProgress LoadPreyNormalProgress(AccountOwners.Lease owner, ushort characterId);
     AntonNormalProgress LoadAntonNormalProgress(AccountOwners.Lease owner, ushort characterId);
     DazzlementTowerState LoadDazzlementTower(AccountOwners.Lease owner);
+    (DazzlementTowerState State, DazzlementWeeklyProgress Progress) LoadDazzlementTowerSnapshot(AccountOwners.Lease owner, ushort characterId) =>
+        (LoadDazzlementTower(owner), DazzlementWeeklyProgress.Initial(0));
+    DazzlementClaimResult ClaimDazzlementRewards(AccountOwners.Lease owner, Character expected, DazzlementTowerAdmission period,
+        DazzlementTowerCatalog catalog, IReadOnlyList<DazzlementRewardSelection> selections, GameWorld.Items.ItemCatalog items,
+        GameWorld.Items.GoldLimitCatalog gold, GameWorld.Items.EpicPieceCatalog pieces, DateTimeOffset now) =>
+        throw new NotSupportedException("Repository does not implement Dazzlement reward claims");
     GriefTowerProgress ReadGriefTower(AccountOwners.Lease owner, ushort characterId);
     DungeonSpecialEntryUsage LoadSpecialEntryUsage(AccountOwners.Lease owner, Character expected, int day, DungeonSpecialEntryKind kind);
     DungeonDespairProgress LoadDespairProgress(AccountOwners.Lease owner, Character expected);

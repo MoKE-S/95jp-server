@@ -21,10 +21,16 @@ internal static partial class DungeonSettlementTests
             var repository = new CharacterRepository(path);
             using var owner = new AccountOwners().Acquire("best-time", () => { });
             var role = repository.Create(owner, Fixture("BestTime") with { ActiveMainQuests = [] });
-            Execute("DROP TABLE character_dungeon_best_clear_times; PRAGMA user_version=215");
+            Execute("""
+                DROP TABLE character_dungeon_best_clear_times;
+                DROP TABLE character_dazzlement_tower_progress;
+                DROP TABLE character_dazzlement_tower_clears;
+                PRAGMA user_version=215;
+                """);
             repository = new CharacterRepository(path);
-            Check(Convert.ToInt64(Execute("PRAGMA user_version")) == 216 && repository.List(owner).Single().Id == role.Id,
-                "216 升级创建新表并保留原角色");
+            Check(Convert.ToInt64(Execute("PRAGMA user_version")) == SqliteMigrations.CurrentVersion &&
+                Convert.ToInt64(Execute("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('character_dungeon_best_clear_times','character_dazzlement_tower_progress','character_dazzlement_tower_clears')")) == 3 &&
+                repository.List(owner).Single().Id == role.Id, "215 升级创建最佳时间及眩惑表并保留原角色");
 
             var first = Prepare(6000);
             Execute("CREATE TRIGGER fail_best BEFORE INSERT ON character_dungeon_best_clear_times BEGIN SELECT RAISE(ABORT, 'best time failure'); END");

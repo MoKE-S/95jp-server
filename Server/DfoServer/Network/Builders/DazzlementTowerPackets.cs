@@ -1,9 +1,75 @@
+using System.Buffers.Binary;
 using DfoServer.Game.Dungeons;
+using DfoServer.GameWorld.Dungeons;
 
 namespace DfoServer.Network.Builders;
 
 internal static class DazzlementTowerPackets
 {
+    public static byte[] FullState(DazzlementTowerNotice notice, DazzlementTowerCatalog catalog)
+    {
+        var progress = notice.Progress;
+        using var stream = new MemoryStream(54 + progress.Stash.Length * 8);
+        using var writer = new BinaryWriter(stream);
+        writer.Write((byte)3);
+        writer.Write((int)progress.ClearedFloors);
+        writer.Write(progress.ClearedFloors >= catalog.MaxLayer);
+        writer.Write((int)notice.UsedToday);
+        writer.Write(progress.Week < notice.Binding.Period.Week && progress.HasUnclaimedRewards);
+        writer.Write((byte)DazzlementTowerCatalog.SelectSlotCount);
+        WriteSlot(new(progress.BasicRewardCount > 0, progress.BasicRewardClaimed,
+            progress.BasicRewardCount > 0 ? catalog.BasicRewardItemId : 0, progress.BasicRewardCount));
+        foreach (var slot in progress.Slots) WriteSlot(slot);
+        writer.Write(checked((ushort)progress.Stash.Length));
+        foreach (var item in progress.Stash)
+        {
+            writer.Write(item.IsEmpty ? uint.MaxValue : checked((uint)item.ItemId));
+            writer.Write(item.Count);
+        }
+        return stream.ToArray();
+
+        void WriteSlot(DazzlementSelectSlot slot)
+        {
+            writer.Write(slot.Claimed);
+            writer.Write(slot.Unlocked);
+            writer.Write(checked((uint)slot.ItemId));
+            writer.Write(checked((uint)slot.ItemCount));
+        }
+    }
+
+    public static byte[] ClearReward(uint milliseconds, DazzlementFloorClear clear)
+    {
+        using var stream = new MemoryStream(9 + clear.DisplayItems.Length * 8);
+        using var writer = new BinaryWriter(stream);
+        writer.Write(milliseconds);
+        writer.Write((uint)clear.ClearedFloor);
+        writer.Write(checked((byte)clear.DisplayItems.Length));
+        foreach (var (item, count) in clear.DisplayItems)
+        {
+            writer.Write(checked((uint)item));
+            writer.Write(checked((uint)count));
+        }
+        return stream.ToArray();
+    }
+
+    public static bool TryReadClaim(ReadOnlySpan<byte> body, out DazzlementRewardSelection[] selections)
+    {
+        const int count = DazzlementTowerCatalog.SelectSlotCount;
+        selections = [];
+        if (body.Length != 1 + 8 * count || body[0] != count) return false;
+        selections = new DazzlementRewardSelection[count];
+        for (int slot = 0; slot < count; slot++)
+        {
+            int index = BinaryPrimitives.ReadInt32LittleEndian(body[(1 + slot * 8)..]);
+            int item = BinaryPrimitives.ReadInt32LittleEndian(body[(5 + slot * 8)..]);
+            if (item < 0) return false;
+            selections[slot] = new(index, item);
+        }
+        return true;
+    }
+
+    public static byte[] ClaimReply(ushort error) => error == 0 ? [(byte)1] : [(byte)0, (byte)error, (byte)(error >> 8)];
+
     // 006F8F20的type0读取u8(0)/i32(floor,+68)/u8(cleared,+6C)/i32(usedToday,+70)/u8(rewardClaimed,+78)。
     // 默认参数保持沿006F7D9A..006F7DA3初始化零值，兼容基础日准入投影。
     public static byte[] State(byte usedToday, int floor = 0, byte cleared = 0, byte rewardClaimed = 0)

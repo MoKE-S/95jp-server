@@ -39,6 +39,8 @@ internal sealed partial class CharacterRepository
         "character_quest_completion_receipts", "character_quest_clear_receipts", "character_quest_daily_clear", "character_quest_drop_receipts",
         "character_dungeon_settlement_receipts", "character_dungeon_scene_clear_receipts",
         DungeonBestClearTimeSchema.Table,
+        DazzlementTowerSchema.ProgressTable,
+        DazzlementTowerSchema.ClearTable,
         "character_dungeon_growth_receipts", "character_adventure_credits",
         "character_dungeon_fatigue_receipts", "character_gold_card_uses",
         "character_quest_skip_receipts", "character_quest_lifecycle_receipts",

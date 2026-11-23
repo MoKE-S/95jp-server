@@ -205,6 +205,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         // 超星空保留真实通关经验提交，但不发布普通结果页或翻牌奖励。
         bool cosmo = receipt.Entry.IsCosmo;
         bool grief = receipt.Entry.Maze.IsGriefTower;
+        bool dazzlement = result.DazzlementClear is not null;
         // 魔界大战小图只发结果页（34）：没有普通白图的翻牌会员刷新与 35 通关奖励，否则翻牌层压住结算阶段。
         bool war = result.EvildomWarClear;
         bool bossRush = receipt.Entry.IsBossRush;
@@ -212,7 +213,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             await RiftDailyProjection.RefreshParticularHellAsync(context, Guard);
         if (receipt.Entry.DungeonId == 530)
             await RiftDailyProjection.RefreshAsync(context, Guard, force: true);
-        if (!tournament && !cosmo && !grief && !bossRush)
+        if (!tournament && !cosmo && !grief && !dazzlement && !bossRush)
             await context.Notify(NotiPacketType.PLAY_RESULT,
                 DungeonSettlementPackets.PlayResult(receipt.Character.Id, result.Presentation!, receipt.PartyActors, records),
                 "formal_play_result", Guard);
@@ -233,7 +234,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
                 "formal_clear_skill_switch_inventory");
         await levelProjection.RefreshAsync(context, receipt.Character, previous.Level, "formal_clear_level_committed", Guard,
             previousLearning: previous.Learning, adventureProgress: result.Adventure);
-        if (!tournament && !receipt.Entry.IsTutorial && !cosmo && !grief && !war && !bossRush)
+        if (!tournament && !receipt.Entry.IsTutorial && !cosmo && !grief && !dazzlement && !war && !bossRush)
             await DungeonCardMembershipProjection.RefreshAsync(context);
         if (tournament)
         {
@@ -246,6 +247,9 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             await context.Notify(NotiPacketType.TOG_CLEAR_REWARD,GriefTowerPackets.ClearReward(receipt.ClearTimeMilliseconds,
                 receipt.Entry.GriefLayer ?? throw new InvalidOperationException("悲叹通关缺少已冻结楼层"),
                 result.GriefReward ?? throw new InvalidOperationException("悲叹通关缺少已提交奖励")),"formal_grief_clear_reward",Guard);
+        else if (result.DazzlementClear is { } towerClear)
+            await context.Notify(NotiPacketType.TOWER_OF_DAZZLEMENT_CLEAR_REWARD,
+                DazzlementTowerPackets.ClearReward(receipt.ClearTimeMilliseconds, towerClear), "formal_dazzlement_clear_reward", Guard);
         else if (bossRush)
         {
             var rush = result.BossRushReward ?? throw new InvalidOperationException("BossRush 通关缺少已提交奖励");

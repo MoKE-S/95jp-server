@@ -16,6 +16,7 @@ internal sealed partial class DungeonHandler
 {
     public void PreparePartyContext(GameConnectionContext context)
     {
+        context.DazzlementCatalog = dungeons.DazzlementTower;
         context.Session.PartyDungeonNoticeArrived = notice => PublishPartyNoticeAsync(context, notice);
         context.Session.EvildomWarRewardPreparing = evildomRewards is not null && evildomRewardStore is not null
             ? view => context.Session.CommitEvildomWarReward(evildomRewards, evildomRewardStore, view) : null;

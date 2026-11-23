@@ -6,7 +6,7 @@ namespace DfoServer.Game.Dungeons;
 internal sealed record DazzlementTowerBinding(int Slot, ushort? CharacterId, int LastEntryDay, string Name = "", byte Job = 0);
 internal sealed record DazzlementTowerBindingNotice(DazzlementTowerAdmission Period, ImmutableArray<DazzlementTowerBinding> Bindings);
 internal sealed record DazzlementTowerNotice(long Generation, long Epoch, Game.Characters.Character Character,
-    DazzlementTowerBindingNotice Binding, byte UsedToday);
+    DazzlementTowerBindingNotice Binding, byte UsedToday, DazzlementWeeklyProgress Progress);
 internal sealed record DazzlementTowerState(int Week, ImmutableArray<DazzlementTowerBinding> Bindings)
 {
     // 国服2019-05规格：每账号每服务器每周最多绑定5个角色，每角色每天入场一次。

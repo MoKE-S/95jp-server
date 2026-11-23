@@ -86,6 +86,21 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
 
     async Task<CommandResult> SelectDazzlementRewardAsync(GameConnectionContext context, Packet request)
     {
+        if (dungeons.DazzlementTower is { } catalog)
+        {
+            var result = DazzlementTowerPackets.TryReadClaim(request.Body, out var selections) &&
+                items is not null && goldLimits is not null && pieces is not null && inventoryProjection is not null
+                    ? context.Session.ClaimDazzlementRewards(catalog, selections, items, goldLimits, pieces)
+                    : InventoryResult.Reject(19);
+            if (result.Receipt is { } receipt)
+            {
+                await inventoryProjection!.RefreshAsync(context, result);
+                await DazzlementTowerProjection.StateAsync(context, () => context.Session.CanPublishInventory(receipt));
+            }
+            await context.Reply(CmdPacketType.SELECT_TOWER_OF_DAZZLEMENT_REWARD,
+                DazzlementTowerPackets.ClaimReply(result.Accepted ? (ushort)0 : result.Error), "dazzlement_reward_claim");
+            return CommandResult.Handled;
+        }
         byte[] body = request.Body;
         if (body.Length == 0 || body[0] > DazzlementTowerProgress.MaxSelectionLimit || body.Length != 1 + body[0])
         {

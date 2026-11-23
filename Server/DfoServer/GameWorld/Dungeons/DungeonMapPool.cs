@@ -96,6 +96,18 @@ internal sealed class DungeonMapPool(ImmutableArray<DungeonMapPoolEntry> entries
                 return maze with { IsDespairTower = true, MapSpecification = [new("boss", start, candidate.Id, candidate.Path)] };
             return maze;
         }
+        if (definition.IsDazzlementTower && maze.Width == 1 && maze.Height == 1 &&
+            maze.Starts.Count == 1 && maze.Bosses.Count == 1 && start == new DungeonPoint(0, 0) && boss == start &&
+            maze.GreedGrid.Cells is [{ Index: 1 }] && maze.MapSpecification is null && maze.MapAlternatives.Count == 0 &&
+            maze.LayeredMaps.Count == 0 && maze.ConditionalMaps.Count == 0 && maze.WarpMaps.Count == 0 &&
+            maze.StoryStages.Count == 0 && maze.BossEntrance is null && maze.HellParty is null)
+        {
+            if (pool is not [{ Kind: "[normal]", Layouts: 2, Dungeons.Length: 1 } candidate] ||
+                candidate.Dungeons[0] != definition.Id ||
+                !candidate.Path.StartsWith("map/towerofdazzlement/", StringComparison.OrdinalIgnoreCase))
+                return maze;
+            return maze with { IsDazzlementTowerRoom = true, MapSpecification = [new("boss", start, candidate.Id, candidate.Path)] };
+        }
         // 极限祭坛把唯一map声明用于同格Boss房；核对MAP归属与BB，不对普通迷宫放宽出口。
         if (definition.AltarKind == 2 && definition.AltarMaxRounds > 0 && maze.Width == 1 && maze.Height == 1 &&
             maze.Starts.Count == 1 && maze.Bosses.Count == 1 && start == new DungeonPoint(0, 0) && boss == start &&

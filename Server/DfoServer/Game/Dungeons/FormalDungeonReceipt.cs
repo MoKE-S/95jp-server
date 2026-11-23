@@ -124,6 +124,7 @@ internal sealed record FormalDungeonSettlementResult(DungeonRunOutcome Outcome, 
     DfoServer.GameWorld.Dungeons.DungeonClearExperienceReward? Reward = null, DungeonSettlementPresentation? Presentation = null,
     Character? PreviousCharacter = null)
 {
+    public DazzlementFloorClear? DazzlementClear { get; init; }
     public int EndlessAdventureAmount { get; init; }
     public uint GuildMileageGuildId { get; init; }
     public uint DailyAttendanceMailId { get; init; }
