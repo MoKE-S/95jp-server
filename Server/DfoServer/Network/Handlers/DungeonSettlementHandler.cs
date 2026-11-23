@@ -643,6 +643,9 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         // 客户端若在4秒自动翻牌前直接点结果，先按已选牌补交希望任务，避免离场后留下不可完成任务。
         if (hopeCompletion is not null)
             await hopeCompletion.CompleteHopeAfterCardAsync(context);
+        bool hopeRetry = option == (byte)DungeonResultOption.Retry && current.Entry.Hope is not null;
+        if (hopeRetry && context.Session.FormalDungeonResultFocus() is { } refreshed &&
+            refreshed.Snapshot.Identity == current.Snapshot.Identity) current = refreshed;
         bool ordinaryRetry = current.Entry.IsOrdinary && !current.Entry.IsPractice && !current.Entry.IsTrainingRoom &&
             !current.Entry.IsClassExperience && !current.Entry.IsAltar && !current.Entry.IsDespair &&
             !current.Entry.IsCosmo && !current.Entry.IsInfernoParty && !current.Entry.IsBossRush &&
@@ -650,12 +653,8 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         // 普通普雷终末没有后继选图；沿既有单人/组队回城提交释放实例与结算占用。
         if (option == 1 && current.Entry.IsOrdinaryPrey && current.Entry.DungeonId == 400000046)
             option = (byte)DungeonResultOption.ReturnTown;
-        // 希望入场已消费1598抽签许可，不能用旧任务原地重开；先提交退场，再从城镇重新抽签。
-        // 必须确认回城选项，缺失ACK会保留客户端结果页的输入锁。
-        if (option == (byte)DungeonResultOption.Retry && current.Entry.Hope is not null)
-            option = (byte)DungeonResultOption.ReturnTown;
         // 异界再次挑战从当前档位五张图中重新等概率抽取；随机池包含当前图。
-        uint? retryTarget = option == 0
+        uint? retryTarget = option == 0 && !hopeRetry
             ? current.Entry.Dimension is { } dimension
                 ? checked((uint)dimension.Catalog.RetryTarget(dimension.DungeonId, RandomNumberGenerator.GetInt32))
                 : OrdinaryDungeonContinuation.Target(current.Entry, dungeons)
@@ -683,7 +682,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             if (option == 0 && notices.Length == 0 && current.Entry.IsCosmo)
                 await PartyDungeonProjection.PublishAsync(party.Members.Select(m =>
                     new PartyDungeonNotice(PartyDungeonNoticeKind.RetryEligibility,m,party.Members,m.Actor.Session.CurrentFormalDungeonScene())));
-            bool retryReturned = option == 0 && notices.Length == 0 && ordinaryRetry;
+            bool retryReturned = option == 0 && notices.Length == 0 && (ordinaryRetry || hopeRetry);
             if (retryReturned) notices = party.ResultReturn(context.Session);
             log.Write("formal_dungeon_return", new { Connection = context.Id, Reason = "party-result-command", option,
                 Accepted = notices.Length > 0, Party = party.Id, RetryReturned = retryReturned && notices.Length > 0,
@@ -721,7 +720,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
                     await town.ReturnFromFormalDungeonAsync(context, returning, "formal_altar_retry_town");
                     return CommandResult.Handled;
                 }
-                if (ordinaryRetry || current.Entry.IsPractice)
+                if (ordinaryRetry || hopeRetry || current.Entry.IsPractice)
                 {
                     // 练习额度耗尽沿已证的结果页回城ACK释放等待，不向CMD72塞入CMD16错误布局。
                     log.Write("formal_dungeon_return", new { Connection = context.Id,
@@ -734,7 +733,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
                         "formal_ordinary_retry_return", RejectedGuard);
                     await town.ReturnFromFormalDungeonAsync(context, returning, "formal_result_town");
                     // F10 用尽时客户端仍可能亮着（上次成功没收到 550）；回城前补发当前剩余，含 0。
-                    if (!current.Entry.IsPractice)
+                    if (!current.Entry.IsPractice && !hopeRetry)
                         await PublishRetryEnterCountsAsync(context, current.Entry.DungeonId, null, RejectedGuard);
                     return CommandResult.Handled;
                 }
@@ -763,6 +762,9 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             if (current.Entry.IsAltar && context.Altar is { } retryAltar) await retryAltar.StopAsync();
             bool RetryGuard() => context.Session.CanPublishDungeonSettlement(retry);
             await context.Reply(CmdPacketType.EPLP_COMMAND, DungeonSettlementPackets.ResultCommand(state, option), "formal_result_retry", RetryGuard);
+            if (retry.Entry.Hope is { } assignment)
+                await context.Reply(CmdPacketType.ACCEPT_QUEST, QuestPackets.Accepted(assignment.Acceptance.QuestId, 1, []),
+                    "formal_retry_hope_quest_assigned", RetryGuard);
             // 261只更新结算页的再挑战资格，不能结束旧Scene；27沿已核验入口切换场景并清理旧结算层。
             await context.Notify(NotiPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionNotice(0, despairLayer: context.Session.DespairSelectionLayer()), "formal_retry_scene_transition", RetryGuard);
             if (retry.Monsters.Altar is not null)

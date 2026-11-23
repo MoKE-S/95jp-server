@@ -67,7 +67,7 @@ internal static partial class FormalDungeonTcpTests
             admissionRoles.Add((admissionAccount,role.Id));
         }
         var countRoles = new List<(string Account,ushort Id)>();
-        foreach (string tag in new[] { "s5", "p1", "p2" })
+        foreach (string tag in new[] { "s5", "p1", "p2", "retry" })
         {
             string acc = "hope-" + tag;
             using var owner = new AccountOwners().Acquire(acc, () => { });
@@ -423,6 +423,29 @@ internal static partial class FormalDungeonTcpTests
             relog.Select(prepared: true, resumeTown: true, room: false);
             Bytes(relog.EnterCounts.Single(body => U32(body, 0) == 8523), Hope550(0, 0),
                 "3次用尽重连城镇550保持实际0/0");
+        }
+
+        var retryRole = countRoles[3];
+        using (var solo = Open(f, retryRole.Account))
+        {
+            solo.Select(prepared: true, resumeTown: true, room: false);
+            solo.Send(1598, []); solo.Expect(1, 1598, [1, 0, 0, 0, 0]);
+            solo.Send(15, Build(w => w.Write((uint)8523))); solo.Expect(1, 15, [1]);
+            PartyDungeonTcpTests.Drain(solo);
+            solo.Send(16, entry);
+            var entered = PartyDungeonTcpTests.Drain(solo);
+            var oldId = f.Query("SELECT acceptance_id FROM character_active_main_quests WHERE character_id=$p0", retryRole.Id).Single()[0];
+            ClearSoloHope(solo, U16(entered.Single(p => p is { Kind: 1, Opcode: 31 }).Body, 1),
+                entered.Single(p => p is { Kind: 0, Opcode: 28 }).Body, entered.Single(p => p is { Kind: 0, Opcode: 29 }).Body);
+            solo.Send(72, [2, 0]); solo.Expect(1, 72, [1, 2, 0]);
+            solo.Send(72, [1, 0]);
+            var retried = PartyDungeonTcpTests.Drain(solo);
+            That(retried.Any(p => p is { Kind: 1, Opcode: 72, Body: [1, 1, 0] }) &&
+                retried.Any(p => p is { Kind: 1, Opcode: 31 }) && retried.Any(p => p is { Kind: 0, Opcode: 29 }),
+                "有次数时重挑战发布新接取和新地图");
+            That(f.Query("SELECT acceptance_id FROM character_active_main_quests WHERE character_id=$p0", retryRole.Id).Single()[0] is string id &&
+                !Equals(id, oldId) && f.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=$p1",
+                    retryRole.Id, incountRow.CountKey) is [[2L, 2L]], "重挑战重抽独立接取身份并只计一次入场");
         }
 
         // #1257：组队希望真实 TCP 入场(550=3/3)与离场(550=2/2)。

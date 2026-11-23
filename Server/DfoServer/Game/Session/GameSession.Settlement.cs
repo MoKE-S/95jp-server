@@ -702,6 +702,7 @@ internal sealed partial class GameSession
         uint quest;
         AssaultModeSelection? assaultOverride = null;
         AssaultModeRewardServices? assaultRewards = null;
+        OperationHopeAdmission? hopeRetry = null;
         if (original.Assault is { } assault)
         {
             if (original.AssaultRewards is not { } rewards) return null;
@@ -738,6 +739,17 @@ internal sealed partial class GameSession
             }
             assaultRewards = rewards;
         }
+        else if (expected.Entry.Hope is { } hope)
+        {
+            hopeRetry = DrawOperationHopeAdmission(expected.Character, hope.Catalog, dungeons, original.Draw, null);
+            if (hopeRetry is null)
+            {
+                LastFormalDungeonRejection = "operation-hope-retry-admission";
+                return null;
+            }
+            retryTarget = expected.Entry.DungeonId;
+            quest = 0;
+        }
         else
         {
             retryTarget = expected.Entry.Dimension is { } dimension
@@ -754,7 +766,7 @@ internal sealed partial class GameSession
             prepareDrops: original.PrepareDrops, practice: expected.Entry.IsPractice, crackRewards: original.CrackRewards,
             hellParty: expected.Entry.HellParty is not null || expected.Entry.IsCosmo || expected.Entry.IsInfernoParty,
             hellLegend: expected.Entry.IsHellLegend, allowDimensionHidden: false,
-            assaultRetry: assaultOverride, assaultRetryRewards: assaultRewards);
+            assaultRetry: assaultOverride, assaultRetryRewards: assaultRewards, hopeRetry: hopeRetry);
     }
     public bool CanRetryCosmoDungeon(FormalDungeonReceipt expected, bool partyAdmission = false) => owner.Execute(() =>
     {

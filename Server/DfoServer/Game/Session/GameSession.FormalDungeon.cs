@@ -171,12 +171,13 @@ internal sealed partial class GameSession
         TutorialCatalog? tutorials = null, TutorialScenes? tutorialScenes = null, bool classExperience = false,
         bool hellParty = false, bool hellLegend = false, bool sealDoor = false, bool practice = false,
         CrackDimensionRewardServices? crackRewards = null, bool allowDimensionHidden = true,
-        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false)
+        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false,
+        OperationHopeAdmission? hopeRetry = null)
     {
         LastFormalDungeonRejection = null;
         var prepared = PrepareFormalDungeon(dungeonId,questId,difficulty,catalog,rooms,drops,items,draw,pieces,requiredCharacter,retry,
             prepareDrops,tutorials,tutorialScenes,classExperience,hellParty,hellLegend,sealDoor,practice,crackRewards, allowDimensionHidden: allowDimensionHidden,
-            assaultRetry: assaultRetry, assaultRetryRewards: assaultRetryRewards, revisedBeast: revisedBeast);
+            assaultRetry: assaultRetry, assaultRetryRewards: assaultRetryRewards, revisedBeast: revisedBeast, hopeRetry: hopeRetry);
         if (prepared is null) { LastFormalDungeonRejection ??= "prepare-returned-null"; return null; }
         var installed = owner.Execute(() => CanEnterFormalDungeon(retry) ? InstallFormalDungeon(prepared) : null);
         if (installed is null) LastFormalDungeonRejection ??= "state-changed-before-install";
@@ -198,7 +199,8 @@ internal sealed partial class GameSession
         uint? partyFirstKey = null, Guid? partyInstance = null, bool partyAdmission = false, bool allowDimensionHidden = true,
         byte partyMemberCount = 1, HelperRotationCapture? helperRotation = null,
         DfoServer.Game.Strongway2019.Strongway2019Admission? strongwayAdmission = null,
-        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false)
+        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false,
+        OperationHopeAdmission? hopeRetry = null)
     {
         if (revisedBeast && (!RevisedBeastSelection.IsQuestContext(questId) || hellParty || hellLegend || sealDoor || practice ||
             classExperience || retry is not null || partyAdmission)) return RejectFormal("revised-beast-mode-conflict");
@@ -299,8 +301,10 @@ internal sealed partial class GameSession
         }
         if (dungeonId is 9608 or 400000095 && (tagEntry is null || questId != 0 || difficulty != 0 || retry is not null ||
             practice || classExperience || hellParty || hellLegend || sealDoor || partyAdmission)) return RejectFormal("tag-evildom-selection-required");
-        var hope = dungeonId == 8523 ? CurrentHopeAdmission(expected,epoch) : null;
-        if (dungeonId == 8523 && (hope is null || questId != 0 || difficulty != hope.Catalog.Difficulty || retry is not null ||
+        var hope = dungeonId == 8523 ? hopeRetry ?? CurrentHopeAdmission(expected, epoch) : null;
+        if (dungeonId == 8523 && (hope is null || questId != 0 || difficulty != hope.Catalog.Difficulty ||
+            (retry is null) != (hopeRetry is null) || (hopeRetry is not null &&
+                (retry?.Entry.Hope?.Catalog != hopeRetry.Catalog || hopeRetry.SourceRevision != expected.Revision)) ||
             classExperience || hellParty || hellLegend || sealDoor || practice)) return RejectFormal("operation-hope-admission-required");
         GriefTowerAdmission? grief = null;
         uint selectionDungeon = dungeonId;
