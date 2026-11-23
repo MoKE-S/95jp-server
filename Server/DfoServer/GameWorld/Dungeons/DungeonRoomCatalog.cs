@@ -219,6 +219,9 @@ internal sealed class DungeonRoomCatalog
                 else if (DungeonLostLandRescue.Read(ordinal,room,passiveObjects,
                     file => archive.Contains(file) ? archive.ReadTokens(file) : [],archive.ResolveString) is { } rescue)
                     warps.Add(rescue);
+                else if (DungeonLostLandLabGate.Read(ordinal, room, passiveObjects,
+                    file => archive.Contains(file) ? archive.ReadTokens(file) : [], archive.ResolveString) is { } gate)
+                    warps.Add(gate);
             }
             // 可选导航声明不完整时仍保留原房间，但不开放该传送。
             catch (InvalidDataException) { }

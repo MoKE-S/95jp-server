@@ -29,7 +29,7 @@ internal static partial class GmWebServer
     // 精确原生路由与独立工具复用同一业务；不让同路径的字面量路由遮蔽工具请求。
     static IResult ManageAccount(HttpContext http, IGmWebData data, string operation, AccountWriteBody body)
     {
-        if (body.Confirm != true || operation is not ("register" or "password" or "status")) return Bad("需要明确账号操作并确认");
+        if (body.Confirm != true || operation is not ("register" or "password" or "status" or "delete")) return Bad("需要明确账号操作并确认");
         try
         {
             var result = data.ManageAccount(operation, body.Account, body.Password, body.Revision, body.Disabled);

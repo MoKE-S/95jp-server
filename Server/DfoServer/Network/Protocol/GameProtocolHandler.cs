@@ -531,6 +531,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                         if (tagDeadline is not null) await tagDeadline.RefreshAsync();
                         if (context.BoosterUses is { } boosterUses) await boosterUses.RefreshAsync();
                         await context.Dazzlement.RefreshAsync();
+                        if (context.RefreshEpicCollection is { } refreshEpic) await refreshEpic();
                         if (context.Premiums is { } premiums) await premiums.RefreshAsync();
                         // 490的未勾选状态也会检查会员资格，必须在1760初始化网吧128之后发送。
                         if (context.PcRoom is { } pcRoom) await pcRoom.RefreshAsync();

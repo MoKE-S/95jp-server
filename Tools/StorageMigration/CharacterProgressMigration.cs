@@ -20,7 +20,8 @@ internal static class CharacterProgressMigration
     internal static void Import(string directory, Package package, string config, string receipt, bool includeState = false, bool includeLearning = false, bool includeWallet = false, bool includeRead = false, bool includeWrite = false, bool includeGrowth = false, bool includeTransfer = false, bool includeGuild = false, bool includeAll = false)
     {
         if (File.Exists(receipt) || Directory.Exists(receipt)) throw new IOException("New progress receipt required");
-        if (package.UserVersion is not (214 or 215)) throw new InvalidDataException("Progress source business version differs");
+        bool latest = includeAll && package.UserVersion == GameSchema219.BusinessVersion;
+        if (package.UserVersion is not (214 or 215) && !latest) throw new InvalidDataException("Progress source business version differs");
         (string Name, string Sha, string Columns, int ForeignKeys, int Indexes)[] sources = package.UserVersion == 214 ? Sources : [.. Sources,
             (Strongway2019EventSchema.Table, CanonicalRows.HashText(Strongway2019EventSchema.Definition.Trim().TrimEnd(';').Replace("\r\n", "\n", StringComparison.Ordinal)),
              "account,spec_id,period,character_id,claimed_at,mail_id", 0, 1)];
@@ -34,7 +35,7 @@ internal static class CharacterProgressMigration
         if (includeLearning) includeState = true;
         if (includeState)
         {
-            if (package.UserVersion != 215) throw new InvalidDataException("Character state profile requires reviewed source 215");
+            if (package.UserVersion != 215 && !latest) throw new InvalidDataException("Character state profile requires reviewed source 215 or a reviewed full game profile");
             sources = [.. sources, .. CharacterStateSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
         }
         if (includeLearning) sources = [.. sources, .. CharacterLearningSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
@@ -45,6 +46,14 @@ internal static class CharacterProgressMigration
         if (includeTransfer) sources = [.. sources, .. CharacterTransferSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
         if (includeGuild) sources = [.. sources, .. GuildStorageSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
         if (includeAll) sources = [.. sources, .. RemainingGameSchema.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
+        if (latest)
+        {
+            sources = [.. sources, .. GameSchema219.Sources.Select(s => (s.Name, s.Sha, s.Columns, s.ForeignKeys, s.Indexes))];
+            if (!package.Tables.Select(t => t.Name).ToHashSet(StringComparer.Ordinal)
+                .SetEquals(sources.Select(s => s.Name).Append("sqlite_sequence")) ||
+                package.Objects.Any(o => o.Sql is not null && (o.Type is "index" or "trigger") && GameSchema219.Sources.Any(s => s.Name == o.Table)))
+                throw new InvalidDataException("Game 219 source inventory or auxiliary objects differ");
+        }
         var auditMax = new Dictionary<string,long>(StringComparer.Ordinal) { ["account_material_audit"]=0, ["currency_audit_log"]=0 };
         var readAliases = includeRead ? CharacterReadSchema.Sources.Where(s => s.Alias.Length != 0).ToDictionary(s => s.Name, s => s.Alias, StringComparer.Ordinal) : new Dictionary<string,string>(StringComparer.Ordinal);
         if (includeWrite) foreach (var source in CharacterWriteSchema.Sources.Where(s => s.Alias.Length != 0)) readAliases.Add(source.Name, source.Alias);
@@ -56,8 +65,8 @@ internal static class CharacterProgressMigration
         var auditSequence = new Dictionary<string,long>(auditMax,StringComparer.Ordinal);
         var stateNames = CharacterStateSchema.Sources.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
         if (includeLearning) stateNames.UnionWith(["character_skill_point_sources", "character_tp_sources"]);
-        string mapping = includeAll ? RemainingGameSchema.MappingSha256 : includeGuild ? GuildStorageSchema.MappingSha256 : includeTransfer ? CharacterTransferSchema.MappingSha256 : includeGrowth ? CharacterGrowthSchema.MappingSha256 : includeWrite ? CharacterWriteSchema.MappingSha256 : includeRead ? CharacterReadSchema.MappingSha256 : includeWallet ? AccountWalletSchema.MappingSha256 : includeLearning ? CharacterLearningSchema.MappingSha256 : includeState ? CharacterStateSchema.MappingSha256 : CharacterProgressSchema.MappingFor(package.UserVersion);
-        int physical = includeAll ? RemainingGameSchema.PhysicalRevision : includeGuild ? GuildStorageSchema.PhysicalRevision : includeTransfer ? CharacterTransferSchema.PhysicalRevision : includeGrowth ? CharacterGrowthSchema.PhysicalRevision : includeWrite ? CharacterWriteSchema.PhysicalRevision : includeRead ? CharacterReadSchema.PhysicalRevision : includeWallet ? AccountWalletSchema.PhysicalRevision : includeLearning ? CharacterLearningSchema.PhysicalRevision : includeState ? CharacterStateSchema.PhysicalRevision : CharacterProgressSchema.RevisionFor(package.UserVersion);
+        string mapping = latest ? GameSchema219.MappingSha256 : includeAll ? RemainingGameSchema.MappingSha256 : includeGuild ? GuildStorageSchema.MappingSha256 : includeTransfer ? CharacterTransferSchema.MappingSha256 : includeGrowth ? CharacterGrowthSchema.MappingSha256 : includeWrite ? CharacterWriteSchema.MappingSha256 : includeRead ? CharacterReadSchema.MappingSha256 : includeWallet ? AccountWalletSchema.MappingSha256 : includeLearning ? CharacterLearningSchema.MappingSha256 : includeState ? CharacterStateSchema.MappingSha256 : CharacterProgressSchema.MappingFor(package.UserVersion);
+        int physical = latest ? GameSchema219.PhysicalRevision : includeAll ? RemainingGameSchema.PhysicalRevision : includeGuild ? GuildStorageSchema.PhysicalRevision : includeTransfer ? CharacterTransferSchema.PhysicalRevision : includeGrowth ? CharacterGrowthSchema.PhysicalRevision : includeWrite ? CharacterWriteSchema.PhysicalRevision : includeRead ? CharacterReadSchema.PhysicalRevision : includeWallet ? AccountWalletSchema.PhysicalRevision : includeLearning ? CharacterLearningSchema.PhysicalRevision : includeState ? CharacterStateSchema.PhysicalRevision : CharacterProgressSchema.RevisionFor(package.UserVersion);
         string scope = includeAll ? RemainingGameSchema.Scope : includeGuild ? GuildStorageSchema.Scope : includeTransfer ? CharacterTransferSchema.Scope : includeGrowth ? CharacterGrowthSchema.Scope : includeWrite ? CharacterWriteSchema.Scope : includeRead ? CharacterReadSchema.Scope : includeWallet ? AccountWalletSchema.Scope : includeLearning ? CharacterLearningSchema.Scope : includeState ? CharacterStateSchema.Scope : CharacterProgressSchema.Scope;
         var readNames = CharacterReadSchema.Sources.Select(s => s.Name).ToHashSet(StringComparer.Ordinal);
         if (includeRead)
@@ -187,7 +196,7 @@ internal static class CharacterProgressMigration
         using var db = MariaStage.Open(config); string schema = "r95_progress_" + package.RunId;
         Execute(db, null, "CREATE DATABASE " + MariaStage.Quote(schema)); db.ChangeDatabase(schema);
         Execute(db, null, AccountSchemaDefinition.CreateMetadata);
-        foreach (string ddl in includeAll ? RemainingGameSchema.Tables : includeGuild ? GuildStorageSchema.Tables : includeTransfer ? CharacterTransferSchema.Tables : includeGrowth ? CharacterGrowthSchema.Tables : includeWrite ? CharacterWriteSchema.Tables : includeRead ? CharacterReadSchema.Tables : includeWallet ? AccountWalletSchema.Tables : includeLearning ? CharacterLearningSchema.Tables : includeState ? CharacterStateSchema.Tables : CharacterProgressSchema.TablesFor(package.UserVersion))
+        foreach (string ddl in latest ? RemainingGameSchema.Tables.Concat(GameSchema219.Sources.Select(s => s.Ddl)) : includeAll ? RemainingGameSchema.Tables : includeGuild ? GuildStorageSchema.Tables : includeTransfer ? CharacterTransferSchema.Tables : includeGrowth ? CharacterGrowthSchema.Tables : includeWrite ? CharacterWriteSchema.Tables : includeRead ? CharacterReadSchema.Tables : includeWallet ? AccountWalletSchema.Tables : includeLearning ? CharacterLearningSchema.Tables : includeState ? CharacterStateSchema.Tables : CharacterProgressSchema.TablesFor(package.UserVersion))
         {
             try { Execute(db, null, ddl); }
             catch (MySqlException error) { throw new InvalidDataException("Reviewed schema entry failed, provider " + error.Number + ": " + ddl.Split('(')[0].Trim(), error); }
@@ -205,7 +214,7 @@ internal static class CharacterProgressMigration
             foreach (var table in tables)
             {
                 bool auditAlias = includeWallet && auditMax.ContainsKey(table.Name);
-                bool alias = auditAlias || table.Name == "characters" || includeState && stateNames.Contains(table.Name);
+                bool alias = auditAlias || table.Name is "characters" or GameSchema219.DazzlementProgress || includeState && stateNames.Contains(table.Name);
                 string rowidColumn = readAliases.GetValueOrDefault(table.Name) ?? (auditAlias ? "audit_id" : table.Name == "characters" ? "id" : alias ? "character_id" : "__r95_rowid");
                 using var insert = db.CreateCommand(); insert.Transaction = tx;
                 string[] columns = table.Columns.Select(c => c.Name).ToArray();

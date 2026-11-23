@@ -114,6 +114,7 @@ internal static class CharacterReadStorageTests
 
     static void InventoryContract(AccountDatabase database)
     {
+        var repository = new CharacterRepository(database);
         string account = "i" + Guid.NewGuid().ToString("N")[..8];
         new AuthenticationService(new AuthenticationRepository(database), 100000).Create(account, "inventory-password");
         var owners = new AccountOwners(); using var owner = owners.Acquire(account, () => { });
@@ -135,7 +136,7 @@ internal static class CharacterReadStorageTests
             InventorySnapshot committed;
             using (var db = database.Open()) using (var write = database.BeginWrite(db, "ReadStorage.Items"))
             {
-                committed = CharacterRepository.WriteInventory(db, write.Transaction, owner, id, new(initial, planned, "read.items"), planned);
+                committed = repository.WriteInventory(db, write.Transaction, owner, id, new(initial, planned, "read.items"), planned);
                 TestCheck.That(committed.Items.All(item => item.Uid > 0) && committed.Items.Single(item => item.Avatar is not null).Core.Value == committed.Items.Single(item => item.Avatar is not null).Uid,
                     "物品与详情同连接生成持久UID并回填核心");
                 using var other = database.Open(); using var read = Read(other);
@@ -152,7 +153,7 @@ internal static class CharacterReadStorageTests
             var moved = committed with { Items = committed.Items.Replace(material, material with { Position = new(InventoryListType.AccountCargo, 1) }) };
             using (var db = database.Open()) using (var write = database.BeginWrite(db, "ReadStorage.MoveRollback"))
             {
-                CharacterRepository.WriteInventory(db, write.Transaction, owner, id, new(committed, moved, "read.rollback"), moved);
+                repository.WriteInventory(db, write.Transaction, owner, id, new(committed, moved, "read.rollback"), moved);
                 write.Transaction.Rollback();
             }
             using (var db = database.Open()) using (var read = Read(db))
@@ -160,7 +161,7 @@ internal static class CharacterReadStorageTests
                     "回滚恢复物品owner、位置、版本和审计");
             using (var db = database.Open()) using (var write = database.BeginWrite(db, "ReadStorage.Move"))
             {
-                CharacterRepository.WriteInventory(db, write.Transaction, owner, id, new(committed, moved, "read.move"), moved);
+                repository.WriteInventory(db, write.Transaction, owner, id, new(committed, moved, "read.move"), moved);
                 write.Transaction.Commit();
             }
             InventorySnapshot after;
@@ -187,7 +188,7 @@ internal static class CharacterReadStorageTests
             var modified = after with { Items = after.Items.Replace(avatar, avatar with { Avatar = avatar.Avatar! with { ClearAvatarId = 2003 } }) };
             using (var db = database.Open()) using (var write = database.BeginWrite(db, "ReadStorage.Detail"))
             {
-                CharacterRepository.WriteInventory(db, write.Transaction, owner, id, new(after, modified, "read.detail"), modified);
+                repository.WriteInventory(db, write.Transaction, owner, id, new(after, modified, "read.detail"), modified);
                 write.Transaction.Commit();
             }
             using (var db = database.Open()) using (var read = Read(db))

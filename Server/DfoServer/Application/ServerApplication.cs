@@ -336,12 +336,18 @@ public static class ServerApplication
             DfoServer.GameWorld.Items.CashShopPromotionCatalog CurrentPromotions() => promotionConfiguration.Current;
             var repository = Load("Database initialization", () => new CharacterRepository(database.Database, quests,
                 adventureCatalog, growthCatalog, guildDungeonMileage: itemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions,
-                promotionCommitLease: promotionConfiguration.AcquireCommitLease, rewardItems: itemResources.Items));
+                promotionCommitLease: promotionConfiguration.AcquireCommitLease, rewardItems: itemResources.Items, epicCollection: itemResources.EpicCollection));
             log?.Write("startup", new { Stage = "Database schema", State = "complete", Provider = database.Provider.ToString(),
                 database.Identity, Version = database.BusinessVersion, PhysicalRevision = database.PhysicalRevision,
                 Commit = ServerBuildInfo.ShortCommit });
             if (command.Kind == ServerCommandKind.Serve)
             {
+                if (itemResources.EpicCollection is not null)
+                {
+                    int imported = Load("Epic collection history", repository.BackfillEpicCollection);
+                    int returned = Load("Legacy collect boxes", () => repository.ReturnLegacyCollectBoxes(itemResources.Items, DateTimeOffset.UtcNow));
+                    log?.Write("startup", new { Stage = "Epic collection", State = "complete", Imported = imported, Returned = returned });
+                }
                 var recovery = Load("Fiendwar interruption recovery", () => repository.RecoverInterruptedFiendwar(DateTimeOffset.UtcNow));
                 log?.Write("startup", new { Stage = "Fiendwar interruption recovery", State = "complete",
                     recovery.Refunded, recovery.Abandoned, recovery.MissingPayment });

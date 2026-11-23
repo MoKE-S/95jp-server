@@ -543,6 +543,11 @@ internal static class TcpRegressionTests
                 resources.ItemResources, resources.Quests, resources.Learning);
             await FormalDungeonPublicationTests.RunAsync(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
         }),
+        ("dungeon-best-clear-time", (_, _, resources) =>
+        {
+            DungeonSettlementTests.RunBestClearTime(resources.Growth);
+            return Task.CompletedTask;
+        }),
         ("dungeon-settlement-session", (_, _, resources) =>
         {
             DungeonSettlementSessionTests.Run(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
@@ -706,6 +711,8 @@ internal static class TcpRegressionTests
         ("premium-contract", PremiumContractTcpTests.RunAsync),
         ("growth-cube-contract", GrowthCubeContractTcpTests.RunAsync),
         ("enchantment", EnchantmentTcpTests.RunAsync),
+        ("combat-power", (_, _, _) => { CombatPowerTests.RunCore(); return Task.CompletedTask; }),
+        ("item-change", ItemChangeTcpTests.RunAsync),
         ("enhancement", EnhancementTcpTests.RunAsync),
         ("equipment-upgrade-announcements", EquipmentUpgradeAnnouncementTcpTests.RunAsync),
         ("amplification-options", AmplificationTcpTests.RunAsync),

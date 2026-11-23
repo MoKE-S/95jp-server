@@ -277,7 +277,7 @@ internal static class ServerRuntime
         log.Write("startup",new { Stage="Epic production compatibility",State="complete",epicPolicy.GreatSuccessPercent,
             Policy="Independent per processing operation; not original min/max scheduling" });
         var epicProductionProjection=new EpicProductionProjection(clock);
-        var collectBoxProjection = new CollectBoxProjection(itemResources.CollectBoxes, clock);
+        var collectBoxProjection = new CollectBoxProjection(itemResources.CollectBoxes, clock, itemResources.EpicCollection is not null);
         var incounts = LoadIncounts(pvf, options.EvildomWarUnlimited);
         if (incounts?.Find(5428) is { Unlimited: true })
             log.Write("startup", new { Stage = "Evildom War entry quota", State = "complete", Unlimited = true });
@@ -650,7 +650,7 @@ internal static class ServerRuntime
         Game.Dungeons.PartyDungeonService? partyDungeons = null;
         EvildomWarCatalog? warCatalog = null;
         Game.Dungeons.EvildomWarRewardPolicy? warPolicy = null;
-        IGameCommandModule? settlement = null;
+        DungeonSettlementHandler? settlement = null;
         IGameCommandModule? questReplay = null;
         Func<GameSession, IGameConnectionActivity>? createActivity = null;
         DungeonPassiveDropPolicy? passiveDrops = null;
@@ -949,6 +949,7 @@ internal static class ServerRuntime
                 epicProductionProjection,inventoryProjection,clock),
             new InventoryHandler(new InventoryService(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock), inventoryProjection, log, tradeHandler,
                 knightShields),
+            new ItemChangeHandler(new(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, clock), inventoryProjection, log),
             new CubeContractHandler(new CubeContractService(itemResources.Contracts), inventoryProjection, log, clock),
             new ConsumableUseHandler(new InventoryConsumableUseService(itemResources.RecoveryConsumables, clock), log, tutorials, itemResources.Items, inventoryProjection,
                 new InventoryPremiumContractUseService(itemResources.Items, itemResources.Contracts, clock), creatures, creatureProjection, projection,
@@ -1144,7 +1145,15 @@ internal static class ServerRuntime
         log.Write("startup", new { Stage = "Command registration", State = "complete", Commands = commands.Count });
         var login = new LoginHandler(options, owners, accounts, channels, log);
         var native = new NativeChannel(options, online, log, new NpcFavorAppearanceService(npcFavor));
-        var game = new GameProtocolHandler(options, login, commands, repository, towns, online, projection, log, createActivity, mailboxProjection, quests, debugSettings, adventureProjection,questEffects,itemResources.Contracts,stats,inventoryProjection,clock,guildProjection,passiveDrops,devil,creatures,creatureProjection,questStages,itemResources.Boosters,native,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,experienceBonuses,weaponSkinProjection,expertStores,presence,incounts: incounts,levels: levelProjection,social: social,parties: parties,operationHope: operationHope,prepareDungeon: dungeon is DungeonHandler formal ? formal.PreparePartyContext : null,guildManagement: guildManagementProjection,guildInvitations: guildInvitations,guildCargo: guildCargoProjection,guildEconomy: guildEconomyProjection,guildTeleport: guildTeleportHandler,guildTeleportService: guildTeleportService,guildNpcs: guildNpcProjection,enableLukeRaidStart: lukeStart is not null,arena: arena,guildDungeons: guildDungeons,pvpRatings: pvpRatings,tagEvildomRun: tagEvildomRun,imperialArena: imperialArenaProjection, monsterBattleLevels: monsterBattleLevels.Settings, monsterAi: monsterAi.Settings, itemCycles: serverItemCycles,lukeRejoin: lukeRejoin,guildNpcBenefits: guildNpcBenefitService, trade: tradeHandler, pvpMissions: pvpMissions, missionBook: pvpMissionBook, serverEvents: events, promotionStore: repository, settingsProjection: settingsProjection, consumables: itemResources.RecoveryConsumables, springTreasure: springTreasure, strongway2019: strongwayCatalog, strongway2019AntiEvil: strongwayAntiEvil, strongwayMatching: strongwayMatching, strongwayProjection: strongwayProjection, pcRoom: itemResources.PcRoom, pcRoomTimePoint: pcRoomTimePoint, riftNamedEpics: riftNamedEpics, endlessAdventure: endlessAdventure, dailyAttendance: dailyAttendance, weeklyAttendance: weeklyAttendance, monsterMockBattle: monsterMockBattle, epicPieceBonuses: itemResources.EpicPieceBonusDrops, dropControl: dropControl.Settings, accountSupportSkills: learning, accountSupportBoxes: itemResources.CollectBoxes, accountSupportGuildEconomy: guildEconomyService, accountSupportGuildNpcs: guildNpcService);
+        void PrepareDungeonContext(GameConnectionContext context)
+        {
+            if (dungeon is DungeonHandler formal) formal.PreparePartyContext(context);
+            settlement?.PreparePartyContext(context);
+            if (collectBoxProjection.HasEpicDisplayBoxes)
+                context.RefreshEpicCollection = () => collectBoxProjection.RefreshEpicAsync(context);
+        }
+
+        var game = new GameProtocolHandler(options, login, commands, repository, towns, online, projection, log, createActivity, mailboxProjection, quests, debugSettings, adventureProjection,questEffects,itemResources.Contracts,stats,inventoryProjection,clock,guildProjection,passiveDrops,devil,creatures,creatureProjection,questStages,itemResources.Boosters,native,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,experienceBonuses,weaponSkinProjection,expertStores,presence,incounts: incounts,levels: levelProjection,social: social,parties: parties,operationHope: operationHope,prepareDungeon: PrepareDungeonContext,guildManagement: guildManagementProjection,guildInvitations: guildInvitations,guildCargo: guildCargoProjection,guildEconomy: guildEconomyProjection,guildTeleport: guildTeleportHandler,guildTeleportService: guildTeleportService,guildNpcs: guildNpcProjection,enableLukeRaidStart: lukeStart is not null,arena: arena,guildDungeons: guildDungeons,pvpRatings: pvpRatings,tagEvildomRun: tagEvildomRun,imperialArena: imperialArenaProjection, monsterBattleLevels: monsterBattleLevels.Settings, monsterAi: monsterAi.Settings, itemCycles: serverItemCycles,lukeRejoin: lukeRejoin,guildNpcBenefits: guildNpcBenefitService, trade: tradeHandler, pvpMissions: pvpMissions, missionBook: pvpMissionBook, serverEvents: events, promotionStore: repository, settingsProjection: settingsProjection, consumables: itemResources.RecoveryConsumables, springTreasure: springTreasure, strongway2019: strongwayCatalog, strongway2019AntiEvil: strongwayAntiEvil, strongwayMatching: strongwayMatching, strongwayProjection: strongwayProjection, pcRoom: itemResources.PcRoom, pcRoomTimePoint: pcRoomTimePoint, riftNamedEpics: riftNamedEpics, endlessAdventure: endlessAdventure, dailyAttendance: dailyAttendance, weeklyAttendance: weeklyAttendance, monsterMockBattle: monsterMockBattle, epicPieceBonuses: itemResources.EpicPieceBonusDrops, dropControl: dropControl.Settings, accountSupportSkills: learning, accountSupportBoxes: itemResources.CollectBoxes, accountSupportGuildEconomy: guildEconomyService, accountSupportGuildNpcs: guildNpcService);
         if (options.EnableHostedDungeonEligibility)
             game.AttachHostedDungeonEligibility(new HostedDungeonEligibilityCoordinator(
                 new HostedDungeonEligibilityOptions

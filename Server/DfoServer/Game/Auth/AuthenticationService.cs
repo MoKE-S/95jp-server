@@ -60,6 +60,9 @@ public sealed partial class AuthenticationService : ILoginAuthenticator
             ? AuthenticationFailure.None : AuthenticationFailure.InvalidCredentials;
     }
 
+    public bool StillValid(AuthenticatedIdentity identity) =>
+        store.Find(identity.AccountId) is { Disabled: false } stored && stored.Revision == identity.AuthGeneration;
+
     public AuthenticationResult VerifyOrCreateLogin(string accountId, string digest, IPAddress peer, string protocol, TimeSpan ttl)
     {
         if (!LoginCredentials.IsAccount(accountId) || !LoginCredentials.IsDigest(digest) || ttl <= TimeSpan.Zero)

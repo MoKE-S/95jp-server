@@ -108,6 +108,7 @@ internal readonly record struct DungeonObjectExperience(uint ObjectKey, uint Exp
 internal sealed record DungeonSettlementPresentation(uint ClearTimeMilliseconds, byte RankPoint, byte RankGrade,
     uint MonsterExperience)
 {
+    public DungeonBestClearTime? BestClearTime { get; init; }
     public uint MonsterGrowthContractExperience { get; init; }
     public uint MonsterEquipmentExperience { get; init; }
     public uint MonsterFatigueBurningExperience { get; init; }
@@ -123,6 +124,7 @@ internal sealed record FormalDungeonSettlementResult(DungeonRunOutcome Outcome, 
     DfoServer.GameWorld.Dungeons.DungeonClearExperienceReward? Reward = null, DungeonSettlementPresentation? Presentation = null,
     Character? PreviousCharacter = null)
 {
+    public DazzlementFloorClear? DazzlementClear { get; init; }
     public int EndlessAdventureAmount { get; init; }
     public uint GuildMileageGuildId { get; init; }
     public uint DailyAttendanceMailId { get; init; }

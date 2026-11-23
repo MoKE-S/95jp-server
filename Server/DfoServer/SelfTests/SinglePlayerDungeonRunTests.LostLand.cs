@@ -7,7 +7,7 @@ namespace DfoServer;
 
 internal static partial class SinglePlayerDungeonRunTests
 {
-    static void VerifyLostLandClock()
+    internal static void VerifyLostLandClock()
     {
         VerifyLostLandWarpActions();
         var time = new LostLandTestClock();
@@ -100,6 +100,17 @@ internal static partial class SinglePlayerDungeonRunTests
         warpRun!.CompleteLoading(warpRun.Snapshot.Identity,Guid.NewGuid());
         That(warpRun.Move(warpRun.Snapshot.Identity,Guid.NewGuid(),boss.Position).Outcome == DungeonRunOutcome.Accepted &&
             warpRun.Snapshot.CurrentMap == boss && warpRun.ClearFact is null, "带怪跨格传送只换房，不清怪或生成通关事实");
+        var gate = warp with { RequiredDeadMonsterId = source.Monsters.Single(monster => monster.ObjectKey == 10).MonsterId };
+        var gatedRoute = route with { Rooms = [source with { Room = source.Room with { LostLandWarps = [gate] } }, .. route.Rooms.Skip(1)] };
+        That(SinglePlayerDungeonRun.TryCreate(warpEntry, 6, 600, gatedRoute, authority, out var gated, out _),
+            "有死亡条件的传送仍沿原实例冻结");
+        gated!.CompleteLoading(gated.Snapshot.Identity, Guid.NewGuid());
+        That(gated.Move(gated.Snapshot.Identity, Guid.NewGuid(), boss.Position).Outcome == DungeonRunOutcome.Rejected,
+            "目标怪物存活时实验室密室门保持关闭");
+        foreach (var actor in source.Monsters.Where(monster => monster.MonsterId == gate.RequiredDeadMonsterId))
+            gated.AcceptConfirmedDeath(authority.Death(gated.Snapshot.Identity, actor.ObjectKey, actor.ObjectKey));
+        That(gated.Move(gated.Snapshot.Identity, Guid.NewGuid(), boss.Position).Outcome == DungeonRunOutcome.Accepted &&
+            gated.ClearFact is null, "目标怪物确认死亡后开放密室门，不生成普通结算");
         That(SinglePlayerDungeonRun.TryCreate(entry, 3, 300, route with { Rooms = [Plan(start, 10, 13), .. route.Rooms.Skip(1)] },
             authority, out var late, out _, time), "到期事务边界使用独立正式Run");
         late!.CompleteLoading(late.Snapshot.Identity, Guid.NewGuid());

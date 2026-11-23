@@ -132,8 +132,21 @@ internal sealed class AntonRaidStart(RaidRegistry registry, PartyService parties
         });
         if (result.Notices.Length != 0) parties.Publish(result.Notices);
         if (result.Battle is { Kind: RaidKind.Luke } battle && !ReferenceEquals(battle.View, result.BeforeBattle)) battle.Publish(battle.View);
-        return result.Change is { Before.Type: 2, Removed: { } removedActor } change
-            ? change with { TownReturn = removedActor.Session.ReturnFiendwarLobby(removedActor) } : result.Change;
+        if (result.Change is not { Before.Type: 2, Removed: { } removedActor } change) return result.Change;
+        if (ReferenceEquals(actor.Session, removedActor.Session))
+            return change with { TownReturn = removedActor.Session.ReturnFiendwarLobby(removedActor) };
+
+        // 离团已提交；踢人方不能持自己的命令门禁等待另一连接。
+        if (!removedActor.Session.CommandGate.Wait(0)) return change with { TownReturnReason = "fiendwar-target-command-busy" };
+        try
+        {
+            return change with { TownReturn = removedActor.Session.ReturnFiendwarLobby(removedActor) };
+        }
+        catch (InvalidOperationException) when (!removedActor.IsCurrent)
+        {
+            return change with { TownReturnReason = "fiendwar-target-stale" };
+        }
+        finally { removedActor.Session.CommandGate.Release(); }
     }
 
     public RaidStartResult Start(RaidActor actor, RaidParty expected, RaidDefinition definition)

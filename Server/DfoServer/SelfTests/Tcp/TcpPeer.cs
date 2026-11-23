@@ -457,7 +457,13 @@ internal sealed partial class TcpPeer : IDisposable
             """, account, characterId ?? Id, week);
         byte used = rows.Any(row => Convert.ToInt32(row[0]) >= day) ? (byte)1 : (byte)0;
         if (expectedUsed is { } expected) TestCheck.That(used == expected, "眩惑日次数的独立持久账本预期");
-        DazzlementState = Expect(0, 1605, [0, 0, 0, 0, 0, 0, used, 0, 0, 0, 0]).Body;
+        DazzlementState = Expect(0, 1605).Body;
+        if (DazzlementState is [0, ..])
+            TestCheck.Bytes(DazzlementState, [0, 0, 0, 0, 0, 0, used, 0, 0, 0, 0], "眩惑基础日状态");
+        else
+            TestCheck.That(DazzlementState.Length >= 54 && DazzlementState[0] == 3 && DazzlementState[11] == 4 &&
+                U32(DazzlementState, 6) == used && DazzlementState.Length == 54 + 8 * U16(DazzlementState, 52),
+                "眩惑完整状态按实际日账本及储物箱长度构包");
     }
 
     // 已显式校验悲叹状态的选图用例使用同一真实账本断言，不交给27的兼容读取再次猜测前置包。

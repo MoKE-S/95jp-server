@@ -8,6 +8,7 @@ namespace DfoServer.Game.Dungeons;
 internal sealed record DungeonSettlementPreparation(DungeonRunOutcome Outcome, PreparedDungeonSettlement? Pending = null);
 internal sealed record DungeonSettlementCommit(Character Character, bool Duplicate, DungeonClearExperienceReward Reward)
 {
+    public DungeonBestClearTime? BestClearTime { get; init; }
     public DungeonCardReward? Card { get; init; }
     public DfoServer.Game.Inventory.Models.InventoryPlan? Inventory { get; init; }
     public uint? MailId { get; init; }
@@ -36,6 +37,10 @@ internal sealed class PreparedDungeonSettlement(DungeonClearFact fact, ReadOnlyS
 {
     private readonly byte[] report = reportBody.ToArray();
     public Guid EventId { get; } = Guid.NewGuid();
+    public uint? RecordableClearTime { get; private set; }
+    public DazzlementFloorClear? Dazzlement { get; private set; }
+    public void FreezeDazzlement(DazzlementFloorClear? clear) => Dazzlement ??= clear;
+    public void FreezeRecordableClearTime(uint milliseconds) => RecordableClearTime ??= milliseconds;
     public DfoServer.Game.Events.EndlessAdventureClear? EndlessAdventure { get; private set; }
     bool endlessAdventureFrozen;
     public void FreezeEndlessAdventure(DfoServer.Game.Events.EndlessAdventureClear? reward)

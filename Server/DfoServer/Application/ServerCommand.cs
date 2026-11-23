@@ -85,7 +85,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --adventure-weekly <Off|Slots|Full> 每周地下城信息下发，默认 Slots（721/720），Full 另发719
           --packet-capture [目录]    启动并记录应用层帧
           --selftest-core            基础自测，无需 PVF
-          --storage-source-copy <私有JSON>  从固定214冻结源生成新215副本，无监听/PVF
+          --storage-source-copy <私有JSON>  从固定214或215冻结源生成219副本，无监听/PVF
           --selftest-character-progress [私有MariaDB测试JSON]  定向角色任务/技能存储回归，无PVF/游戏监听
           --selftest-character-read <私有JSON>  完整角色读取及物品存储参与者，无PVF/游戏监听
           --selftest-character-write [私有JSON]  建角/保存/库存事务参与者，无PVF/游戏监听

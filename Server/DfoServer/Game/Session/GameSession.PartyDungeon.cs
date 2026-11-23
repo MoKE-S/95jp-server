@@ -95,27 +95,46 @@ internal sealed partial class GameSession
         Guid instance, uint firstKey, PartyDungeonPreparation? shared = null, uint questId = 0,
         bool hellParty = false, bool hellLegend = false, CrackDimensionRewardServices? crackRewards = null, bool allowDimensionHidden = true,
         byte memberCount = 1,
-        DfoServer.Game.Strongway2019.Strongway2019Admission? strongwayAdmission = null)
+        DfoServer.Game.Strongway2019.Strongway2019Admission? strongwayAdmission = null, bool revisedBeast = false)
     {
         LastFormalDungeonRejection = null;
         var retry = Phase == SessionPhase.Settlement ? FormalDungeonResultFocus() : null;
         var previousDrops = owner.Execute(() => formalDungeon?.PrepareDrops);
+        OperationHopeAdmission? hopeRetry = null;
         if (shared is not null)
         {
             var source = shared.Session.PreparedParty(shared).Dungeon.Entry;
             difficulty = source.Difficulty;
             // 队员共用队长已冻结的物理迷宫，任务、槽位及接取身份仍由本人生成和提交。
-            if (source.Hope is { } hope &&
-                !BeginOperationHope(hope.Catalog,catalog,requiredMaze:hope.MazeOrdinal)) return null;
+            if (source.Hope is { } hope)
+            {
+                if (retry is null)
+                {
+                    if (!BeginOperationHope(hope.Catalog, catalog, requiredMaze: hope.MazeOrdinal)) return null;
+                }
+                else if ((hopeRetry = DrawOperationHopeAdmission(retry.Character, hope.Catalog, catalog,
+                    owner.Execute(() => formalDungeon?.Draw), hope.MazeOrdinal)) is null)
+                {
+                    LastFormalDungeonRejection = "operation-hope-retry-admission";
+                    return null;
+                }
+            }
             // 助战者无需接取队长任务；只有本人仍持有原请求任务时才绑定个人请求身份。
             questId = owner.Execute(() => Selected?.ActiveMainQuests.Any(q => q.QuestId == source.QuestId && q.AcceptanceId != Guid.Empty) == true
                 ? source.QuestId : 0u);
+        }
+        else if (retry?.Entry.Hope is { } ownHope &&
+            (hopeRetry = DrawOperationHopeAdmission(retry.Character, ownHope.Catalog, catalog,
+                owner.Execute(() => formalDungeon?.Draw), null)) is null)
+        {
+            LastFormalDungeonRejection = "operation-hope-retry-admission";
+            return null;
         }
         var prepared = PrepareFormalDungeon(dungeonId, questId, difficulty, catalog, rooms, drops, items, null, pieces, null, retry,
             prepareDrops: prepareDrops ?? previousDrops, shared: shared, partyFirstKey: firstKey, partyInstance: instance, partyAdmission: true,
             hellParty: hellParty, hellLegend: hellLegend, crackRewards: crackRewards, allowDimensionHidden: allowDimensionHidden,
             partyMemberCount: memberCount,
-            strongwayAdmission: strongwayAdmission);
+            strongwayAdmission: strongwayAdmission, revisedBeast: revisedBeast, hopeRetry: hopeRetry);
         if (prepared is null && shared is not null) shared.Session.LastFormalDungeonRejection = LastFormalDungeonRejection;
         return owner.Execute(() =>
         {
@@ -317,7 +336,7 @@ internal sealed partial class GameSession
             PartyDungeonExitKind.FiendwarKeyRecovery => CanRecoverFiendwarKeys(dungeon.Run.Scene.Identity.InstanceId),
             PartyDungeonExitKind.FiendwarDefeat => raidCombat?.Battle.CanReturnFiendwarDefeat(raidCombat.Actor, dungeon.Run.Scene.Identity.InstanceId) == true,
             PartyDungeonExitKind.ResultSelection or PartyDungeonExitKind.ResultReturn =>
-                FormalDungeonResultFocus() is not null || RaidDungeonResultFocus() is not null,
+                FormalDungeonResultFocus() is not null || RaidDungeonResultFocus() is not null || CurrentRevisedBeastSettlement() is not null,
             _ => FormalDungeonResultFocus() is not null
         };
         if (!canExit)

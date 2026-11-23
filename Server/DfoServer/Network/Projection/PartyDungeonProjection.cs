@@ -28,15 +28,21 @@ internal static class PartyDungeonProjection
         return CommandResult.Handled;
     }
 
-    sealed class Gates(List<SemaphoreSlim> held) : IDisposable
+    internal sealed class Gates(List<SemaphoreSlim> held) : IDisposable
     {
+        internal bool Holds(SemaphoreSlim gate) => held.Contains(gate);
         public void Dispose()
         {
             for (int i = held.Count - 1; i >= 0; i--) held[i].Release();
+            held.Clear();
         }
     }
 
-    public static async Task<IDisposable> AcquirePeersAsync(GameConnectionContext caller, PartyMember[] members, CancellationToken? stop = null,
+    public static async Task<IDisposable> AcquirePeersAsync(GameConnectionContext caller, PartyMember[] members,
+        CancellationToken? stop = null, Func<SemaphoreSlim, bool>? holdsCommandGate = null) =>
+        await AcquirePeerGatesAsync(caller, members, stop, holdsCommandGate);
+
+    internal static async Task<Gates> AcquirePeerGatesAsync(GameConnectionContext caller, PartyMember[] members, CancellationToken? stop = null,
         Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
         var held = new List<SemaphoreSlim>();
@@ -85,6 +91,9 @@ internal static class PartyDungeonProjection
         await Task.WhenAll(batch.Where(n => n.Kind is PartyDungeonNoticeKind.Death or PartyDungeonNoticeKind.RaidBattleSync &&
                 n.Recipient.Actor.Session.RaidCombatKind() == Game.Raids.RaidKind.Fiendwar)
             .GroupBy(n => n.Recipient.Actor.Session).Select(group => PublishOneAsync(group.Last() with { Kind = PartyDungeonNoticeKind.FiendwarTitles })));
+        foreach (var instance in batch.Where(n => n.Kind == PartyDungeonNoticeKind.MemberLeft)
+            .Select(n => n.Recipient.Actor.Session.PartyDungeon).OfType<PartyDungeonInstance>().Distinct())
+            await TryReleaseSettlementAsync(instance);
 
         static Task PublishBatchAsync(PartyDungeonNotice[] items) =>
             // 同一连接按事实顺序发送，尤其退场时须先迁移主机再释放加载；不同连接仍并行。
@@ -92,6 +101,49 @@ internal static class PartyDungeonProjection
             {
                 foreach (var notice in notices) await PublishOneAsync(notice);
             }));
+    }
+
+    internal static async Task TryReleaseSettlementAsync(PartyDungeonInstance instance)
+    {
+        var ready = instance.ReadReadySettlement();
+        if (ready.Length == 0) return;
+        foreach (var work in ready)
+        {
+            if (work.Result is not null) continue;
+            var session = work.Member.Actor.Session;
+            if (!work.Member.IsCurrent() || !ReferenceEquals(session.PartyDungeon, instance)) return;
+            var prepare = session.PartyResultPreparing ??
+                throw new InvalidOperationException("Party member is missing the settlement handler");
+            if (!instance.RecordSettlementCommit(work, await prepare(work.Report))) return;
+        }
+        var results = instance.ReleaseSettlement();
+        if (results.Length == 0) return;
+        var initial = new DungeonCardView?[8];
+        var records = new Dictionary<ushort, DungeonBestClearTime>(results.Length);
+        foreach (var work in results)
+        {
+            var result = work.Result!;
+            initial[work.Member.Slot] = new(null, false, null)
+            {
+                Slot = work.Member.Slot, Free = result.Card, BlackDiamond = result.BlackDiamond
+            };
+            records.Add(result.Receipt!.Character.Id, result.Presentation!.BestClearTime ??
+                new(result.Presentation.ClearTimeMilliseconds, false));
+        }
+        var followUps = new List<Action>(results.Length);
+        foreach (var work in results)
+        {
+            if (!work.Member.IsCurrent()) continue;
+            var session = work.Member.Actor.Session;
+            var publish = session.PartyResultPublishing ??
+                throw new InvalidOperationException("Party member is missing the settlement projection");
+            try { followUps.Add(await publish(work.Result!, initial, records)); }
+            catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
+            {
+                session.Disconnect();
+            }
+        }
+        foreach (var followUp in followUps) followUp();
     }
 
     static void PrepareEvildomWarRewards(PartyDungeonNotice[] batch)

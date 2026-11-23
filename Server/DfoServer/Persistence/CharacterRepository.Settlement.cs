@@ -41,6 +41,8 @@ internal sealed partial class CharacterRepository
             prepared.Fact.ConfirmedDeathEvents.Count == 0 && prepared.Fact.PassiveSource is null)
             throw new InvalidDataException("通关提交需要本角色当前实例的冻结清图事实与首份报告");
         var identity = prepared.Fact.Identity;
+        if (prepared.RecordableClearTime.HasValue && !DungeonBestClearTime.Applies(run.Entry))
+            throw new InvalidDataException("此副本不记录最佳通关时间");
         var reward = prepared.Reward;
         // 合并后账本仍保留秘药与冒险团分项列，CHECK 为六项之和：
         // other_bonus 只能放除成长契约、秘药、冒险团之外的分项，否则会重复计入秘药。
@@ -122,6 +124,8 @@ internal sealed partial class CharacterRepository
                 restored = restored with { MailId = mockMail };
             if (prepared.MockBattle?.Inventory.Changed == true)
                 restored = restored with { Inventory = new(expected.Inventory, current.Inventory, "monster_mock_battle_reward") };
+            ApplyDazzlementClear(db, tx, owner, prepared, duplicate: true);
+            restored = restored with { BestClearTime = SaveBestClearTime(db, tx, owner.Account, run, prepared, duplicate: true) };
             return restored;
         }
         if (prepared.EkernDay is { } ekernDay)
@@ -256,6 +260,7 @@ internal sealed partial class CharacterRepository
         ApplyBattlePassTayberrsClear(db, tx, owner.Account, run, prepared);
         ApplyBattlePassFormalClear(db, tx, owner.Account, run, prepared);
         ApplyBattlePassDazzlementClear(db, tx, owner.Account, run, prepared);
+        ApplyDazzlementClear(db, tx, owner, prepared, duplicate: false);
         if (!run.Entry.IsPractice && !run.Entry.IsTrainingRoom && !run.Entry.IsTutorial &&
             !run.Entry.IsClassExperience && !run.Entry.IsQuestReplay && reward.TotalExperience > 0)
             ApplyBattlePassExperienceGain(db, tx, owner.Account, "dungeon_settlement",
@@ -311,8 +316,10 @@ internal sealed partial class CharacterRepository
             ? ApplyDailyAttendance(db, tx, owner.Account, committed, attendance, claim: false).MailId : 0;
         var mockBattle = CommitMockBattleVictory(db, tx, owner, committed, run, prepared);
         committed = mockBattle.Character;
+        var bestClearTime = SaveBestClearTime(db, tx, owner.Account, run, prepared, duplicate: false);
         return new DungeonSettlementCommit(committed, false, reward)
         {
+            BestClearTime = bestClearTime,
             DailyAttendanceMailId = attendanceMail,
             GainedExperience = checked((uint)plan.GainedExperience),
             ProficiencyGained = proficiencyGained,

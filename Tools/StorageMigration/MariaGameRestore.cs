@@ -17,8 +17,12 @@ internal static class MariaGameRestore
         using var held=new FileStream(manifest,FileMode.Open,FileAccess.Read,FileShare.Read);
         if (Convert.ToHexStringLower(SHA256.HashData(held))!=expectedManifestSha) throw new InvalidDataException("Template manifest SHA mismatch");
         var package=PackageFiles.Load(template);
-        if (package.UserVersion!=215 || package.Tables.Length!=265 || !package.Tables.Any(t=>t.Name=="sqlite_sequence"))
-            throw new InvalidDataException("Original SQLite 215 import package required");
+        bool latest = package.UserVersion == GameSchema219.BusinessVersion;
+        if ((!latest && package.UserVersion!=215) || package.Tables.Length!=(latest ? GameSchema219.BusinessTableCount+1 : 265) ||
+            !package.Tables.Any(t=>t.Name=="sqlite_sequence"))
+            throw new InvalidDataException("Original SQLite 215 or 219 import package required");
+        int physical = latest ? GameSchema219.PhysicalRevision : RemainingGameSchema.PhysicalRevision;
+        string mapping = latest ? GameSchema219.MappingSha256 : RemainingGameSchema.MappingSha256;
         var settings=JsonFiles.Read<ConnectionFile>(config);
         string schema=new MySqlConnectionStringBuilder(settings.ConnectionString).Database;
         if (!Regex.IsMatch(schema,@"^r95_progress_[a-f0-9]{32}$",RegexOptions.CultureInvariant) ||
@@ -35,9 +39,9 @@ internal static class MariaGameRestore
         using var tx=db.BeginTransaction(IsolationLevel.RepeatableRead,isReadOnly:true);
         using(var meta=Command(db,tx,"SELECT physical_revision,business_version,scope,phase,source_sha256,mapping_sha256 FROM __r95_account_schema WHERE id=1"))
         using(var row=meta.ExecuteReader())
-            if(!row.Read() || row.GetInt32(0)!=RemainingGameSchema.PhysicalRevision || row.GetInt32(1)!=215 ||
+            if(!row.Read() || row.GetInt32(0)!=physical || row.GetInt32(1)!=package.UserVersion ||
                 row.GetString(2)!=RemainingGameSchema.Scope || row.GetString(3)!="progress_verified" ||
-                row.GetString(4)!=package.SourceSha256 || row.GetString(5)!=RemainingGameSchema.MappingSha256)
+                row.GetString(4)!=package.SourceSha256 || row.GetString(5)!=mapping)
                 throw new InvalidDataException("MariaDB source identity or mapping does not match the original import");
         var tables=ReadTableHeaders(db,tx,schema);
         var business=package.Tables.Where(t=>t.Name!="sqlite_sequence").ToArray();
@@ -97,7 +101,7 @@ internal static class MariaGameRestore
         string sqlite=Path.Combine(restored,"game.db");
         using(var reopened=SqliteSnapshot.Open(sqlite,readOnly:true))SqliteSnapshot.Check(reopened,null);
         JsonFiles.Create(Path.Combine(target,"reverse-receipt.json"),new {State="isolated_reverse_verified",Schema=schema,TemplateManifestSha256=expectedManifestSha,
-            package.SchemaSha256,MappingSha256=RemainingGameSchema.MappingSha256,SourceSnapshotSha256=verified.SourceSha256,
+            package.SchemaSha256,MappingSha256=mapping,SourceSnapshotSha256=verified.SourceSha256,
             SqliteSha256=CanonicalRows.HashFile(sqlite),Tables=business.Length,Rows=exported.Where(t=>t.Name!="sqlite_sequence").Sum(t=>t.Rows),
             SequenceHighWater=high.ToDictionary(x=>x.Key,x=>x.Value.Value), FormalCutover=false});
         Program.Print(new {State="isolated_reverse_verified",Tables=business.Length,Rows=exported.Where(t=>t.Name!="sqlite_sequence").Sum(t=>t.Rows)});

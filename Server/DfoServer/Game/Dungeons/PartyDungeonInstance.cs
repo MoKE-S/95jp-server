@@ -9,7 +9,7 @@ using DfoServer.GameWorld.Dungeons;
 
 namespace DfoServer.Game.Dungeons;
 
-internal enum PartyDungeonNoticeKind { RaidBattleSync, AntonHp, RaidSelection, LoadingReplay, Selection, SelectionReturn, Entry, Loaded, Move, Death, Passive, Cinematic, Pickup, MemberLeft, Life, Pause, ResultSelection, ResultReturn, RetryEligibility, Departure, EvildomWarStarted, EvildomWarUpdated, FiendwarTitles, AntonRejoinScene }
+internal enum PartyDungeonNoticeKind { RaidBattleSync, AntonHp, RaidSelection, LoadingReplay, Selection, SelectionReturn, Entry, Loaded, Move, Death, Passive, Cinematic, Pickup, MemberLeft, Life, Pause, ResultSelection, ResultReturn, RetryEligibility, Departure, EvildomWarStarted, EvildomWarUpdated, FiendwarTitles, AntonRejoinScene, RevisedBeastDefeat }
 internal sealed record PartyDungeonNotice(PartyDungeonNoticeKind Kind, PartyMember Recipient,
     PartyMember[] Members, FormalDungeonReceipt? Scene = null, DungeonSelectionReceipt? Selection = null,
     FormalDungeonDeathResult? Death = null, Character? Previous = null, FormalDungeonPickupResult? Pickup = null,
@@ -493,10 +493,21 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
             reporter.CurrentFormalDungeonScene(), Pickup: result, Peer: member.Actor.Character.Id)];
     });
 
+    internal PartyDungeonNotice[] FinishRevisedBeastDefeat() => Execute(current =>
+    {
+        var rows = current.Select(member => (Member: member, Death: member.Actor.Session.CurrentDungeonDeathReturn())).ToArray();
+        if (rows.Any(row => row.Death is not { } death || death.InstanceId != Id ||
+            !row.Member.Actor.Session.CanFinishRevisedBeastDeathTimeout(death))) return [];
+        return rows.Select(row => new PartyDungeonNotice(PartyDungeonNoticeKind.RevisedBeastDefeat, row.Member, current,
+            row.Member.Actor.Session.FinishRevisedBeastDeathTimeout(row.Death!) ??
+                throw new InvalidOperationException("魔兽队伍失败时原死亡回执失效"))).ToArray();
+    });
+
     public PartyDungeonNotice[] ResultSelection(GameSession leader) => Execute(current =>
     {
         if (!current.Any(m => m.Slot == Leader && ReferenceEquals(m.Actor.Session, leader)) ||
-            current.Any(m => m.Actor.Session.FormalDungeonResultFocus() is null) || pendingDeath is not null || pendingScene is not null) return [];
+            current.Any(m => m.Actor.Session.FormalDungeonResultFocus() is null &&
+                m.Actor.Session.CurrentRevisedBeastSettlement() is null) || pendingDeath is not null || pendingScene is not null) return [];
         var result = PartyDungeonService.Exit(store, current, PartyDungeonExitKind.ResultSelection);
         if (result.Length == 0) return [];
         foreach (var member in current) member.Actor.Session.RemovePartyDungeon(this);
@@ -521,7 +532,8 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
     public PartyDungeonNotice[] ResultReturn(GameSession leader) => Execute(current =>
     {
         if (!current.Any(m => m.Slot == Leader && ReferenceEquals(m.Actor.Session, leader)) ||
-            current.Any(m => m.Actor.Session.FormalDungeonResultFocus() is null) || pendingDeath is not null || pendingScene is not null) return [];
+            current.Any(m => m.Actor.Session.FormalDungeonResultFocus() is null &&
+                m.Actor.Session.CurrentRevisedBeastSettlement() is null) || pendingDeath is not null || pendingScene is not null) return [];
         var result = PartyDungeonService.Exit(store, current, PartyDungeonExitKind.ResultReturn);
         if (result.Length == 0) return [];
         foreach (var member in current) member.Actor.Session.RemovePartyDungeon(this);

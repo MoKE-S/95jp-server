@@ -703,7 +703,7 @@ internal sealed partial class CharacterRepository
             BossSelectionBuff = ReadBossSelectionBuff(db, transaction, characterId, account),
             ShieldDeck = ReadKnightShieldDeck(db, transaction, characterId, account),
             PrivilegeService = ReadPrivilegeService(db, transaction, characterId, account),
-            ServerItems = ReadServerItems(db, transaction, characterId)
+            ServerItems = ReadServerItems(db, transaction, characterId), EpicCollection = shared.EpicCollection
         };
         inventory.Validate();
         RememberInventoryItems(inventory, itemRead);
@@ -747,7 +747,7 @@ internal sealed partial class CharacterRepository
         };
     }
 
-    internal static InventorySnapshot WriteInventory(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
+    internal InventorySnapshot WriteInventory(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
         ushort characterId, InventoryPlan plan, InventorySnapshot after, IReadOnlySet<long>? mailRetained = null,
         IReadOnlyDictionary<long, InventoryItem>? incoming = null)
     {
@@ -899,7 +899,7 @@ internal sealed partial class CharacterRepository
             command.ExecuteNonQuery();
         }
 
-        return result;
+        return RecordEpicAcquisitions(db, transaction, owner, plan, result, written.Values.Select(row => row.Item));
 
         static string PositionTable(InventorySlot slot) => DfoServer.Game.Titles.TitleBookService.IsBook(slot.List)
             ? "character_title_book_slots" : "character_inventory_slots";

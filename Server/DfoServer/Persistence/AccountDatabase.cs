@@ -125,9 +125,12 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
                 row.GetString(3) == "progress_verified" && row.GetString(4) == CharacterTransferSchema.MappingSha256;
             bool guild = business == 215 && row.GetInt32(0) == GuildStorageSchema.PhysicalRevision && row.GetString(2) == GuildStorageSchema.Scope &&
                 row.GetString(3) == "progress_verified" && row.GetString(4) == GuildStorageSchema.MappingSha256;
-            bool all = business == 215 && row.GetInt32(0) == RemainingGameSchema.PhysicalRevision && row.GetString(2) == RemainingGameSchema.Scope &&
-                row.GetString(3) == "progress_verified" && row.GetString(4) == RemainingGameSchema.MappingSha256;
-            IsFullGameSchema = all;
+            bool verifiedGame = row.GetString(2) == RemainingGameSchema.Scope && row.GetString(3) == "progress_verified";
+            bool current = verifiedGame && business == GameSchema219.BusinessVersion && row.GetInt32(0) == GameSchema219.PhysicalRevision &&
+                row.GetString(4) == GameSchema219.MappingSha256;
+            bool all = current || verifiedGame && business == 215 && row.GetInt32(0) == RemainingGameSchema.PhysicalRevision &&
+                row.GetString(4) == RemainingGameSchema.MappingSha256;
+            IsFullGameSchema = current;
             if (!(legacy || progress || state || learning || wallet || characterRead || characterWrite || growth || transfer || guild || all) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
             boundedAccountKeys = progress || state || learning || wallet || characterRead || characterWrite || growth || transfer || guild || all;
         }

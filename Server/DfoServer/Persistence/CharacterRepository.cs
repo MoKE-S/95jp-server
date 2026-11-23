@@ -16,7 +16,8 @@ internal sealed partial class CharacterRepository(AccountDatabase database, DfoS
     DfoServer.GameWorld.Adventure.AdventureCatalog? adventureCatalog = null,
     DfoServer.GameWorld.Characters.CharacterGrowthCatalog? growthCatalog = null, int guildDungeonMileage = 0,
     Func<DfoServer.GameWorld.Items.CashShopPromotionCatalog>? promotions = null, TimeProvider? promotionClock = null,
-    Func<IDisposable>? promotionCommitLease = null, DfoServer.GameWorld.Items.ItemCatalog? rewardItems = null)
+    Func<IDisposable>? promotionCommitLease = null, DfoServer.GameWorld.Items.ItemCatalog? rewardItems = null,
+    DfoServer.GameWorld.Items.EpicCollectionCatalog? epicCollection = null)
     : ICharacterRepository, DfoServer.Game.Mailbox.IMailboxStore, IAuctionListingStore, DfoServer.Game.Creatures.ICreatureTransportStore,
       DfoServer.Game.Inventory.Services.IEquipmentTransportStore,
       DfoServer.Game.CashShopPromotions.ICashShopPromotionStore, DfoServer.Game.BattlePass.IBattlePassStore
@@ -25,9 +26,10 @@ internal sealed partial class CharacterRepository(AccountDatabase database, DfoS
         DfoServer.GameWorld.Adventure.AdventureCatalog? adventureCatalog = null,
         DfoServer.GameWorld.Characters.CharacterGrowthCatalog? growthCatalog = null, int guildDungeonMileage = 0,
         Func<DfoServer.GameWorld.Items.CashShopPromotionCatalog>? promotions = null, TimeProvider? promotionClock = null,
-        Func<IDisposable>? promotionCommitLease = null, DfoServer.GameWorld.Items.ItemCatalog? rewardItems = null)
+        Func<IDisposable>? promotionCommitLease = null, DfoServer.GameWorld.Items.ItemCatalog? rewardItems = null,
+        DfoServer.GameWorld.Items.EpicCollectionCatalog? epicCollection = null)
         : this(new SqliteAccountDatabase(path), quests, adventureCatalog, growthCatalog, guildDungeonMileage,
-            promotions, promotionClock, promotionCommitLease, rewardItems) { }
+            promotions, promotionClock, promotionCommitLease, rewardItems, epicCollection) { }
     // 写闸门排队期间期限仍在走。注入时钟只能把观察时刻推晚，调用方记下的旧时刻不能延长截止。
     long ObservedUnixSeconds(long captured = 0) => Math.Max(captured, Math.Max(
         DateTimeOffset.UtcNow.ToUnixTimeSeconds(),

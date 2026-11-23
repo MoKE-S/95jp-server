@@ -20,8 +20,9 @@ internal static class StorageSourceCopy
         string Hash() { held.Position = 0; return Convert.ToHexStringLower(SHA256.HashData(held)); }
         if (Hash() != options.ExpectedSha256) throw new InvalidDataException("Frozen source SHA differs");
         held.Position = 0; byte[] header = new byte[64]; held.ReadExactly(header);
-        if (!header.AsSpan(0, 16).SequenceEqual("SQLite format 3\0"u8) || BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(60, 4)) != 214)
-            throw new InvalidDataException("Reviewed source version 214 required");
+        int sourceVersion = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(60, 4));
+        if (!header.AsSpan(0, 16).SequenceEqual("SQLite format 3\0"u8) || sourceVersion is not (214 or 215))
+            throw new InvalidDataException("Reviewed source version 214 or 215 required");
         Directory.CreateDirectory(output); string copy = Path.Combine(output, "game.db");
         using (var destination = new FileStream(copy, FileMode.CreateNew, FileAccess.Write, FileShare.None))
         { held.Position = 0; held.CopyTo(destination); }
@@ -31,7 +32,8 @@ internal static class StorageSourceCopy
         using (var command = db.CreateCommand())
         {
             command.CommandText = "PRAGMA user_version";
-            if (command.ExecuteScalar() is not 215L) throw new InvalidDataException("Target copy did not reach reviewed version 215");
+            if (command.ExecuteScalar() is not long version || version != GameSchema219.BusinessVersion)
+                throw new InvalidDataException("Target copy did not reach reviewed version 219");
             command.CommandText = "PRAGMA foreign_key_check";
             using (var rows = command.ExecuteReader())
                 if (rows.Read()) throw new InvalidDataException("Upgraded copy has foreign key violations");
@@ -40,7 +42,7 @@ internal static class StorageSourceCopy
         }
         if (Hash() != options.ExpectedSha256) throw new InvalidDataException("Frozen source identity changed");
         using var copied = File.OpenRead(copy);
-        var receipt = new { State = "source_copy_upgraded", SourceVersion = 214, TargetVersion = 215, Tables = tables,
+        var receipt = new { State = "source_copy_upgraded", SourceVersion = sourceVersion, TargetVersion = GameSchema219.BusinessVersion, Tables = tables,
             SourceSha256 = options.ExpectedSha256, CopySha256 = Convert.ToHexStringLower(SHA256.HashData(copied)),
             SourceUnchanged = true, DataValuesVerified = false, ProductionModified = false };
         using (var file = new FileStream(Path.Combine(output, "receipt.json"), FileMode.CreateNew, FileAccess.Write, FileShare.None))

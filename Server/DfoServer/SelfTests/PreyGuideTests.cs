@@ -116,6 +116,15 @@ internal static class PreyGuideTests
             clock.Advance(25);
             That(battle.View.Symbols["[prepare raid]"] == 1, "资源25秒准备结束后开放正式进图");
             int branch = battle.View.Symbols["[single raid type]"];
+            Clear(291100382);
+            string spawnPosition = branch == 0 ? "[4994 magic tower spawn position]" : "[4993 magic tower spawn position]";
+            int spawnSlot = battle.View.Symbols[spawnPosition] - 300;
+            That(spawnSlot is >= 1 and <= 16 && battle.View.Symbols[$"[area_{spawnSlot}]"] == 0,
+                "首轮阻击预告使用空闲区域");
+            clock.Advance(180);
+            That(battle.View.Symbols[$"[area_{spawnSlot}_dgn_type]"] == 5 &&
+                battle.AllowsPreyEntry(battle.View.Symbols[$"[area_{spawnSlot}]"]),
+                "首轮阻击在原预告区域生成并可进入");
             foreach (int dungeon in branch == 0 ? new[] { 291100391, 291100393 } : new[] { 291100390, 291100392 }) Clear(dungeon);
             That(battle.HasPendingTransition && battle.View.State == AntonRaidBattleState.Fighting, "圣地完成须等待退出及阶段资格SQL屏障");
             await Settle(0);

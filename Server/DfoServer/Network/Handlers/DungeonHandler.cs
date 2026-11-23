@@ -86,6 +86,21 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
 
     async Task<CommandResult> SelectDazzlementRewardAsync(GameConnectionContext context, Packet request)
     {
+        if (dungeons.DazzlementTower is { } catalog)
+        {
+            var result = DazzlementTowerPackets.TryReadClaim(request.Body, out var selections) &&
+                items is not null && goldLimits is not null && pieces is not null && inventoryProjection is not null
+                    ? context.Session.ClaimDazzlementRewards(catalog, selections, items, goldLimits, pieces)
+                    : InventoryResult.Reject(19);
+            if (result.Receipt is { } receipt)
+            {
+                await inventoryProjection!.RefreshAsync(context, result);
+                await DazzlementTowerProjection.StateAsync(context, () => context.Session.CanPublishInventory(receipt));
+            }
+            await context.Reply(CmdPacketType.SELECT_TOWER_OF_DAZZLEMENT_REWARD,
+                DazzlementTowerPackets.ClaimReply(result.Accepted ? (ushort)0 : result.Error), "dazzlement_reward_claim");
+            return CommandResult.Handled;
+        }
         byte[] body = request.Body;
         if (body.Length == 0 || body[0] > DazzlementTowerProgress.MaxSelectionLimit || body.Length != 1 + body[0])
         {
@@ -365,14 +380,14 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 member.Slot == soloParty.Leader && ReferenceEquals(member.Actor.Session, context.Session));
         if (multiplePartyMembers || soloPartyEntry || context.Session.ReadEvildomWar() is not null)
         {
-            if (partyDungeons is null || revisedBeast || direct || replay || practice || continuation || sealDoor)
+            if (partyDungeons is null || direct || replay || practice || continuation || sealDoor)
                 return await RejectAsync();
             using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, context.Session.CurrentParty?.Invoke()?.Members ?? []);
             (string Reason, byte MemberSlot)? partyRejection = null;
             var entered = partyDungeons.Enter(context.Session, selection.DungeonIndex, selection.Parameter,
                 dungeons, rooms, drops, items, pieces, prepareDrops,
                 questId: hell ? 0u : selection.Unknown16, hellParty: hell, hellLegend: legend,
-                crackRewards: crackRewards,
+                crackRewards: crackRewards, beastMode: revisedBeast,
                 onRejected: (reason, slot) => partyRejection = (reason, slot));
             log.Write("formal_dungeon_entry", new { Connection = context.Id, Accepted = entered.Length > 0, Party = true,
                 Members = entered.Count(notice => notice.Kind == PartyDungeonNoticeKind.Entry), Dungeon = selection.DungeonIndex, Quest = selection.Unknown16, HellParty = hell, HellLegend = legend,
@@ -1035,11 +1050,11 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         return CommandResult.Handled;
     }
 
-    async Task EndStrongway2019Async(GameConnectionContext context)
+    async Task EndStrongway2019Async(GameConnectionContext context, Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
         if (strongwayProjection is not null)
         {
-            await strongwayProjection.BeforeDepartureAsync(context);
+            await strongwayProjection.BeforeDepartureAsync(context, holdsCommandGate);
             return;
         }
         if (context.Session.CurrentStrongway2019Match is not { } match) return;
@@ -1050,7 +1065,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
 
     internal async Task DepartStrongway2019Async(GameConnectionContext context, Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
-        await EndStrongway2019Async(context);
+        await EndStrongway2019Async(context, holdsCommandGate);
         var party = context.Session.PartyDungeon;
         using var peers = party is null ? null : await PartyDungeonProjection.AcquirePeersAsync(context, party.Members,
             holdsCommandGate: holdsCommandGate);

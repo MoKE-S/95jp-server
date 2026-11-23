@@ -1,9 +1,11 @@
 using System.Collections.Immutable;
+using System.Text;
 using System.Text.Json;
 using DfoServer.Game.Mailbox;
 using DfoServer.Game.Raids;
 using DfoServer.GameWorld.Items;
 using DfoServer.Game.Session;
+using DfoServer.Game.Settings;
 using DfoServer.Network.Management;
 using DfoServer.Persistence;
 
@@ -79,13 +81,19 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
     {
         lock (quickGate)
         {
+            if (!File.Exists(QuickPath)) return "[]";
             try
             {
-                string text = File.Exists(QuickPath) ? File.ReadAllText(QuickPath) : "[]";
-                using var document = System.Text.Json.JsonDocument.Parse(text);
-                return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array ? text : "[]";
+                string text = File.ReadAllText(QuickPath);
+                using var document = JsonDocument.Parse(text);
+                if (document.RootElement.ValueKind == JsonValueKind.Array) return text;
+                Console.Error.WriteLine("[WARN] [gm_quick_items_invalid] Expected a JSON array");
             }
-            catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException) { return "[]"; }
+            catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"[WARN] [gm_quick_items_failed] {error.Message}");
+            }
+            return "[]";
         }
     }
 
@@ -95,9 +103,24 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
         lock (quickGate)
         {
             Directory.CreateDirectory(options.DataDirectory);
-            string temp = QuickPath + ".tmp";
-            File.WriteAllText(temp, json);
-            File.Move(temp, QuickPath, true);
+            string temp = QuickPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                {
+                    stream.Write(Encoding.UTF8.GetBytes(json));
+                    stream.Flush(true);
+                }
+                AtomicFileReplace.Move(temp, QuickPath);
+            }
+            finally
+            {
+                try { File.Delete(temp); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    Console.Error.WriteLine($"[WARN] [gm_quick_items_cleanup_failed] {error.Message}");
+                }
+            }
         }
     }
 

@@ -21,6 +21,8 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     // 本连接当前目录的账号材料显示槽；余额仍只取Selected的钱包，不进入实体库存。
     internal (long Epoch, int[] ItemIds)? ActivityCalendarItems { get; set; }
     internal PartyCardTemplate? PartyCardTemplate { get; set; }
+    internal (long Epoch, int Count)? EpicCollectionDisplay { get; set; }
+    internal Func<Task>? RefreshEpicCollection { get; set; }
     internal DfoServer.Network.Projection.FiendwarCounterRoom? FiendwarCounterRoom { get; set; }
     internal DfoServer.Game.Dungeons.FiendwarKeyLeaseMessage? FiendwarWrittenOffer { get; set; }
     internal DfoServer.Network.Projection.AntonNativeRoom? AntonNativeRoom { get; set; }
@@ -124,6 +126,7 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     // 每日礼盒只保存已发视图与连接时钟，不拥有角色次数。
     public DfoServer.Network.Projection.Inventory.DailyRetainedBoosterProjection? BoosterUses { get; set; }
     public DfoServer.Network.Projection.DazzlementTowerProjection? Dazzlement { get; set; }
+    internal DfoServer.GameWorld.Dungeons.DazzlementTowerCatalog? DazzlementCatalog { get; set; }
     public DfoServer.Network.Projection.PcRoomTimePointProjection? PcRoomTimePoint { get; set; }
     public DfoServer.Network.Projection.WeeklyAttendanceProjection? WeeklyAttendance { get; set; }
     // 名册请求的协议握手状态；Selected/Ready 只保存在 GameSession。

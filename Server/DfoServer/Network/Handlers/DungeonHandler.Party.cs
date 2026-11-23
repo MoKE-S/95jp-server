@@ -16,6 +16,7 @@ internal sealed partial class DungeonHandler
 {
     public void PreparePartyContext(GameConnectionContext context)
     {
+        context.DazzlementCatalog = dungeons.DazzlementTower;
         context.Session.PartyDungeonNoticeArrived = notice => PublishPartyNoticeAsync(context, notice);
         context.Session.EvildomWarRewardPreparing = evildomRewards is not null && evildomRewardStore is not null
             ? view => context.Session.CommitEvildomWarReward(evildomRewards, evildomRewardStore, view) : null;
@@ -234,6 +235,14 @@ internal sealed partial class DungeonHandler
             foreach (var member in notice.Members)
                 await context.Notify(NotiPacketType.USER_STATE, DungeonPackets.DungeonPlayerState(member.Actor.Character.Id), "party_selection_state", Guard);
             await PublishPartyHostAsync(context, notice.Members, Guard);
+            if (DfoServer.Game.Characters.BeastChannel.IsEntry(context.Session.ChannelEntry))
+            {
+                await town.RefreshRevisedBeastCountsAsync(context, Guard);
+                await context.Notify(NotiPacketType.ENTER_SELECT_DUNGEON,
+                    DungeonPackets.RevisedBeastSelectNotice([RevisedBeastSelection.DailyDungeon(context.Session.DungeonBusinessNow)]),
+                    "party_revised_beast_selection", Guard);
+                return;
+            }
             RaidCombatProjection.Selection(context, Guard);
             // 与修炼场指定直入、TAG/帝国15相同：城镇直入先发42B空27建立scene2，585之后、28/29之前；已在选图的不重复打开。
             if (notice.Kind == PartyDungeonNoticeKind.RaidSelection && notice.SceneTransition)
@@ -253,6 +262,12 @@ internal sealed partial class DungeonHandler
         if (notice.Kind == PartyDungeonNoticeKind.Death && notice.Death is { } death)
         {
             await PublishDeathAsync(context, death, notice.Previous, death.MonsterKey, new { Party = true });
+            return;
+        }
+        if (notice.Kind == PartyDungeonNoticeKind.RevisedBeastDefeat && notice.Scene is { } defeat)
+        {
+            if (items is not null && goldLimits is not null && pieces is not null && context.Session.CanPublishFormalDungeon(defeat))
+                await RevisedBeastProjection.PublishAsync(context, items, goldLimits, pieces, log, rooms);
             return;
         }
         if (notice.Kind == PartyDungeonNoticeKind.Pickup)
@@ -334,6 +349,8 @@ internal sealed partial class DungeonHandler
                 if (scene.Entry.Hope is { } hope)
                     await context.Reply(CmdPacketType.ACCEPT_QUEST, QuestPackets.Accepted(hope.Acceptance.QuestId,1,[]),
                         "party_operation_hope_quest_assigned",Current);
+                if (scene.Entry.IsRevisedBeast)
+                    await RevisedBeastCountProjection.RefreshAsync(context, rooms, Current);
                 if (notice.State == 1)
                 {
                     await context.Reply(CmdPacketType.EPLP_COMMAND, DungeonSettlementPackets.ResultCommand(1, (byte)DungeonResultOption.Retry), "party_result_retry", Current);
@@ -488,12 +505,13 @@ internal sealed partial class DungeonHandler
         }
         if (key > ushort.MaxValue)
             return await PublishDeathAsync(context,new(DungeonRunOutcome.Rejected),context.Session.Selected,key,new { key });
-        using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, instance.Members);
+        using var peers = await PartyDungeonProjection.AcquirePeerGatesAsync(context, instance.Members);
         var results = instance.ObserveDeath(context.Session, (ushort)key, observe, prepareDynamic,
             session => session.CaptureRaidDeathEligibility((ushort)key), observeRaidDeath);
         if (strongwayProjection is not null) await strongwayProjection.DeathAsync(results);
         await PartyDungeonProjection.PublishAsync(results);
-        if (strongwayProjection is not null) await strongwayProjection.ClearedAsync(results);
+        if (strongwayProjection is not null)
+            await strongwayProjection.ClearedAsync(results, gate => peers.Holds(gate) || context.DispatchGates?.Holds(context, gate) == true);
         return CommandResult.Handled;
     }
 

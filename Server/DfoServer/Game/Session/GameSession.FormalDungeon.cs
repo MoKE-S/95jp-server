@@ -171,12 +171,13 @@ internal sealed partial class GameSession
         TutorialCatalog? tutorials = null, TutorialScenes? tutorialScenes = null, bool classExperience = false,
         bool hellParty = false, bool hellLegend = false, bool sealDoor = false, bool practice = false,
         CrackDimensionRewardServices? crackRewards = null, bool allowDimensionHidden = true,
-        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false)
+        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false,
+        OperationHopeAdmission? hopeRetry = null)
     {
         LastFormalDungeonRejection = null;
         var prepared = PrepareFormalDungeon(dungeonId,questId,difficulty,catalog,rooms,drops,items,draw,pieces,requiredCharacter,retry,
             prepareDrops,tutorials,tutorialScenes,classExperience,hellParty,hellLegend,sealDoor,practice,crackRewards, allowDimensionHidden: allowDimensionHidden,
-            assaultRetry: assaultRetry, assaultRetryRewards: assaultRetryRewards, revisedBeast: revisedBeast);
+            assaultRetry: assaultRetry, assaultRetryRewards: assaultRetryRewards, revisedBeast: revisedBeast, hopeRetry: hopeRetry);
         if (prepared is null) { LastFormalDungeonRejection ??= "prepare-returned-null"; return null; }
         var installed = owner.Execute(() => CanEnterFormalDungeon(retry) ? InstallFormalDungeon(prepared) : null);
         if (installed is null) LastFormalDungeonRejection ??= "state-changed-before-install";
@@ -198,10 +199,11 @@ internal sealed partial class GameSession
         uint? partyFirstKey = null, Guid? partyInstance = null, bool partyAdmission = false, bool allowDimensionHidden = true,
         byte partyMemberCount = 1, HelperRotationCapture? helperRotation = null,
         DfoServer.Game.Strongway2019.Strongway2019Admission? strongwayAdmission = null,
-        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false)
+        AssaultModeSelection? assaultRetry = null, AssaultModeRewardServices? assaultRetryRewards = null, bool revisedBeast = false,
+        OperationHopeAdmission? hopeRetry = null)
     {
         if (revisedBeast && (!RevisedBeastSelection.IsQuestContext(questId) || hellParty || hellLegend || sealDoor || practice ||
-            classExperience || retry is not null || partyAdmission)) return RejectFormal("revised-beast-mode-conflict");
+            classExperience || retry is not null)) return RejectFormal("revised-beast-mode-conflict");
         if (hellParty) questId = 0;
         InventoryEventPrecondition? requiredEvent = null;
         if (dungeonId is 400000097 or 400000098)
@@ -256,14 +258,22 @@ internal sealed partial class GameSession
             catalog.Get((int)dungeonId).RawSections.Any(row => row.Tag == "raid dungeon"))
             return RejectFormal("raid-dungeon-admission-required");
         DazzlementTowerAdmission? dazzlement = null;
+        DazzlementTowerCatalog? dazzlementCatalog = null;
+        int? dazzlementDungeon = null;
         if (dungeonId <= int.MaxValue && catalog.DungeonPath((int)dungeonId)?.StartsWith("dungeon/towers/towerofdazzlement", StringComparison.Ordinal) == true &&
             catalog.Get((int)dungeonId).IsDazzlementTower)
         {
             if (questId != 0 || difficulty != 0 || practice || classExperience || hellParty || hellLegend || sealDoor || partyAdmission)
                 return RejectFormal("dazzlement-mode-conflict");
             dazzlement = DazzlementTowerAdmission.At(IncountNow());
-            if (repository.LoadDazzlementTower(owner).Rejection(expected.Id, dazzlement) is { } reason)
+            dazzlementCatalog = catalog.DazzlementTower;
+            if (dazzlementCatalog is not null && (dungeonId != dazzlementCatalog.BaseLayerDungeonId || retry is not null))
+                return RejectFormal("dazzlement-floor-dungeon-mismatch");
+            var (state, progress) = repository.LoadDazzlementTowerSnapshot(owner, expected.Id);
+            if ((state.Rejection(expected.Id, dazzlement) ?? (dazzlementCatalog is null ? null :
+                progress.EntryRejection(dazzlement, dazzlementCatalog))) is { } reason)
                 return RejectFormal(reason);
+            dazzlementDungeon = dazzlementCatalog?.SelectDungeon(draw ?? RandomNumberGenerator.GetInt32).DungeonId;
         }
         var tagEntry = dungeonId is 9608 or 400000095 ? CurrentTagEvildomSelection(expected, epoch, dungeonId) : null;
         var imperialEntry = dungeonId is 320 or 336 ? CurrentImperialArenaSelection(expected, epoch, dungeonId) : null;
@@ -291,11 +301,15 @@ internal sealed partial class GameSession
         }
         if (dungeonId is 9608 or 400000095 && (tagEntry is null || questId != 0 || difficulty != 0 || retry is not null ||
             practice || classExperience || hellParty || hellLegend || sealDoor || partyAdmission)) return RejectFormal("tag-evildom-selection-required");
-        var hope = dungeonId == 8523 ? CurrentHopeAdmission(expected,epoch) : null;
-        if (dungeonId == 8523 && (hope is null || questId != 0 || difficulty != hope.Catalog.Difficulty || retry is not null ||
+        var hope = dungeonId == 8523 ? hopeRetry ?? CurrentHopeAdmission(expected, epoch) : null;
+        if (dungeonId == 8523 && (hope is null || questId != 0 || difficulty != hope.Catalog.Difficulty ||
+            (retry is null) != (hopeRetry is null) || (hopeRetry is not null &&
+                (retry?.Entry.Hope?.Catalog != hopeRetry.Catalog || hopeRetry.SourceRevision != expected.Revision)) ||
             classExperience || hellParty || hellLegend || sealDoor || practice)) return RejectFormal("operation-hope-admission-required");
         GriefTowerAdmission? grief = null;
         uint selectionDungeon = dungeonId;
+        if (dazzlementDungeon is { } floorDungeon)
+            dungeonId = checked((uint)floorDungeon);
         if (war is not null) dungeonId = war.Battle.View.ActualDungeon(dungeonId);
         if (dungeonId == DisasterDungeonPolicy.EntranceId)
         {
@@ -512,6 +526,7 @@ internal sealed partial class GameSession
         if (!entryReady)
             return RejectFormal(hellParty ? "hell-party-entry-plan:" + entryReason : "entry-plan:" + entryReason);
         difficulty = entry!.Difficulty;
+        if (dazzlementCatalog is not null) entry = entry with { DazzlementCatalog = dazzlementCatalog };
         entry = entry with { PartyMemberCount = shared?.Session.PreparedParty(shared).Dungeon.Entry.PartyMemberCount ?? partyMemberCount };
         // 只消费本次已通过首期准入的真实资源标记，避免扩大普通副本的经验规则。
         if (strongway is not null && catalog.Get(checked((int)dungeonId)).RawSections.Any(row => row.Tag == "disable exp"))
@@ -805,6 +820,8 @@ internal sealed partial class GameSession
             var participantEntry = entry with { CharacterRevision = checked(expected.Revision + 1),
                 CompanionMapRows = source.Entry.CompanionMapRows, CompanionProfiles = source.Entry.CompanionProfiles,
                 AccountSupports = source.Entry.AccountSupports,
+                RevisedBeastEncounter = source.Entry.RevisedBeastEncounter,
+                CoinLimit = entry.IsRevisedBeast ? source.Entry.CoinLimit : entry.CoinLimit,
                 DropControlCaptured = source.Entry.DropControlCaptured, DropMultipliers = source.Entry.DropMultipliers };
             var participantAuthority = new NativeDungeonCombatAuthority();
             if (!SinglePlayerDungeonRun.TryCreate(participantEntry, state.LastAttempt + 1, epoch, source.Route, participantAuthority,
@@ -1309,7 +1326,7 @@ internal sealed partial class GameSession
                     new DungeonEntryCharge(entryItems, entryFatigue, installing.Run.Snapshot.Identity, installing.Entry.StartMap.Id,
                         prepared.Weekly,installing.GriefAdmission) { Practice = prepared.Practice, QuickSlotEnergySource = prepared.QuickSlotEnergySource, BattlePassMissionClock = timeProvider ?? TimeProvider.System, GuildTraining = training?.Inventory, OrdinaryLukeEntry = installing.Entry.OrdinaryLukeDay is null ? null : installing.Entry, PreyNormalEntry = installing.Entry.PreyNormal is null ? null : installing.Entry,
                 AntonNormalEntry = installing.Entry.AntonNormal is null ? null : installing.Entry, Special = installing.SpecialEntry, Dazzlement = installing.Dazzlement, DungeonId = checked((int)installing.Entry.DungeonId), Hope = installing.Entry.Hope, Incount = entryIncount, TagEvildom = installing.TagEvildomEntry?.Admission, GuildDungeon = guildAdmission, ImperialArena = installing.ImperialArenaEntry?.Admission, Dimension = installing.Entry.Dimension,
-                MockBattle = installing.Entry.MockBattle, SingleBinding = singleBinding,
+                MockBattle = installing.Entry.MockBattle, SingleBinding = singleBinding, DazzlementCatalog = installing.Entry.DazzlementCatalog,
                 RequiredEvent = prepared.RequiredEvent ?? (installing.Entry.MockBattle is { } mockEntry ? new(mockEntry.Schedule, timeProvider ?? TimeProvider.System) :
                     Strongway2019RequiredEvent(installing.Strongway2019Admission)) });
             }
