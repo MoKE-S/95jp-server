@@ -70,6 +70,21 @@ internal static class AdventurerBenefitTests
             var all = new AdventurerBenefitStore(root).Read();
             That(all.AllProfessions && all.ProfessionJob is null && all.ReturningUntil["other-1"] == 12345678,
                 "全职业开关重启恢复且保留原回归账号期限");
+            if (OperatingSystem.IsWindows())
+            {
+                string path = Path.Combine(root, "adventurer-benefits.json");
+                using var reader = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var release = new Thread(() =>
+                {
+                    Thread.Sleep(40);
+                    reader.Dispose();
+                });
+                release.Start();
+                try { store.Write(value); }
+                finally { release.Join(); }
+                That(store.Read().ProfessionJob == 7 && !Directory.EnumerateFiles(root, "*.tmp").Any(),
+                    "Windows 短暂共享冲突后原子替换成功并清理临时文件");
+            }
         }
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
