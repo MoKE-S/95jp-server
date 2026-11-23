@@ -711,6 +711,7 @@ internal static class TcpRegressionTests
         ("premium-contract", PremiumContractTcpTests.RunAsync),
         ("growth-cube-contract", GrowthCubeContractTcpTests.RunAsync),
         ("enchantment", EnchantmentTcpTests.RunAsync),
+        ("combat-power", (_, _, _) => { CombatPowerTests.RunCore(); return Task.CompletedTask; }),
         ("enhancement", EnhancementTcpTests.RunAsync),
         ("equipment-upgrade-announcements", EquipmentUpgradeAnnouncementTcpTests.RunAsync),
         ("amplification-options", AmplificationTcpTests.RunAsync),

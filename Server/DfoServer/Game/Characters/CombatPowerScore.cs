@@ -51,10 +51,12 @@ internal static class CombatPowerScore
         var element = Elements.ToDictionary(e => e, _ => 0d, StringComparer.Ordinal);
         double equipmentBp = 0, yellowMax = 0, yellowAdd = 0, critMax = 0, critAdd = 0, allAttack = 0;
         double skillAttack = 1;
+        double strengthRate = 0, intelligenceRate = 0, physicalRate = 0, magicalRate = 0, separateRate = 0;
         var whiteRows = new List<(string Element, double Value)>();
 
-        void Apply(ImmutableArray<CombatEffectRow> rows, string source)
+        void Apply(IEnumerable<CombatEffectRow> rows, bool epicBead = false)
         {
+            if (epicBead) rows = rows.Where(row => row.Mode == "%" && row.Value > 0);
             // 普通声明逐条叠加；仅同一来源的条件阶梯按同名词条取最高档。
             var effective = rows.Where(r => !r.Conditional).Concat(rows.Where(r => r.Conditional)
                 .GroupBy(r => (r.Stat, r.Mode, r.Element)).Select(g => g.MaxBy(r => r.Value)!));
@@ -64,6 +66,11 @@ internal static class CombatPowerScore
                 var (stat, mode, elem) = (row.Stat, row.Mode, row.Element);
                 switch (stat)
                 {
+                    case "physical attack" when epicBead: strengthRate += value; break;
+                    case "magical attack" when epicBead: intelligenceRate += value; break;
+                    case "equipment physical attack" when epicBead: physicalRate += value; break;
+                    case "equipment magical attack" when epicBead: magicalRate += value; break;
+                    case "separate attack" when epicBead: separateRate += value; break;
                     case "physical attack" when mode == "+": strength += value; break;
                     case "magical attack" when mode == "+": intelligence += value; break;
                     case "equipment physical attack" when mode == "+": physical += value; break;
@@ -86,6 +93,7 @@ internal static class CombatPowerScore
         }
 
         var setPieces = new Dictionary<int, int>();
+        var beadSetSlots = new Dictionary<int, HashSet<byte>>();
         foreach (var item in snapshot.Worn.Where(i => i.Position.List == InventoryListType.Equipment).OrderBy(i => i.Position.Index))
         {
             var core = item.Core;
@@ -106,18 +114,38 @@ internal static class CombatPowerScore
                     if (set(core.ItemId) is { } s)
                         setPieces[s] = setPieces.GetValueOrDefault(s) + 1;
                 }
-                Apply(effects(core.ItemId), source);
+                Apply(effects(core.ItemId));
             }
             catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or FileNotFoundException or FormatException or OverflowException)
             {
                 partial = true;
                 notes.Add(source + "/unavailable");
             }
+            bool epicBead = EpicBeadCombatSources.ByCard.TryGetValue(core.EnchantCardId, out var bead);
+            ImmutableArray<CombatEffectRow> cardEffects = [];
             if (core.EnchantCardId > 0)
             {
-                try { Apply(enchant(core.EnchantCardId, core.EnchantUpgrade), source + "/enchant"); }
+                try
+                {
+                    cardEffects = enchant(core.EnchantCardId, core.EnchantUpgrade);
+                    if (!epicBead) Apply(cardEffects);
+                }
                 catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or FileNotFoundException or FormatException or OverflowException)
                 { partial = true; notes.Add(source + "/enchant_unavailable"); }
+            }
+            if (!epicBead || core.Kind != ItemKind.Equipment || item.Position.Index != bead.Slot) continue;
+            try
+            {
+                var equipmentEffects = effects(bead.EquipmentId);
+                var keys = equipmentEffects.Select(EffectKey).ToHashSet();
+                Apply(equipmentEffects.Concat(cardEffects.Where(row => !keys.Contains(EffectKey(row)))), epicBead: true);
+            }
+            catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or FileNotFoundException or FormatException or OverflowException)
+            { partial = true; notes.Add(source + "/epic_bead_unavailable"); }
+            if (bead.SetId != 0)
+            {
+                if (!beadSetSlots.TryGetValue(bead.SetId, out var slots)) beadSetSlots.Add(bead.SetId, slots = []);
+                slots.Add(bead.Slot);
             }
         }
         foreach (var (id, count) in setPieces.OrderBy(p => p.Key))
@@ -127,15 +155,30 @@ internal static class CombatPowerScore
                 foreach (var tier in setTiers(id).Where(t => t.Threshold <= count))
                 {
                     equipmentBp += (double)SetPieceBp * tier.Threshold;
-                    Apply(tier.Rows, $"set:{id}/threshold:{tier.Threshold}");
+                    Apply(tier.Rows);
                 }
             }
             catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or FileNotFoundException or FormatException or OverflowException)
             { partial = true; notes.Add($"set:{id}/unavailable"); }
         }
 
-        double main = Math.Max(strength, intelligence);
-        double attack = Math.Max(Math.Max(physical, magical), separate);
+        foreach (var (id, slots) in beadSetSlots.OrderBy(pair => pair.Key))
+        {
+            int required = EpicBeadCombatSources.RequiredPieces[id];
+            int equipped = setPieces.GetValueOrDefault(id);
+            if (slots.Count != required || equipped >= required) continue;
+            try
+            {
+                foreach (var tier in setTiers(id).Where(t => t.Threshold > equipped && t.Threshold <= required))
+                    Apply(tier.Rows, epicBead: true);
+            }
+            catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or FileNotFoundException or FormatException or OverflowException)
+            { partial = true; notes.Add($"epic_bead_set:{id}/unavailable"); }
+        }
+
+        double main = Math.Max(strength * (1 + strengthRate / 100), intelligence * (1 + intelligenceRate / 100));
+        double attack = Math.Max(Math.Max(physical * (1 + physicalRate / 100), magical * (1 + magicalRate / 100)),
+            separate * (1 + separateRate / 100));
         double crit = Math.Clamp(3 + Math.Max(physicalCrit, magicalCrit), 0, 100);
         double bestElement = allElement + Elements.Max(e => element[e]);
         double ElementFactor(double strengthValue) => 1.05 + 0.0045 * strengthValue;
@@ -153,5 +196,8 @@ internal static class CombatPowerScore
         return new(snapshot.Equipment.CharacterId, snapshot.Equipment.CharacterRevision, observed, partial, totalValue,
             Clamp(baseScore), Clamp(white * 100), Clamp(yellow * 100), Clamp(critDamage * 100), Clamp(equipment * 100),
             GradeOf(totalValue), Clamp(main), Clamp(attack), Clamp(crit), Clamp(bestElement), notes.ToImmutable());
+
+        static (string Stat, string Mode, string Element, double Value) EffectKey(CombatEffectRow row) =>
+            (row.Stat, row.Mode, row.Element, row.Value);
     }
 }

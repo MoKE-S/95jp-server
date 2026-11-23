@@ -55,6 +55,7 @@ internal static class CombatPowerTests
                 r.CritRate == 53 && r.Element == 100, "总战力=基础×四乘区，段位与中间量");
             That(r.CharacterId == snapshot.Equipment.CharacterId && r.CharacterRevision == snapshot.Equipment.CharacterRevision &&
                 r.ObservedAt == snapshot.Equipment.ObservedAt, "战力结果绑定快照身份");
+            VerifyEpicBeads(snapshot);
             // 使用真实 token 文档与 metadata 入口，覆盖普通叠加、条件阶梯和 type2 精度。
             var strings = new List<string>();
             string Resolve(int index) => strings[index];
@@ -175,6 +176,32 @@ internal static class CombatPowerTests
             SelfCharacterScoreProjection.MachineNamespace(new(3, 0, 0, 0, "#cp-score/2 bad")) &&
             SelfCharacterScoreProjection.MachineNonce(new(3, 0, 0, 0, "#cp-score/2 bad")) is null, "v2坏语法拒绝，相似消息不劫持");
         Console.WriteLine($"CombatPowerTests: {Count - before} passed");
+    }
+
+    static void VerifyEpicBeads(CharacterInvestmentSnapshot snapshot)
+    {
+        That(EpicBeadCombatSources.ByCard.Count == 133 && EpicBeadCombatSources.RequiredPieces.Count == 19,
+            "史诗宝珠登记与发行包目录一致");
+        var worn = snapshot.Worn.First(item => item.Position.Index == 12);
+        CombatPowerResult Score(IEnumerable<DfoServer.Game.Inventory.Models.InventoryItem> equipment) =>
+            CombatPowerScore.Calculate(snapshot with { Worn = [..equipment] }, Level(1000, 0), id =>
+                new(id, ItemKind.Equipment, 12, 95, 30, 1, 0, 4, 0, "[free]", ushort.MaxValue, 0, "weapon"),
+                id => id == 101000747
+                    ? [new("physical attack", "%", "", 10), new("physical attack", "+", "", 500)]
+                    : [], (id, _) => id == 490015001
+                    ? [new("physical attack", "%", "", 10), new("all attack bonus rate", "%", "", 5)]
+                    : [], _ => null, id => id == 11468 ? [new(5, [new("physical attack", "%", "", 20)])] : []);
+        var valid = worn with { Core = worn.Core with { EnchantCardId = 490015001 } };
+        var wrong = valid with { Position = valid.Position with { Index = 19 } };
+        That(Score([valid]).MainStat == 110 && Score([wrong]).MainStat == 100,
+            "宝珠正确槽位只采用一次百分比词条，丢弃固定数值");
+        var set = Enumerable.Range(490016001, 5).Select(id => worn with
+        {
+            Core = worn.Core with { EnchantCardId = id },
+            Position = worn.Position with { Index = EpicBeadCombatSources.ByCard[id].Slot }
+        }).ToArray();
+        That(Score(set.Take(4)).MainStat == 100 && Score(set).MainStat == 120,
+            "只有凑齐五个不同的原套装槽位才追加套装战斗力");
     }
 
     // 真实PVF普查：全部装备脚本可读率与主要伤害词条覆盖，证明标签映射对当前资源有效。
