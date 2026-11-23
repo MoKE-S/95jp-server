@@ -405,7 +405,7 @@ internal static class TradeTcpTests
             writer.Write((byte)received.Position.List); writer.Write((ushort)received.Position.Index); writer.Write(received.Core.ItemId);
             writer.Write(1u); writer.Write((byte)4); writer.Write((ushort)3); writer.Write(0u); writer.Write(0u); writer.Write(-1); writer.Write((ushort)0);
         }));
-        second.Expect(1, 19, [0, 1, 0]);
+        second.Expect(1, 19, [0, 1, 0, (byte)received.Position.List, 4]);
         first.Send(24, [0]); first.Expect(1, 24, [1]); first.Expect(0, 16); second.Expect(0, 16);
         first.Barrier(); second.Barrier();
         That(repository.List(secondOwner).Single().Inventory.Items.Single(item => item.Uid == received.Uid) == received,
@@ -445,6 +445,11 @@ internal static class TradeTcpTests
         That(update.Length == 123 && BitConverter.ToUInt16(update, 0) == 3 &&
             BitConverter.ToUInt32(update, 2) == (take ? uint.MaxValue : (uint)item.Core.ItemId),
             "交易物品放入和取回同步对方行号与模板");
+        uint expectedValue = take ? 0 : item.Core.IsStackable ? count : 999_999_998;
+        That(BitConverter.ToUInt32(update, 6) == expectedValue, "交易通知携带实际堆叠报价量或装备标记");
+        if (!take && item.Core.IsStackable)
+            That(update[10] == item.Core.Attr && update[120] == item.Core.Extension120,
+                "堆叠报价保留物品属性和交易状态");
     }
 
     private static void MoveGold(TcpPeer actor, TcpPeer other, byte source, byte destination, uint amount, uint offered)
