@@ -543,6 +543,11 @@ internal static class TcpRegressionTests
                 resources.ItemResources, resources.Quests, resources.Learning);
             await FormalDungeonPublicationTests.RunAsync(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
         }),
+        ("dungeon-best-clear-time", (_, _, resources) =>
+        {
+            DungeonSettlementTests.RunBestClearTime(resources.Growth);
+            return Task.CompletedTask;
+        }),
         ("dungeon-settlement-session", (_, _, resources) =>
         {
             DungeonSettlementSessionTests.Run(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);

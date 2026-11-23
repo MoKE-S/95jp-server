@@ -56,8 +56,10 @@ internal static class DungeonSettlementPackets
         body[8] = checked((byte)members.Count);
         for (int index = 0; index < members.Count; index++)
         {
+            var best = members[index] == actorId ? presentation.BestClearTime : null;
             BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(9 + 7 * index), members[index]);
-            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(11 + 7 * index), presentation.ClearTimeMilliseconds);
+            BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(11 + 7 * index), best?.Milliseconds ?? presentation.ClearTimeMilliseconds);
+            body[15 + 7 * index] = best is { IsNewRecord: true } ? (byte)1 : (byte)0;
         }
         return body;
     }

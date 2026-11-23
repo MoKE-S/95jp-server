@@ -20,7 +20,7 @@ internal sealed partial class GameSession
     sealed class FormalSettlement(PreparedDungeonSettlement pending, DungeonSettlementPresentation presentation, Character expected)
     {
         public PreparedDungeonSettlement Pending { get; } = pending;
-        public DungeonSettlementPresentation Presentation { get; } = presentation;
+        public DungeonSettlementPresentation Presentation { get; set; } = presentation;
         public Character Expected { get; } = expected;
         public bool Committed { get; set; }
         public bool AssaultSettled { get; set; }
@@ -325,6 +325,9 @@ internal sealed partial class GameSession
             };
         if (!ReferenceEquals(settlement.Pending, prepared.Pending))
             throw new InvalidOperationException("结算准备与本实例冻结报告不同");
+        if (dungeon.EvildomWarEntry is null && dungeon.Strongway2019Admission is null &&
+            DungeonBestClearTime.Applies(dungeon.Entry))
+            prepared.Pending.FreezeRecordableClearTime(settlement.Presentation.ClearTimeMilliseconds);
         InventoryResult? inventory = null;
         AdventureProgressionCommit? adventureCommit = null;
         int endlessAdventureAmount = 0;
@@ -364,6 +367,7 @@ internal sealed partial class GameSession
                 dungeon.Run.ConfirmCommittedSettlement(prepared.Pending) != DungeonRunOutcome.Accepted)
                 throw new InvalidOperationException("已提交通关结算不能确认原准备");
             Selected = commit.Character;
+            settlement.Presentation = settlement.Presentation with { BestClearTime = commit.BestClearTime };
             attendanceMailId = commit.DailyAttendanceMailId;
             if (prepared.Pending.DailyAttendance is not null)
             {

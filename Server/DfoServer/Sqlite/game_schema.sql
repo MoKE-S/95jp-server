@@ -2776,3 +2776,15 @@ CREATE TABLE account_strongway2019_event_claims(
   PRIMARY KEY(account,spec_id,period),
   CHECK((spec_id<2 AND period>0) OR (spec_id>=2 AND period=0))
 );
+
+CREATE TABLE character_dungeon_best_clear_times(
+  character_id INTEGER NOT NULL CHECK(typeof(character_id)='integer' AND character_id BETWEEN 1 AND 65535),
+  account TEXT NOT NULL CHECK(typeof(account)='text' AND length(account)>0),
+  dungeon_id INTEGER NOT NULL CHECK(typeof(dungeon_id)='integer' AND dungeon_id BETWEEN 1 AND 4294967295),
+  difficulty INTEGER NOT NULL CHECK(typeof(difficulty)='integer' AND difficulty BETWEEN 0 AND 255),
+  best_clear_time_ms INTEGER NOT NULL CHECK(typeof(best_clear_time_ms)='integer' AND best_clear_time_ms BETWEEN 0 AND 4294967295),
+  updated_instance_id TEXT NOT NULL CHECK(typeof(updated_instance_id)='text' AND length(updated_instance_id)=32 AND updated_instance_id NOT GLOB '*[^0-9a-f]*'),
+  updated_is_new_record INTEGER NOT NULL CHECK(typeof(updated_is_new_record)='integer' AND updated_is_new_record IN(0,1)),
+  PRIMARY KEY(character_id,dungeon_id,difficulty),
+  FOREIGN KEY(character_id,account) REFERENCES characters(id,account) ON DELETE CASCADE
+) STRICT;

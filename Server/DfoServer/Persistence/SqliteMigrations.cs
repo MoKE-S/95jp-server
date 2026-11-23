@@ -400,6 +400,7 @@ internal static class SqliteMigrations
         new(213, "金币寄售本金来源与延续托管", AuctionGoldSchema.Upgrade),
         new(214, "通关奖励直接入包回执", ClearRewardDeliverySchema.Upgrade),
         new(215, "强者之路活动账号领奖", (db, tx) => Execute(db, tx, Strongway2019EventSchema.Definition.Replace("CREATE TABLE ", "CREATE TABLE IF NOT EXISTS ", StringComparison.Ordinal))),
+        new(216, "角色正式副本最佳通关时间", DungeonBestClearTimeSchema.Upgrade),
     ];
 
     static void UpgradeFatigueBattery209(SqliteConnection db, SqliteTransaction tx)
@@ -2800,6 +2801,7 @@ internal static class SqliteMigrations
             (Strongway2019RewardSchema.Table,Strongway2019RewardSchema.Definition),
             (Strongway2019StatisticsSchema.Table,Strongway2019StatisticsSchema.Definition),
             (Strongway2019EventSchema.Table,Strongway2019EventSchema.Definition),
+            (DungeonBestClearTimeSchema.Table,DungeonBestClearTimeSchema.Definition),
             (Strongway2019CompletionSchema.Table,Strongway2019CompletionSchema.Definition),
             (Strongway2019MatchingCheckpointSchema.Table,Strongway2019MatchingCheckpointSchema.Definition),
             ("evildom_war_battles",EvildomWarRecoverySchema.Battles.Replace(" IF NOT EXISTS", "", StringComparison.Ordinal)),
