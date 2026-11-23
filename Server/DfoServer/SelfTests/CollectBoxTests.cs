@@ -181,6 +181,18 @@ internal static class CollectBoxTests
     public static void RunResources(TownCatalog towns, ItemResources resources)
     {
         var boxes = resources.CollectBoxes;
+        if (resources.EpicCollection is { } epic)
+        {
+            That(epic.EntryIds.Count == 540 && epic.EntryIds.Distinct().Count() == 540,
+                "史诗收集完整目录包含540件不同的装备");
+            if (epic.NativeBox is { } native)
+                That(native.Index == 9 && native.Slots.Length == 24, "9号属性箱配置24个图鉴位");
+            else
+                That(boxes.Entries.Length == 3 &&
+                    boxes.Entries.Select(box => box.Slots.Count(slot => slot.ItemId > 0)).SequenceEqual(new[] { 245, 110, 185 }),
+                    "三原生展示箱按95、90、85级分别投影245、110和185件装备");
+            return;
+        }
         That(boxes.Entries.Length == 8 && boxes.Entries.Sum(box => box.Slots.Count(slot => slot.ItemId > 0)) == 84,
             "当前累计PVF八个收集箱及84个有效物品格完整，永久化不等于资源缺失");
         if (boxes.Entries.All(box => box.BaseExpiration is null && box.MaximumExpiration is null))

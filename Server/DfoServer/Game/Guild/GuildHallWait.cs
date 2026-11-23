@@ -7,6 +7,7 @@ internal sealed record GuildHallWaitCredit(GuildDungeonMembership Membership, st
     long BusinessDay, int Periods);
 internal sealed record GuildHallWaitCommit(GuildContributionCommit Contribution, int DailyPoints,
     bool MembershipCurrent = true);
+internal sealed record GuildHallWaitDeadlineNotice(ushort CharacterId, long Epoch, uint DeadlineUnix);
 
 internal interface IGuildHallWaitStore
 {
@@ -20,6 +21,7 @@ internal sealed class GuildHallWaitClock(GuildDungeonMembership membership, Time
 {
     readonly string intervalId = Guid.NewGuid().ToString("N");
     long started = time.GetTimestamp();
+    DateTimeOffset startedUtc = time.GetUtcNow();
     long day = GuildAttendanceDay.Start(time.GetUtcNow().ToUnixTimeSeconds());
     int consumed;
     int sequence;
@@ -38,6 +40,7 @@ internal sealed class GuildHallWaitClock(GuildDungeonMembership membership, Time
             double carry = Math.Min(Math.Max(0, time.GetElapsedTime(started, stamp).TotalSeconds),
                 Math.Max(0, now - currentDay));
             started = checked(stamp - (long)(carry * time.TimestampFrequency));
+            startedUtc = time.GetUtcNow().AddSeconds(-carry);
             day = currentDay;
             consumed = 0;
             capped = false;
@@ -60,6 +63,9 @@ internal sealed class GuildHallWaitClock(GuildDungeonMembership membership, Time
         capped = result.DailyPoints >= rules.DailyMaximum;
         pending = null;
     }
+
+    public uint Deadline(GuildHallWaitCatalog rules) => capped ? 0 :
+        checked((uint)startedUtc.AddSeconds((consumed + 1L) * rules.IntervalSeconds).ToUnixTimeSeconds());
 }
 
 // 一个有界生命周期循环复用在线目录；不为每个玩家建立Timer或另一套在线字典。
@@ -74,7 +80,7 @@ internal sealed class GuildHallWaitService(IGuildHallWaitStore store, GuildHallW
     {
         foreach (var actor in online.Snapshot())
         {
-            if (!actor.Ready || actor.Phase != SessionPhase.Town) continue;
+            if (!actor.Ready) continue;
             try
             {
                 var session = online.Find(actor.Account);

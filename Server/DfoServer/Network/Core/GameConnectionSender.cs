@@ -7,6 +7,7 @@ namespace DfoServer.Network;
 internal sealed record RemoteTownActor(ushort Id, long Membership, ReadOnlyMemory<byte> Actor, ReadOnlyMemory<byte> State, ReadOnlyMemory<byte> Position, Func<bool> Visible)
 {
     public ReadOnlyMemory<byte> Area { get; init; }
+    public ReadOnlyMemory<byte> GuildAura { get; init; }
     public IReadOnlyList<byte[]> EchonSets { get; init; } = [];
 }
 internal enum SceneActorClear { Delete, Preserve, Hide }
@@ -242,7 +243,8 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     }
 
     static long ActorBytes(RemoteTownActor actor) => (long)actor.Actor.Length + actor.State.Length + actor.Position.Length + 3 * 16 +
-        (actor.Area.IsEmpty ? 0 : actor.Area.Length + 16L) + actor.EchonSets.Sum(body => body.Length + 16L);
+        (actor.Area.IsEmpty ? 0 : actor.Area.Length + 16L) +
+        (actor.GuildAura.IsEmpty ? 0 : actor.GuildAura.Length + 16L) + actor.EchonSets.Sum(body => body.Length + 16L);
 
     void ReportFailure(string stage, Exception? error = null)
     {
@@ -300,13 +302,15 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         if (!Visible(actor, expected))
             return false;
         await Write(0, (ushort)NotiPacketType.USERINFO, actor.Actor, "town_peer_actor");
-        await WriteEchonSets(actor, expected);
+        await WriteActorDetails(actor, expected);
         known[actor.Id] = actor.Membership;
         return true;
     }
 
-    async Task WriteEchonSets(RemoteTownActor actor, long expected)
+    async Task WriteActorDetails(RemoteTownActor actor, long expected)
     {
+        if (!actor.GuildAura.IsEmpty && Visible(actor, expected))
+            await Write(0, (ushort)NotiPacketType.USERINFO, actor.GuildAura, "town_peer_guild_aura");
         foreach (var body in actor.EchonSets)
             if (Visible(actor, expected))
                 await Write(0, (ushort)NotiPacketType.CUSTOM_ABILITY_PART_SET_OPTION, body, "town_peer_echon_set");
@@ -372,7 +376,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                         if (await EnsureActor(refreshed, message.Epoch) && alreadyKnown && Visible(refreshed, message.Epoch))
                         {
                             await Write(0, (ushort)NotiPacketType.USERINFO, refreshed.Actor, "town_peer_equipment");
-                            await WriteEchonSets(refreshed, message.Epoch);
+                            await WriteActorDetails(refreshed, message.Epoch);
                         }
                     }
                     else if (message.Move is not null)

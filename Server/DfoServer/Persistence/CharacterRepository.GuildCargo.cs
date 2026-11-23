@@ -8,6 +8,19 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository : IGuildCargoStore
 {
+    public int RaiseGuildCargoCapacity(int capacity)
+    {
+        if (capacity is < 8 or > 56) throw new ArgumentOutOfRangeException(nameof(capacity));
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.RaiseGuildCargoCapacity");
+        using var command = ManagementCommand(db, write.Transaction,
+            "UPDATE guild_cargo_state SET capacity=$capacity,revision=revision+1 WHERE capacity<$capacity",
+            ("$capacity", capacity));
+        int raised = command.ExecuteNonQuery();
+        write.Transaction.Commit();
+        return raised;
+    }
+
     public GuildCargoRead ReadGuildCargo(GuildCargoActor actor, bool initialize) => actor.Owner.Execute(() =>
     {
         if (!actor.IsCurrent()) return new GuildCargoRead(8);

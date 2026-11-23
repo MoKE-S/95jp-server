@@ -25,7 +25,7 @@ internal static class GuildCargoTests
         Console.WriteLine($"PASS {Count - before} 公会仓库UID、完整属性、跨账号事务及永久回执断言");
     }
 
-    static ItemTemplate Template(ItemCore core, string attach = "[trade]") =>
+    static ItemTemplate Template(ItemCore core, string attach = "[free]") =>
         new(core.ItemId, core.Kind, 0, 0, 0, core.IsStackable ? 10000 : 1, 0, 0, 0, attach, ushort.MaxValue, 0, "Cargo item");
 
     static void ParsersAndRules()
@@ -53,7 +53,10 @@ internal static class GuildCargoTests
             !GuildCargoRules.Eligible(item with { Core = core with { EquipmentLockId = 1 } }, Template(core), true, 1700000000) &&
             !GuildCargoRules.Eligible(item with { Core = core with { TradeRestriction = 1 } }, Template(core), true, 1700000000) &&
             !GuildCargoRules.Eligible(item with { Core = core with { ExpireTime = 1600000000 } }, Template(core), true, 1700000000) &&
-            !GuildCargoRules.Eligible(item, Template(core, "[account]"), true, 1700000000),
+            !GuildCargoRules.Eligible(item, Template(core, "[account]"), true, 1700000000) &&
+            !GuildCargoRules.Eligible(item, Template(core, "[trade]"), true, 1700000000) &&
+            GuildCargoRules.Eligible(item, Template(core, "[trade]"), true, 1700000000, deposit: false) &&
+            !GuildCargoRules.Eligible(item, Template(core) with { PvpFreeEquipment = true }, true, 1700000000),
             "仓库拒绝锁定、绑定、过期及账号专用实例");
         var view = new GuildCargoView(1, 0, 8, [item with { Position = new(InventoryListType.Main, 0) }],
             [new(1, 1700000000, 1, new string('中', 20), core, 5)]);
@@ -104,7 +107,7 @@ internal static class GuildCargoTests
             {
                 var source = request.Deposit ? character.Inventory.Find(new(request.List, request.InventorySlot)) : view.Items.FirstOrDefault(item => item.Position.Index == request.CargoSlot);
                 var plan = source is null ? new GuildCargoPlan(198, request, view) : GuildCargoRules.Plan(character, view, request,
-                    Template(source.Core, source.Core.Kind == ItemKind.Equipment ? "[sealing]" : "[trade]"), true, 1700000000, 56);
+                    Template(source.Core, source.Core.Kind == ItemKind.Equipment ? "[sealing]" : "[free]"), true, 1700000000, 56);
                 return repository.CommitGuildCargo(Actor(owner, character), plan, Key(key), 1700000000);
             }
             string State()

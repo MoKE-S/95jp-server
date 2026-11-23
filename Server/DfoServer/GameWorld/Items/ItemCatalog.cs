@@ -728,6 +728,10 @@ internal sealed partial class ItemCatalog
             AcquisitionContract = acquisitionContracts.GetValueOrDefault(id),
             AcquisitionAccountCargo = acquisitionCargo.GetValueOrDefault(id),
             OpensCreatureSkinSlot = !isEquipment && ReadCreatureSkinTicket(text),
+            IsEquipmentSocketOpener = !isEquipment && kind == ItemKind.Consumable && normalizedStackableType == "[etc] 0" &&
+                !text.Has("action type") && !text.Has("booster info") &&
+                (name is "镶嵌栏开启装置" or "[活动]镶嵌栏开启装置" ||
+                 Path.GetFileNameWithoutExtension(path ?? "").Contains("makesocket", StringComparison.OrdinalIgnoreCase)),
             OpensAuraSkinSlot = !isEquipment && kind == ItemKind.Consumable && ReadAuraSkinAction(text),
             WeaponSubType = kind == ItemKind.Equipment && slot == 12 &&
                 text.TryGetInt32("sub type", out int weaponSubType) && weaponSubType >= 0 ? weaponSubType : -1,

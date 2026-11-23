@@ -98,7 +98,7 @@ internal static class GuildCargoRules
             request.TargetSlot, source.Core);
     }
 
-    public static bool Eligible(InventoryItem item, ItemTemplate template, bool allowed, long now)
+    public static bool Eligible(InventoryItem item, ItemTemplate template, bool allowed, long now, bool deposit = true)
     {
         var core = item.Core;
         string attach = template.AttachType.Replace("`", "").Trim().Trim('[', ']').Trim().ToLowerInvariant();
@@ -107,7 +107,8 @@ internal static class GuildCargoRules
             ItemSlotBoundService.List(core.Kind) is InventoryListType.Main or InventoryListType.Pet &&
             core.Kind is not (ItemKind.Avatar or ItemKind.Creature) && item.Avatar is null && item.Creature is null &&
             !item.IsExpired(now) && !core.IsRental && core.EquipmentLockId == 0 && core.TradeRestriction == 0 &&
-            (attach is "free" or "trade" && core.SealFlag == 0 || attach == "sealing" &&
+            (!deposit || !template.PvpFreeEquipment) &&
+            ((attach == "free" || !deposit && attach == "trade") && core.SealFlag == 0 || attach == "sealing" &&
                 core.Kind == ItemKind.Equipment && core.SealFlag == 1) &&
             core.Count > 0 && (!core.IsStackable || template.StackLimit > 0 && core.Count <= template.StackLimit);
     }
@@ -123,7 +124,7 @@ internal static class GuildCargoRules
         var stored = view.Items.ToDictionary(item => item.Position.Index);
         var source = request.Deposit ? inventory.GetValueOrDefault(new(request.List, request.InventorySlot)) : stored.GetValueOrDefault(request.CargoSlot);
         if (source is null || source.Core.ItemId != request.ItemId || request.Count > source.Core.Count ||
-            !source.Core.IsStackable && request.Count != 1 || !Eligible(source, template, allowed, now)) return Fail();
+            !source.Core.IsStackable && request.Count != 1 || !Eligible(source, template, allowed, now, request.Deposit)) return Fail();
         short destinationSlot = request.CargoSlot;
         InventoryItem? target;
         if (request.Deposit)

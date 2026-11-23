@@ -157,6 +157,7 @@ internal static class GuildCargoTcpTests
             peer.CheckGuildPassiveBuffs(packet);
             return;
         }
+        if (packet is { Kind: 0, Opcode: 1775, Body.Length: 4 }) return;
         That(IsActor(packet, id) ||
             packet is { Kind: 0, Opcode: 3, Body.Length: 4 } && packet.Body[0] == 1 &&
                 U16(packet.Body, 1) == id && packet.Body[3] == 0 ||
@@ -187,6 +188,7 @@ internal static class GuildCargoTcpTests
                         writer.Write(checked((byte)ids.Length));
                         foreach (ushort id in ids) { writer.Write(id); writer.Write((byte)5); }
                     }));
+                peer.Expect(0, 440, [0]);
                 peer.Expect(0, 1737, [0,0,0,0]);
                 if (fixture.ExpectedChatEmoticons(peer.Id) is { } expectedChatEmoticons)
                 {

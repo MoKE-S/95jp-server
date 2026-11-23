@@ -7,6 +7,8 @@ namespace DfoServer.Game.Session;
 internal sealed partial class GameSession
 {
     GuildHallWaitClock? guildHallWait;
+    GuildHallWaitDeadlineNotice? guildHallWaitDeadline;
+    public Action<GuildHallWaitDeadlineNotice>? GuildHallWaitDeadlineArrived { private get; set; }
 
     // 私有setter只失效本会话计时，不访问存储、网络或其他账号锁。
     void InvalidateGuildHallWait(Character? before, Character? after)
@@ -20,31 +22,44 @@ internal sealed partial class GameSession
 
     public GuildContributionCommit? TickGuildHallWait(IGuildHallWaitStore store, GuildHallWaitCatalog rules, TimeProvider time)
     {
+        GuildHallWaitDeadlineNotice? notice = null;
+        GuildContributionCommit? result;
         try
         {
-            return owner.Execute(() =>
+            result = owner.Execute(() =>
             {
-                if (!Ready || Phase != SessionPhase.Town || Selected is not { Guild.Id: > 0 } character ||
+                if (!Ready || Selected is not { } character) return null;
+                GuildContributionCommit? contribution = null;
+                if (Phase != SessionPhase.Town || character.Guild is null ||
                     !towns.IsGuildHall(character.Position, completed) || CaptureGuildManagement() is not { } actor)
                 {
                     guildHallWait = null;
-                    return null;
                 }
-                if (guildHallWait is null)
+                else if (guildHallWait is null)
                 {
                     var membership = store.ReadGuildHallWaitMembership(actor);
-                    if (membership is null || membership.GuildId != character.Guild.Id) return null;
-                    guildHallWait = new(membership, time);
-                    return null;
+                    if (membership is not null && membership.GuildId == character.Guild.Id)
+                        guildHallWait = new(membership, time);
                 }
-                var credit = guildHallWait.Prepare(rules);
-                if (credit is null) return null;
-                var result = store.CreditGuildHallWait(actor, credit, rules, time.GetUtcNow().ToUnixTimeSeconds());
-                if (!result.MembershipCurrent) guildHallWait = null;
-                else guildHallWait.Complete(credit, result, rules);
-                return result.Contribution;
+                else if (guildHallWait.Prepare(rules) is { } credit)
+                {
+                    var commit = store.CreditGuildHallWait(actor, credit, rules, time.GetUtcNow().ToUnixTimeSeconds());
+                    if (!commit.MembershipCurrent) guildHallWait = null;
+                    else guildHallWait.Complete(credit, commit, rules);
+                    contribution = commit.Contribution;
+                }
+
+                uint deadline = guildHallWait?.Deadline(rules) ?? 0;
+                bool hadDeadline = guildHallWaitDeadline is { DeadlineUnix: > 0 } previous && previous.Epoch == SelectionEpoch;
+                var next = new GuildHallWaitDeadlineNotice(character.Id, SelectionEpoch, deadline);
+                if ((deadline != 0 || hadDeadline) && next != guildHallWaitDeadline)
+                    notice = next;
+                guildHallWaitDeadline = deadline != 0 ? next : null;
+                return contribution;
             });
         }
         catch (InvalidOperationException) when (!owner.IsCurrent) { return null; }
+        if (notice is not null) GuildHallWaitDeadlineArrived?.Invoke(notice);
+        return result;
     }
 }

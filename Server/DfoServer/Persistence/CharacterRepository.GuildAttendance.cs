@@ -5,6 +5,18 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository : IGuildAttendanceStore
 {
+    public uint ReadGuildAttendanceCount(uint guildId, long now)
+    {
+        using var db = database.Open();
+        using var tx = db.BeginRead();
+        using var command = ManagementCommand(db, tx, """
+            SELECT count(*) FROM guild_attendance a JOIN guild_members m
+              ON m.character_id=a.character_id AND m.guild_id=a.guild_id AND m.joined_at_unix=a.joined_at_unix
+            WHERE a.guild_id=$guild AND a.business_day_unix=$day AND a.observed_at_unix<=$now
+            """, ("$guild", guildId), ("$day", GuildAttendanceDay.Start(now)), ("$now", now));
+        return checked((uint)(long)command.ExecuteScalar()!);
+    }
+
     public bool ObserveGuildAttendance(AccountOwners.Lease owner, ushort characterId, long observedAtUnix) =>
         owner.Execute(() =>
         {

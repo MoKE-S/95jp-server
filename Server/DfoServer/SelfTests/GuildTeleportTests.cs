@@ -176,7 +176,7 @@ internal static class GuildTeleportTests
             {
                 session.Select(0); session.MarkReady(); session.CurrentParty = () => Parties.Current(session);
                 session.GuildTeleportStatusArrived = Statuses.Add;
-                session.GuildTeleportTravelArrived = receipt => { Travels.Add(receipt.Character.Id); return Task.CompletedTask; };
+                session.GuildTeleportTravelArrived = (receipt, _) => { Travels.Add(receipt.Character.Id); return Task.CompletedTask; };
             }
             if (count > 1)
                 foreach (var member in Sessions.Skip(1))

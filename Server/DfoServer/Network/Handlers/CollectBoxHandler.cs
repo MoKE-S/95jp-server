@@ -68,6 +68,7 @@ internal sealed class CollectBoxHandler(CollectBoxService service, CollectBoxPro
         try
         {
             request = CollectBoxRequests.Add(packet.Body);
+            if (boxes.NativeBoxIndex != 0 && request.Box == boxes.NativeBoxIndex) return await RejectRetired(context, packet);
             result = context.Session.PlanAndCommitCollectBox(
                 character => service.Add(character, request, timer.GetUtcNow()), CollectBoxService.ErrorUnavailable);
         }
@@ -88,6 +89,7 @@ internal sealed class CollectBoxHandler(CollectBoxService service, CollectBoxPro
         try
         {
             request = CollectBoxRequests.Remove(packet.Body);
+            if (boxes.NativeBoxIndex != 0 && request.Box == boxes.NativeBoxIndex) return await RejectRetired(context, packet);
             result = context.Session.PlanAndCommitCollectBox(
                 character => service.Remove(character, request, timer.GetUtcNow()), CollectBoxService.ErrorMissing);
         }
@@ -108,6 +110,7 @@ internal sealed class CollectBoxHandler(CollectBoxService service, CollectBoxPro
         try
         {
             request = CollectBoxRequests.Extend(packet.Body);
+            if (boxes.NativeBoxIndex != 0 && request.Box == boxes.NativeBoxIndex) return await RejectRetired(context, packet);
             result = context.Session.PlanAndCommitCollectBox(
                 character => service.Extend(character, request, timer.GetUtcNow()), CollectBoxService.ErrorUnavailable);
         }

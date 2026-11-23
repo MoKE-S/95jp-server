@@ -342,17 +342,19 @@ internal static class TradeTcpTests
         invitee.Expect(0, 655, []);
         Confirm(inviter, invitee);
         Confirm(invitee, inviter);
-        inviter.Expect(0, 18);
-        invitee.Expect(0, 18);
-        inviter.Expect(0, 1681);
-        invitee.Expect(0, 1681);
-        inviter.Barrier();
-        invitee.Barrier();
+        foreach (var peer in new[] { inviter, invitee })
+        {
+            var finish = peer.Expect(0, 18).Body;
+            That(finish.Length == 10 && U16(finish, 0) == 2 && U16(finish, 2) == 0 && U16(finish, 4) == 0,
+                "金币与道具同时成交时，结果先列金币槽再列道具槽");
+            peer.Expect(0, 1681);
+            peer.Barrier();
+        }
         inviter.NoFrame(150, "成交后不能发送取消通知", (0, 16));
         invitee.NoFrame(150, "成交后不能发送取消通知", (0, 16));
-        That(Convert.ToInt64(fixture.Query("SELECT gold FROM characters WHERE id=$p0", inviter.Id)[0][0]) == 975 &&
-            Convert.ToInt64(fixture.Query("SELECT gold FROM characters WHERE id=$p0", invitee.Id)[0][0]) == 1025,
-            "交易提交双方金币并保留取回的金额");
+        That(Convert.ToInt64(fixture.Query("SELECT gold FROM characters WHERE id=$p0", inviter.Id)[0][0]) == 974 &&
+            Convert.ToInt64(fixture.Query("SELECT gold FROM characters WHERE id=$p0", invitee.Id)[0][0]) == 1023,
+            "双方按实际收到的金币分别扣除向下取整的百分之三手续费");
         var repository = new CharacterRepository(fixture.Database);
         using var firstOwner = new AccountOwners().Acquire("tradea", () => { });
         using var secondOwner = new AccountOwners().Acquire("tradeb", () => { });
