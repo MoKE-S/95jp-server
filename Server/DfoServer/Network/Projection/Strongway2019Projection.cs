@@ -54,7 +54,7 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
     }
 
     // 必须在原Session释放Formal/选角之前调用，避免无个人clear的匹配胜者丢失原奖励身份。
-    public async Task BeforeDepartureAsync(GameConnectionContext context)
+    public async Task BeforeDepartureAsync(GameConnectionContext context, Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
         var current = context.Session.CurrentStrongway2019Match;
         var match = current ?? matching?.MatchFor(context.Session);
@@ -63,7 +63,7 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
             if (ReferenceEquals(current, match) && context.Session.PartyDungeon is { } instance &&
                 context.Session.CaptureStrongway2019Run(instance) is { } run)
                 match.Competition.Exit(run, run.Scene.Identity);
-            await TerminalAsync(match);
+            await TerminalAsync(match, holdsCommandGate ?? (gate => context.DispatchGates?.Holds(context, gate) == true));
         }
         else if (context.Owner.IsCurrent && rewards?.Commit(context) is { } receipt) await rewards.CommittedAsync(context, receipt);
         matching?.Detach(context.Session);
@@ -95,9 +95,16 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
                     recipients.Add(notice.Recipient.Actor.Character.Id, delivery = new());
             }
             await delivery.Gate.WaitAsync();
+            bool acquired = false;
             try
             {
                 if (!Current() || delivery.TerminalSent) return;
+                if (notice.HoldsCommandGate?.Invoke(context.CommandGate) != true)
+                {
+                    if (!context.CommandGate.Wait(0)) return;
+                    acquired = true;
+                }
+                if (!Current()) return;
                 // 原Session缓存提交回执；重复终局投影可重试失败提交，不重复发奖。
                 var receipt = rewards?.Commit(context);
                 // 胜者尚未取得原Session提交回执时保留发布位，不能将暂不可提交误记为终局已完成。
@@ -114,7 +121,12 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
                     display.FirstTerminalTimestamp ??= Clock.GetTimestamp();
                 }
             }
-            finally { delivery.Gate.Release(); }
+            catch (InvalidOperationException) when (!context.Owner.IsCurrent) { }
+            finally
+            {
+                if (acquired) context.CommandGate.Release();
+                delivery.Gate.Release();
+            }
         }
         else if (notice.Kind == Strongway2019NoticeKind.Departure)
             await DepartAsync(context, notice, Current);
@@ -241,7 +253,7 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
         }
     }
 
-    internal async Task ClearedAsync(IEnumerable<PartyDungeonNotice> notices)
+    internal async Task ClearedAsync(IEnumerable<PartyDungeonNotice> notices, Func<SemaphoreSlim, bool> holdsCommandGate)
     {
         // 全队退场投影完成后才提交终局奖励；任一成员入包更新快照都不能拦掉队友的原死亡回执。
         foreach (var group in OriginalNotices(notices, PartyDungeonNoticeKind.Death)
@@ -249,7 +261,7 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
         {
             foreach (var row in group)
                 row.Match.Competition.ObserveClear(row.Member.Run, row.Member.Run.Scene.Identity, row.Notice.Death!.ClearFact!);
-            await TerminalAsync(group.Key);
+            await TerminalAsync(group.Key, holdsCommandGate);
         }
     }
 
@@ -284,10 +296,11 @@ internal sealed class Strongway2019Projection(Strongway2019RewardProjection? rew
             rows.All(row => row.Notice.Scene!.Snapshot.CurrentMap.Id == scene.Snapshot.CurrentMap.Id &&
                 row.Notice.Scene.Snapshot.CurrentMap.Position == scene.Snapshot.CurrentMap.Position);
     }
-    public async Task TerminalAsync(Strongway2019Match match)
+    public async Task TerminalAsync(Strongway2019Match match, Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
         if (match.Competition.Snapshot.Terminal is null) return;
         if (rewards is not null && (!rewards.FreezeMatch(match) || !await rewards.RecoverReadyRecipientsAsync(match))) return;
-        await PublishAsync(Members(match).Select(row => new Strongway2019Notice(Strongway2019NoticeKind.Terminal, match, row.Member, row.Side)));
+        await PublishAsync(Members(match).Select(row => new Strongway2019Notice(Strongway2019NoticeKind.Terminal, match, row.Member, row.Side,
+            HoldsCommandGate: holdsCommandGate)));
     }
 }

@@ -1050,11 +1050,11 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         return CommandResult.Handled;
     }
 
-    async Task EndStrongway2019Async(GameConnectionContext context)
+    async Task EndStrongway2019Async(GameConnectionContext context, Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
         if (strongwayProjection is not null)
         {
-            await strongwayProjection.BeforeDepartureAsync(context);
+            await strongwayProjection.BeforeDepartureAsync(context, holdsCommandGate);
             return;
         }
         if (context.Session.CurrentStrongway2019Match is not { } match) return;
@@ -1065,7 +1065,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
 
     internal async Task DepartStrongway2019Async(GameConnectionContext context, Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
-        await EndStrongway2019Async(context);
+        await EndStrongway2019Async(context, holdsCommandGate);
         var party = context.Session.PartyDungeon;
         using var peers = party is null ? null : await PartyDungeonProjection.AcquirePeersAsync(context, party.Members,
             holdsCommandGate: holdsCommandGate);

@@ -28,15 +28,21 @@ internal static class PartyDungeonProjection
         return CommandResult.Handled;
     }
 
-    sealed class Gates(List<SemaphoreSlim> held) : IDisposable
+    internal sealed class Gates(List<SemaphoreSlim> held) : IDisposable
     {
+        internal bool Holds(SemaphoreSlim gate) => held.Contains(gate);
         public void Dispose()
         {
             for (int i = held.Count - 1; i >= 0; i--) held[i].Release();
+            held.Clear();
         }
     }
 
-    public static async Task<IDisposable> AcquirePeersAsync(GameConnectionContext caller, PartyMember[] members, CancellationToken? stop = null,
+    public static async Task<IDisposable> AcquirePeersAsync(GameConnectionContext caller, PartyMember[] members,
+        CancellationToken? stop = null, Func<SemaphoreSlim, bool>? holdsCommandGate = null) =>
+        await AcquirePeerGatesAsync(caller, members, stop, holdsCommandGate);
+
+    internal static async Task<Gates> AcquirePeerGatesAsync(GameConnectionContext caller, PartyMember[] members, CancellationToken? stop = null,
         Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
         var held = new List<SemaphoreSlim>();

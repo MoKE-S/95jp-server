@@ -505,12 +505,13 @@ internal sealed partial class DungeonHandler
         }
         if (key > ushort.MaxValue)
             return await PublishDeathAsync(context,new(DungeonRunOutcome.Rejected),context.Session.Selected,key,new { key });
-        using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, instance.Members);
+        using var peers = await PartyDungeonProjection.AcquirePeerGatesAsync(context, instance.Members);
         var results = instance.ObserveDeath(context.Session, (ushort)key, observe, prepareDynamic,
             session => session.CaptureRaidDeathEligibility((ushort)key), observeRaidDeath);
         if (strongwayProjection is not null) await strongwayProjection.DeathAsync(results);
         await PartyDungeonProjection.PublishAsync(results);
-        if (strongwayProjection is not null) await strongwayProjection.ClearedAsync(results);
+        if (strongwayProjection is not null)
+            await strongwayProjection.ClearedAsync(results, gate => peers.Holds(gate) || context.DispatchGates?.Holds(context, gate) == true);
         return CommandResult.Handled;
     }
 
