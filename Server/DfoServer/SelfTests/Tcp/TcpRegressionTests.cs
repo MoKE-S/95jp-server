@@ -709,6 +709,13 @@ internal static class TcpRegressionTests
         ("epic-wish", EpicWishTcpTests.RunAsync),
         ("cera-package", CeraPackageTcpTests.RunAsync),
         ("premium-contract", PremiumContractTcpTests.RunAsync),
+        ("premium-login", PremiumContractTcpTests.RunLoginBannersAsync),
+        ("premium-contract-rules", (_, _, _) =>
+        {
+            PremiumContractTests.RunCore();
+            DungeonSettlementProtocolTests.MembershipPackets();
+            return Task.CompletedTask;
+        }),
         ("growth-cube-contract", GrowthCubeContractTcpTests.RunAsync),
         ("enchantment", EnchantmentTcpTests.RunAsync),
         ("combat-power", (_, _, _) => { CombatPowerTests.RunCore(); return Task.CompletedTask; }),
