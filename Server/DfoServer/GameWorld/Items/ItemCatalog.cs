@@ -476,6 +476,15 @@ internal sealed partial class ItemCatalog
 
     public StackableActionIdentity? StackableAction(int id) => StackableDefinition(id) is { } raw ? StackableActionCatalog.Read(raw) : null;
 
+    readonly System.Collections.Concurrent.ConcurrentDictionary<int, Lazy<ItemChangeDefinition>> itemChanges = new();
+    public ItemChangeDefinition? ItemChange(int id)
+    {
+        if (!stackable.TryGetValue(id, out var path) || StackableDefinition(id) is not { } raw ||
+            StackableActionCatalog.Arguments(raw) is not { Label: ItemChangeDefinition.Label, Parameters.Count: 0 }) return null;
+        return itemChanges.GetOrAdd(id, _ => new(() => ItemChangeDefinition.Parse(
+            pvf.ReadTokens("stackable/" + path), pvf.ResolveString))).Value;
+    }
+
     // [coupon]首参数是商品映射表索引，不是折扣百分比或库存槽位。
     public int? CashShopCouponKey(int id) => StackableDefinition(id)?.TypeDeclaration is
         { Label: "[coupon]", Parameters.Count: 2 } coupon && coupon.Parameters[0] > 0 ? coupon.Parameters[0] : null;

@@ -948,6 +948,7 @@ internal static class ServerRuntime
                 epicProductionProjection,inventoryProjection,clock),
             new InventoryHandler(new InventoryService(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock), inventoryProjection, log, tradeHandler,
                 knightShields),
+            new ItemChangeHandler(new(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, clock), inventoryProjection, log),
             new CubeContractHandler(new CubeContractService(itemResources.Contracts), inventoryProjection, log, clock),
             new ConsumableUseHandler(new InventoryConsumableUseService(itemResources.RecoveryConsumables, clock), log, tutorials, itemResources.Items, inventoryProjection,
                 new InventoryPremiumContractUseService(itemResources.Items, itemResources.Contracts, clock), creatures, creatureProjection, projection,

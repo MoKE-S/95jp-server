@@ -27,7 +27,7 @@ internal sealed record ActionConsumableDefinition(ItemTemplate Item, string Labe
         if (raw.TemplateId != item.Id || item.Kind != ItemKind.Consumable || item.UseForbidden ||
             file.StructureDiagnostics.Length != 0 || raw.TypeDeclaration is null ||
             action is not ({ Label: "[rent point]" or "[add mileage]" or "[use favor point]", Parameters: [> 0] } or
-                { Label: "[repair coupon]" or "[repair equipment]", Parameters.Count: 0 } or
+                { Label: "[repair coupon]" or "[repair equipment]" or ItemChangeDefinition.Label, Parameters.Count: 0 } or
                 { Label: "[charm charging]", Parameters: [> 0, > 0, ..] } or
                 { Label: "[add dimension dungeon enter count]", Parameters: [> 0 and <= 5] } or
                 { Label: "[story book]", Parameters: [> 0 and < 30000] } or
