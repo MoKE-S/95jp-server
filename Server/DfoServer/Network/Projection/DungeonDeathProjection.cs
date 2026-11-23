@@ -48,6 +48,11 @@ internal sealed class DungeonDeathProjection(GameConnectionContext context, Town
                     context.Session.CurrentDungeonDeathReturn() != scheduled ||
                     instance.Members.Any(m => m.IsCurrent() && ReferenceEquals(m.Actor.Session.PartyDungeon, instance) &&
                         m.Actor.Session.CurrentDungeonDeathReturn() is null)) return;
+                if (context.Session.CurrentFormalDungeonScene()?.Entry.IsRevisedBeast == true)
+                {
+                    await PartyDungeonProjection.PublishAsync(instance.FinishRevisedBeastDefeat());
+                    return;
+                }
                 foreach (var member in instance.Members.Where(m => m.IsCurrent() &&
                     ReferenceEquals(m.Actor.Session.PartyDungeon, instance)).ToArray())
                 {

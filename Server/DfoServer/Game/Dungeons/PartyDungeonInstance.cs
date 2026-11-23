@@ -9,7 +9,7 @@ using DfoServer.GameWorld.Dungeons;
 
 namespace DfoServer.Game.Dungeons;
 
-internal enum PartyDungeonNoticeKind { RaidBattleSync, AntonHp, RaidSelection, LoadingReplay, Selection, SelectionReturn, Entry, Loaded, Move, Death, Passive, Cinematic, Pickup, MemberLeft, Life, Pause, ResultSelection, ResultReturn, RetryEligibility, Departure, EvildomWarStarted, EvildomWarUpdated, FiendwarTitles, AntonRejoinScene }
+internal enum PartyDungeonNoticeKind { RaidBattleSync, AntonHp, RaidSelection, LoadingReplay, Selection, SelectionReturn, Entry, Loaded, Move, Death, Passive, Cinematic, Pickup, MemberLeft, Life, Pause, ResultSelection, ResultReturn, RetryEligibility, Departure, EvildomWarStarted, EvildomWarUpdated, FiendwarTitles, AntonRejoinScene, RevisedBeastDefeat }
 internal sealed record PartyDungeonNotice(PartyDungeonNoticeKind Kind, PartyMember Recipient,
     PartyMember[] Members, FormalDungeonReceipt? Scene = null, DungeonSelectionReceipt? Selection = null,
     FormalDungeonDeathResult? Death = null, Character? Previous = null, FormalDungeonPickupResult? Pickup = null,
@@ -491,6 +491,16 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         var result = pickup(reporter);
         return [new(PartyDungeonNoticeKind.Pickup, member, current,
             reporter.CurrentFormalDungeonScene(), Pickup: result, Peer: member.Actor.Character.Id)];
+    });
+
+    internal PartyDungeonNotice[] FinishRevisedBeastDefeat() => Execute(current =>
+    {
+        var rows = current.Select(member => (Member: member, Death: member.Actor.Session.CurrentDungeonDeathReturn())).ToArray();
+        if (rows.Any(row => row.Death is not { } death || death.InstanceId != Id ||
+            !row.Member.Actor.Session.CanFinishRevisedBeastDeathTimeout(death))) return [];
+        return rows.Select(row => new PartyDungeonNotice(PartyDungeonNoticeKind.RevisedBeastDefeat, row.Member, current,
+            row.Member.Actor.Session.FinishRevisedBeastDeathTimeout(row.Death!) ??
+                throw new InvalidOperationException("魔兽队伍失败时原死亡回执失效"))).ToArray();
     });
 
     public PartyDungeonNotice[] ResultSelection(GameSession leader) => Execute(current =>

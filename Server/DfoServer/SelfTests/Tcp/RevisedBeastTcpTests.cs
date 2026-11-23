@@ -171,7 +171,8 @@ internal static class RevisedBeastTcpTests
 
     static async Task RunPartyResultAsync(ServerOptions source, string root, TcpTestResources resources)
     {
-        await using var f = new TcpTestFixture(source, Path.Combine(root, "revised-beast-party"), resources: resources);
+        var clock = new Inventory.DailyBoosterTestClock(DateTimeOffset.UtcNow);
+        await using var f = new TcpTestFixture(source, Path.Combine(root, "revised-beast-party"), resources: resources, clock: clock);
         var repo = new CharacterRepository(f.Database, resources.Quests);
         string[] accounts = ["beast-duo-a", "beast-duo-b"];
         foreach (string account in accounts)
@@ -238,6 +239,36 @@ internal static class RevisedBeastTcpTests
         leader.Send(72, [1, 2]);
         That(Both().All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 24 }) &&
             rows.Any(packet => packet is { Kind: 1, Opcode: 72, Body: [1, 1, 2] })), "队长的结果回城同时释放双端");
+
+        leader.Send(15, new byte[4]); Both();
+        leader.Send(16, entry); Both();
+        foreach (var peer in new[] { leader, member }) { peer.Send(37, new byte[8]); Drain(peer); }
+        Both();
+        leader.Send(45, move);
+        map = Both()[0].Single(packet => packet is { Kind: 0, Opcode: 29 }).Body;
+        foreach (var peer in new[] { leader, member }) { peer.Send(37, new byte[8]); Drain(peer); }
+        Both();
+        int anne = Enumerable.Range(0, map[18]).Select(index => 19 + 22 * index).Single(at => U32(map, at + 8) == encounter.AnneId);
+        leader.Send(39, FormalDungeonTcpTests.Death(U16(map, anne + 6), leader.Id, map[anne + 12]));
+        Both();
+        var delay = TimeSpan.FromMilliseconds(encounter.CoinTimeoutMilliseconds);
+        leader.Send(40, [0x74, 0, 4, 1, 0, 0]); Both();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        member.Send(40, [0x74, 0, 4, 1, 0, 0]); Drain(member); Drain(leader);
+        await clock.WaitForOneShotTimerAsync(clock.GetUtcNow() + delay);
+        clock.Advance(delay - TimeSpan.FromMilliseconds(1));
+        That(Both().All(rows => rows.All(packet => packet.Opcode is not (1409 or 24))),
+            "先倒地成员到期时队伍仍留在场内，等待最后一人的复活窗口");
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        foreach (var peer in new[] { leader, member })
+        {
+            var result = peer.Expect(0, 1409).Body;
+            That(result[4] == 0, "全员超时后每人收到失败结果");
+            Drain(peer);
+        }
+        leader.Send(72, [1, 2]);
+        That(Both().All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 24 })),
+            "魔兽失败结果也可全队回城");
 
         WirePacket[][] Both() => [Drain(leader), Drain(member)];
         static WirePacket[] Drain(TcpPeer peer)

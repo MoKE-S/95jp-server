@@ -264,6 +264,12 @@ internal sealed partial class DungeonHandler
             await PublishDeathAsync(context, death, notice.Previous, death.MonsterKey, new { Party = true });
             return;
         }
+        if (notice.Kind == PartyDungeonNoticeKind.RevisedBeastDefeat && notice.Scene is { } defeat)
+        {
+            if (items is not null && goldLimits is not null && pieces is not null && context.Session.CanPublishFormalDungeon(defeat))
+                await RevisedBeastProjection.PublishAsync(context, items, goldLimits, pieces, log, rooms);
+            return;
+        }
         if (notice.Kind == PartyDungeonNoticeKind.Pickup)
         {
             await PublishPartyPickupAsync(context, notice);
