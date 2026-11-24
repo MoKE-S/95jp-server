@@ -15,7 +15,8 @@ internal static class CharacterScoreProjection
         Func<CharacterInvestmentSnapshot, CharacterInvestmentResult> calculate,
         Func<CharacterInvestmentSnapshot, long?> boxExpiration,
         Func<ushort, byte[], string, Func<bool>, bool> send, string? machineNonce = null,
-        Func<CharacterInvestmentSnapshot, CombatPowerResult>? combat = null)
+        Func<CharacterInvestmentSnapshot, CombatPowerResult>? combat = null,
+        Func<CharacterInvestmentSnapshot, CombatPowerResult>? combatRework = null)
     {
         var snapshot = capture.Snapshot;
         var score = calculate(snapshot);
@@ -67,7 +68,21 @@ internal static class CharacterScoreProjection
                 body = MachineCharacterScorePackets.BuildCombat(machineNonce, power.CharacterId, power.CharacterRevision,
                     power.Partial ? "partial" : "complete", power.Total, power.BaseScore, power.WhiteBp, power.YellowBp,
                     power.CritDamageBp, power.EquipmentBp, power.Grade, ttl);
-                if (power.Breakdown is { } details &&
+                if (combatRework is not null &&
+                    machineNonce.StartsWith(MachineCharacterScorePackets.CombatReworkNoncePrefix, StringComparison.Ordinal))
+                {
+                    var revised = combatRework(snapshot);
+                    if (revised.CharacterId != power.CharacterId || revised.CharacterRevision != power.CharacterRevision ||
+                        revised.ObservedAt != power.ObservedAt || revised.Rework is null || revised.Breakdown is null)
+                        throw new InvalidDataException("战力重算身份或明细无效");
+                    int updatedTtl = session.CharacterScoreRemainingMilliseconds(capture, deadline);
+                    if (updatedTtl > 0)
+                        detailBody = MachineCharacterScorePackets.BuildCombat(machineNonce, revised.CharacterId, revised.CharacterRevision,
+                            revised.Partial ? "partial" : "complete", revised.Total, revised.BaseScore, revised.WhiteBp,
+                            revised.YellowBp, revised.CritDamageBp, revised.EquipmentBp, revised.Grade, updatedTtl,
+                            revised.Breakdown, revised.Profession, snapshot.Level, revised.Rework);
+                }
+                else if (power.Breakdown is { } details &&
                     machineNonce.StartsWith(MachineCharacterScorePackets.CombatDetailsNoncePrefix, StringComparison.Ordinal))
                     detailBody = MachineCharacterScorePackets.BuildCombat(machineNonce, power.CharacterId, power.CharacterRevision,
                         power.Partial ? "partial" : "complete", power.Total, power.BaseScore, power.WhiteBp, power.YellowBp,

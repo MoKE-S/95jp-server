@@ -55,6 +55,28 @@ internal static class CombatPowerTests
                 r.CritRate == 53 && r.Element == 100, "总战力=基础×四乘区，段位与中间量");
             That(r.CharacterId == snapshot.Equipment.CharacterId && r.CharacterRevision == snapshot.Equipment.CharacterRevision &&
                 r.ObservedAt == snapshot.Equipment.ObservedAt, "战力结果绑定快照身份");
+            var reworked = CombatPowerScore.Calculate(snapshot, Level(1000, 0), id => templates[id],
+                id => id == 1 ? effects[id].Add(new("physical attack", "%", "", 50, Conditional: true) { Standing = true }).Add(
+                    new("skill attack bonus rate", "%", "", 500, Conditional: true)) : effects[id],
+                (_, _) => [], _ => null, _ => [],
+                new(_ => null, _ => null, () => [new("fire attack", "+", "", 20)]));
+            That(!reworked.Partial && reworked.Rework is { EquipmentPoints: 4400, Element: 120, Strength: 300, StrengthRateBp: 5000 } &&
+                reworked.Breakdown is { SkillAttackBp: 1000 },
+                "重算叠加收录及常驻属性，排除未证实的触发技攻");
+            var frames = new List<string>();
+            CharacterScoreProjection.Send(f.Session, capture, f.Calculate, _ => null,
+                (_, body, _, current) =>
+                {
+                    if (!current()) return false;
+                    int header = BinaryPrimitives.ReadInt32LittleEndian(body);
+                    frames.Add(Encoding.ASCII.GetString(body, 8 + header,
+                        BinaryPrimitives.ReadInt32LittleEndian(body.AsSpan(4 + header))));
+                    return true;
+                }, "95c503d2" + Nonce[8..], _ => r, _ => reworked);
+            That(frames.Count == 2 && frames[0].Split('|').Length == 39 &&
+                frames[0].StartsWith("2r|95c503d2", StringComparison.Ordinal) &&
+                frames[1].Split('|').Length == 15 && frames[1].StartsWith("2|95c503d2", StringComparison.Ordinal),
+                "协商重算发送39字段，然后回兼容基础帧");
             VerifyEpicBeads(snapshot);
             // 使用真实 token 文档与 metadata 入口，覆盖普通叠加、条件阶梯和 type2 精度。
             var strings = new List<string>();
@@ -207,6 +229,20 @@ internal static class CombatPowerTests
         }).ToArray();
         That(Score(set.Take(4)).MainStat == 100 && Score(set).MainStat == 120,
             "只有凑齐五个不同的原套装槽位才追加套装战斗力");
+    }
+
+    internal static void RunReworkResource(ItemResources resources)
+    {
+        var boxes = resources.CollectBoxes;
+        int[] rewards = boxes.Entries.Where(EpicCollectionCatalog.IsDisplayBox)
+            .SelectMany(box => box.Slots).Where(slot => slot.ItemId > 0)
+            .Select(slot => slot.Metadata).Distinct().Order().ToArray();
+        if (rewards.Length == 0)
+            rewards = resources.EpicCollection?.NativeBox?.Slots.Select(slot => slot.Metadata).ToArray() ?? [];
+        That(rewards.Length > 0, "载入发行资源的史诗展示箱");
+        foreach (int reward in rewards)
+            That(!resources.CharacterInvestmentMetadata.ReadCombatCollectBox(reward).IsEmpty,
+                "新版战力从真实 PVF 读取每种展示箱实际属性");
     }
 
     // 真实PVF普查：全部装备脚本可读率与主要伤害词条覆盖，证明标签映射对当前资源有效。

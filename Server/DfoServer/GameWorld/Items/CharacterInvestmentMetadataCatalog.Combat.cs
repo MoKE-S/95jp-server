@@ -6,13 +6,24 @@ namespace DfoServer.GameWorld.Items;
 
 // 官方风格战斗力（cp-official/v1）只读取装备脚本中的静态数值与伤害词条；不执行条件脚本，不读客户端面板。
 // Stat 为规范化名称；Mode 为 `+`/`%`；Element 仅白字使用，`all` 表示无属性白字。Conditional 区分条件阶梯与普通叠加。
-internal sealed record CombatEffectRow(string Stat, string Mode, string Element, double Value, bool Conditional = false);
+internal sealed record CombatEffectRow(string Stat, string Mode, string Element, double Value, bool Conditional = false)
+{
+    public bool Standing { get; init; }
+    public bool RevisedOnly { get; init; }
+    public bool ExcludedFromRework { get; init; }
+    public int? MinimumUpgrade { get; init; }
+    public int MaximumUpgrade { get; init; }
+
+    public bool AppliesToStandingScore(int upgrade) => !ExcludedFromRework &&
+        (!Conditional || Standing || MinimumUpgrade is { } minimum && upgrade >= minimum && upgrade <= MaximumUpgrade);
+}
 internal sealed record CombatSetTier(int Threshold, ImmutableArray<CombatEffectRow> Rows);
 
 internal sealed partial class CharacterInvestmentMetadataCatalog
 {
     readonly ConcurrentDictionary<int, Lazy<ImmutableArray<CombatEffectRow>>> combatItems = new();
     readonly ConcurrentDictionary<int, Lazy<ImmutableArray<CombatSetTier>>> combatSets = new();
+    readonly ConcurrentDictionary<int, Lazy<ImmutableArray<CombatEffectRow>>> combatCollectBoxes = new();
 
     // 根级数值（力量/智力/三攻/暴击/属强）只取根声明；伤害词条（白字/黄字/爆伤/黄追/爆追/技攻/所攻）
     // 可能位于 [if]/[then] 等条件块内，按“装备常驻面板口径”递归收集。
@@ -38,13 +49,11 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
             var chain = EquipmentChain(Path("equipment", path));
             var names = chain.SelectMany(document => document.Sections.Select(row => row.Name)).Distinct(StringComparer.Ordinal);
             var rows = ImmutableArray.CreateBuilder<CombatEffectRow>();
-            foreach (string name in names)
-            {
-                // 子层声明覆盖父层，与建设套装/附魔口径一致。
-                if (name == "piece set ability") continue;
-                var effective = CombatEffective(chain, name);
-                foreach (var row in effective) Collect(row, rows, root: true);
-            }
+            var effective = names.Where(name => name != "piece set ability")
+                .ToDictionary(name => name, name => CombatEffective(chain, name), StringComparer.Ordinal);
+            foreach (var document in chain)
+                CollectRows(document.Sections, rows, root: true, included: row =>
+                    effective.TryGetValue(row.Name, out var candidates) && candidates.Any(candidate => ReferenceEquals(candidate, row)));
             return rows.ToImmutable();
         })).Value;
     }
@@ -73,7 +82,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
                     throw new InvalidDataException("战斗力套装阶梯无效");
                 if (!merged.TryGetValue(tier.Values[0].Value, out var rows))
                     merged.Add(tier.Values[0].Value, rows = ImmutableArray.CreateBuilder<CombatEffectRow>());
-                foreach (var child in tier.Children) Collect(child, rows, root: true);
+                CollectRows(tier.Children, rows, root: true);
             }
             return merged.Select(pair => new CombatSetTier(pair.Key, pair.Value.ToImmutable())).ToImmutableArray();
         })).Value;
@@ -90,8 +99,95 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
             row.Values[0].Type == 0 && row.Values[0].Value == index);
         if (entry is null) throw new InvalidDataException("战斗力附魔索引缺失");
         var rows = ImmutableArray.CreateBuilder<CombatEffectRow>();
-        foreach (var child in entry.Children) Collect(child, rows, root: true);
+        CollectRows(entry.Children, rows, root: true);
         return rows.ToImmutable();
+    }
+
+    public ImmutableArray<CombatEffectRow> ReadCombatCollectBox(int rewardId) =>
+        combatCollectBoxes.GetOrAdd(rewardId, id => new(() =>
+        {
+            var matches = Document("localization/collectbox/collectboxbuffinfo.etc").Sections
+                .Where(row => row.Name == "enchant info" && row.IsBlock &&
+                    row.Values is [{ Type: 0, Value: var value }] && value == id).ToArray();
+            if (matches is not [var section])
+                throw new InvalidDataException("战斗力收集箱奖励不存在或重复");
+            var rows = ImmutableArray.CreateBuilder<CombatEffectRow>();
+            CollectRows(section.Children, rows, root: true);
+            return rows.ToImmutable();
+        })).Value;
+
+    void CollectRows(ImmutableArray<PvfTokenSection> sections, ImmutableArray<CombatEffectRow>.Builder rows,
+        bool root, bool conditional = false, Func<PvfTokenSection, bool>? included = null)
+    {
+        PvfTokenSection? previous = null;
+        foreach (var section in sections)
+        {
+            if (included is not null && !included(section))
+            {
+                previous = null;
+                continue;
+            }
+            if (section.Name == "then" && previous is { IsBlock: true } condition &&
+                StandingCondition(condition, section, out int? minimum, out int maximum))
+            {
+                int start = rows.Count;
+                Collect(section, rows, root, conditional);
+                for (int at = start; at < rows.Count; at++)
+                    rows[at] = rows[at] with { Standing = minimum is null, MinimumUpgrade = minimum, MaximumUpgrade = maximum };
+            }
+            else Collect(section, rows, root, conditional);
+            previous = section.Name == "if" && !conditional ? section : null;
+        }
+    }
+
+    bool StandingCondition(PvfTokenSection condition, PvfTokenSection action, out int? minimum, out int maximum)
+    {
+        minimum = null;
+        maximum = 31;
+        if (!condition.Values.IsEmpty || !action.Values.IsEmpty) return false;
+        double interval = 0;
+        foreach (var child in condition.Children)
+        {
+            var values = child.Values;
+            if (!child.Children.IsEmpty) return false;
+            if (child.Name == "stat change" && !child.IsBlock && values.Length == 4 &&
+                Text(values[0]) == "hp" && Text(values[1]) == ">" && Text(values[2]) == "%" && Number(values[3]) == 0)
+                continue;
+            if (child.Name == "equipment upgrade" && values.Length == 8 &&
+                Text(values[0]) == "upgrade" && Text(values[4]) == "amplify" &&
+                Text(values[1]) is "=" or ">=" && Text(values[1]) == Text(values[5]) &&
+                Number(values[3]) == 0 && Number(values[7]) == 0 &&
+                values[2] is { Type: 0, Value: >= 0 and <= 31 } lower && lower == values[6])
+            {
+                minimum = lower.Value;
+                if (Text(values[1]) == "=") maximum = lower.Value;
+                continue;
+            }
+            if (child.Name == "module" && child.IsBlock &&
+                values.Any(token => Text(token) is "[dungeon]" or "[dungeon type]") &&
+                values.All(token => Text(token) is "[dungeon]" or "[dungeon type]" or "[assault]" or
+                    "[blood system]" or "[dead tower]" or "[tournament dungeon]" or "[war room]"))
+                continue;
+            if (child.Name == "time" && !child.IsBlock && interval == 0 && values.Length == 3 &&
+                Number(values[0]) is > 0 and <= 5000 and var time && Number(values[1]) == 1 &&
+                (Number(values[2]) == 0 || Number(values[2]) == time))
+            {
+                interval = time;
+                continue;
+            }
+            return false;
+        }
+        return interval > 0 && action.Children.Count(row => row.Name == "target") == 1 &&
+            action.Children.Count(row => row.Name == "equipment duration") == 1 &&
+            action.Children.All(row => !row.IsBlock && row.Name switch
+            {
+                "target" => row.Values.Length == 2 && Text(row.Values[0]) == "myself" && Number(row.Values[1]) == -1,
+                "equipment duration" => row.Values.Length == 1 &&
+                    (Number(row.Values[0]) == 0 || Number(row.Values[0]) >= interval),
+                "stat" or "stat by condition" or "unique stat by condition" or "unique increase damage" or
+                    "unique increase critical damage" or "add absolute damage buff" => true,
+                _ => false
+            });
     }
 
     void Collect(PvfTokenSection row, ImmutableArray<CombatEffectRow>.Builder rows, bool root, bool conditional = false)
@@ -106,6 +202,16 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
         }
         switch (row.Name)
         {
+            case "pvp":
+                int start = rows.Count;
+                CollectRows(row.Children, rows, root: false, conditional);
+                for (int at = start; at < rows.Count; at++)
+                    rows[at] = rows[at] with { ExcludedFromRework = true };
+                return;
+            case "add physical critical hit" or "add magical critical hit" when root:
+                if (row.IsBlock || row.Values.Length != 1) throw Invalid();
+                rows.Add(new(row.Name[4..], "+", "", Amount(0), conditional) { RevisedOnly = true });
+                return;
             case var name when root && RootStats.Contains(name):
                 if (row.IsBlock || row.Values.IsEmpty) throw Invalid();
                 // 根属性允许资源中的数值向量，但不能越过坏字段寻找后续数值。
@@ -114,10 +220,12 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
                 return;
             case "stat":
             case "stat by condition":
-                if (row.Values.IsEmpty || Text(row.Values[0]) is not { } stat) throw Invalid();
+            case "unique stat by condition":
+                int first = row.Name == "unique stat by condition" ? 1 : 0;
+                if (row.Values.Length <= first || Text(row.Values[first]) is not { } stat) throw Invalid();
                 if (!StatBlockStats.Contains(stat)) break;
-                if (row.Values.Length < 3 || Text(row.Values[1]) is not ("+" or "%")) throw Invalid();
-                rows.Add(new(stat, Text(row.Values[1])!, "", Amount(2), conditional));
+                if (row.Values.Length < first + 3 || Text(row.Values[first + 1]) is not ("+" or "%")) throw Invalid();
+                rows.Add(new(stat, Text(row.Values[first + 1])!, "", Amount(first + 2), conditional) { RevisedOnly = first != 0 });
                 break;
             case "unique increase damage":
             case "unique increase critical damage":
@@ -134,7 +242,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
                     rows.Add(new(row.Name, "%", Text(row.Values[1])!, white, conditional));
                 break;
         }
-        foreach (var child in row.Children) Collect(child, rows, root: false, conditional);
+        CollectRows(row.Children, rows, root: false, conditional);
     }
 
     // 与 Effective 同为子层优先，但允许同名字段同时出现在条件块内（伤害词条常见）。
