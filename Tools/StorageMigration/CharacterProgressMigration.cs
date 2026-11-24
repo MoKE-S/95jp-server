@@ -144,6 +144,9 @@ internal static class CharacterProgressMigration
                     var column = table.Columns[c]; var cell = cells[c];
                     Kind kind = column.Declaration switch { "TEXT" => Kind.Text, "INTEGER" => Kind.Integer, "BLOB" => Kind.Blob, _ => throw new InvalidDataException("Progress source declaration differs") };
                     if (cell.Kind != kind && !(cell.Kind == Kind.Null && !column.NotNull)) throw new InvalidDataException("Progress source storage class differs");
+                    if (latest && table.Name == GameSchema219.ActiveQuests && column.Name == "acceptance_id" &&
+                        cell.Bytes?.Length != 32)
+                        throw new InvalidDataException("Active quest acceptance must be exactly 32 bytes; source retained");
                     if (column.Name is "source_account" or "target_account" or "owner_account" or "sender_account" or "account" or "account_id" or "recipient_account" or "first_account" or "second_account" && cell.Kind == Kind.Text && cell.Bytes!.Length > CharacterProgressSchema.MaxAccountBytes)
                         throw new InvalidDataException("Progress source account exceeds reviewed 192-byte key; source retained");
                     // 两个BIGINT历史索引前缀占16字节，其余3056字节容纳764个utf8mb4字符。
@@ -196,7 +199,7 @@ internal static class CharacterProgressMigration
         using var db = MariaStage.Open(config); string schema = "r95_progress_" + package.RunId;
         Execute(db, null, "CREATE DATABASE " + MariaStage.Quote(schema)); db.ChangeDatabase(schema);
         Execute(db, null, AccountSchemaDefinition.CreateMetadata);
-        foreach (string ddl in latest ? RemainingGameSchema.Tables.Concat(GameSchema219.Sources.Select(s => s.Ddl)) : includeAll ? RemainingGameSchema.Tables : includeGuild ? GuildStorageSchema.Tables : includeTransfer ? CharacterTransferSchema.Tables : includeGrowth ? CharacterGrowthSchema.Tables : includeWrite ? CharacterWriteSchema.Tables : includeRead ? CharacterReadSchema.Tables : includeWallet ? AccountWalletSchema.Tables : includeLearning ? CharacterLearningSchema.Tables : includeState ? CharacterStateSchema.Tables : CharacterProgressSchema.TablesFor(package.UserVersion))
+        foreach (string ddl in latest ? GameSchema219.Tables : includeAll ? RemainingGameSchema.Tables : includeGuild ? GuildStorageSchema.Tables : includeTransfer ? CharacterTransferSchema.Tables : includeGrowth ? CharacterGrowthSchema.Tables : includeWrite ? CharacterWriteSchema.Tables : includeRead ? CharacterReadSchema.Tables : includeWallet ? AccountWalletSchema.Tables : includeLearning ? CharacterLearningSchema.Tables : includeState ? CharacterStateSchema.Tables : CharacterProgressSchema.TablesFor(package.UserVersion))
         {
             try { Execute(db, null, ddl); }
             catch (MySqlException error) { throw new InvalidDataException("Reviewed schema entry failed, provider " + error.Number + ": " + ddl.Split('(')[0].Trim(), error); }

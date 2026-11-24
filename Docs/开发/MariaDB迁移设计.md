@@ -2,7 +2,7 @@
 
 # MariaDB迁移设计与验收边界
 
-默认服务仍使用 SQLite。独立[保全工具](../../Tools/StorageMigration/README.md)提供 `stage_only` 运输及原副本恢复，215 全量结构已在隔离 MariaDB 中导入和校验。`Data/database.json` 可为 Serve 显式选择后端，角色、认证、设置、活动、拍卖和 GM 账号目录接收同一后端实例；MariaDB 还要求215/physical12完整游戏schema，并通过服务器级命名锁限制同schema单writer。运行时并未接通的离线GM、旧档导入和建角工具在MariaDB模式下拒绝启动执行。所有玩法的全链覆盖、实际客户端/GM联调、未知COMMIT网络恢复、新进度回退和正式切换仍待验证。迁移保留现有 C# 业务合同。更换数据库本身不保证响应变快，远端 SQL 往返可能放大逐条查询成本。
+正式 Serve 要求在 `Data/database.json` 显式配置 MariaDB 219/physical14。角色、认证、设置、活动、拍卖和 GM 账号目录使用同一数据库，通过命名锁限制同一个库的运行写入者。[迁移工具](../../Tools/StorageMigration/README.md)支持新导入、已有 219/13 停写升级和离线恢复。旧档导入、离线 GM 和角色准备属于旧 SQLite 工具。更换数据库本身不保证响应变快，远端 SQL 往返可能放大逐条查询成本。
 
 游戏迁移分支同步 `server-master-sqlite` 的业务变化，GM 工具单独维护在 `GM-tool`；游戏树内旧 `RemoteGm` 目录不能作为兼容基线。同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 

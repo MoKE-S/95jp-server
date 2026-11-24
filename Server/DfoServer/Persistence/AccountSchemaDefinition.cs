@@ -1,8 +1,14 @@
+using System.Security.Cryptography;
+using System.Text;
+
 namespace DfoServer.Persistence;
 
 // 账号物理映射由运行仓储与离线迁入工具共享；account_only不是全游戏ready。
 internal static class AccountSchemaDefinition
 {
+    internal static string RuntimeWriterLockName(string schema) => "dfo95:" + Convert.ToHexStringLower(
+        SHA256.HashData(Encoding.UTF8.GetBytes(schema.ToLowerInvariant())))[..58];
+
     internal const int PhysicalRevision = 1;
     internal const int BusinessVersion = 214;
     internal const string Scope = "account_only";

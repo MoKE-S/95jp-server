@@ -21,7 +21,6 @@ internal static class MariaGameRestore
         if ((!latest && package.UserVersion!=215) || package.Tables.Length!=(latest ? GameSchema219.BusinessTableCount+1 : 265) ||
             !package.Tables.Any(t=>t.Name=="sqlite_sequence"))
             throw new InvalidDataException("Original SQLite 215 or 219 import package required");
-        int physical = latest ? GameSchema219.PhysicalRevision : RemainingGameSchema.PhysicalRevision;
         string mapping = latest ? GameSchema219.MappingSha256 : RemainingGameSchema.MappingSha256;
         var settings=JsonFiles.Read<ConnectionFile>(config);
         string schema=new MySqlConnectionStringBuilder(settings.ConnectionString).Database;
@@ -30,7 +29,7 @@ internal static class MariaGameRestore
             throw new InvalidDataException("Isolated schema and original import RunId must match");
         using var db=MariaStage.Open(config);db.ChangeDatabase(schema);
         // 与 Serve 使用同一 schema 命名锁；关闭此连接释放。调用方仍须停止绕过此锁的外部工具。
-        string writerName="dfo95:"+Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(schema)))[..58];
+        string writerName=AccountSchemaDefinition.RuntimeWriterLockName(schema);
         using(var guard=Command(db,null,"SELECT GET_LOCK(@lock,0)"))
         {
             guard.Parameters.AddWithValue("@lock",writerName);
@@ -39,10 +38,19 @@ internal static class MariaGameRestore
         using var tx=db.BeginTransaction(IsolationLevel.RepeatableRead,isReadOnly:true);
         using(var meta=Command(db,tx,"SELECT physical_revision,business_version,scope,phase,source_sha256,mapping_sha256 FROM __r95_account_schema WHERE id=1"))
         using(var row=meta.ExecuteReader())
-            if(!row.Read() || row.GetInt32(0)!=physical || row.GetInt32(1)!=package.UserVersion ||
+        {
+            if(!row.Read() || row.GetInt32(1)!=package.UserVersion ||
                 row.GetString(2)!=RemainingGameSchema.Scope || row.GetString(3)!="progress_verified" ||
-                row.GetString(4)!=package.SourceSha256 || row.GetString(5)!=mapping)
+                row.GetString(4)!=package.SourceSha256)
                 throw new InvalidDataException("MariaDB source identity or mapping does not match the original import");
+            int physical = row.GetInt32(0);
+            if (latest && physical == GameSchema219.LegacyPhysicalRevision)
+                mapping = GameSchema219.LegacyMappingSha256;
+            else if (physical != (latest ? GameSchema219.PhysicalRevision : RemainingGameSchema.PhysicalRevision))
+                throw new InvalidDataException("MariaDB physical revision is not supported for restore");
+            if (row.GetString(5) != mapping)
+                throw new InvalidDataException("MariaDB source identity or mapping does not match the original import");
+        }
         var tables=ReadTableHeaders(db,tx,schema);
         var business=package.Tables.Where(t=>t.Name!="sqlite_sequence").ToArray();
         if(!tables.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(business.Select(t=>t.Name).Concat(["__r95_account_schema","__r95_runtime_writer"])))

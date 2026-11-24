@@ -6,7 +6,7 @@
 
 PVF 读取由独立的 [PvfLib](Tools/PvfLib/README.md) 提供，游戏资源定义和业务查询位于服务端 GameWorld。
 
-`server-MariaDB` 分支支持在 `Data/database.json` 中选择 MariaDB 作为服务端存储。运行用库要求业务版本 219 和物理结构版本 13。默认后端为 SQLite。
+`server-MariaDB` 分支的正式服务要求在 `Data/database.json` 配置 MariaDB，运行用库要求业务版本 219 和物理结构版本 14。
 
 ## 许可证
 
@@ -139,16 +139,13 @@ macOS/Linux 的 `start-server.sh` 接受相同参数。`auto` 自动选择活动
   start-server.bat / start-server.sh
   Data/
     Pvf/Script.pvf           自行提供
-    game.db                 SQLite 模式下的存档
-    database.json           选择 MariaDB 时配置
+    database.json           MariaDB 运行配置
   Logs/
     server.jsonl            服务日志
     ready.json              本次启动信息
 ```
 
 服务端启动使用命令行参数。PVF 和 Data 默认位于程序目录，可用 `--pvf-path`、`--data-dir` 指定其它位置，宿主传入的数据、日志和资源路径优先。启动器的本地设置用于生成启动参数。重复登录固定为 `ReplaceExisting`，验证凭据后替换旧连接。
-
-SQLite 模式下，账号和游戏资产统一保存在 `Data/game.db`，首次启动可以建库。已有兼容存档按版本连续升级。升级前正常停服并备份 `Data/`。多个实例分别使用独立数据目录和端口。 [数据库初始化与升级](Docs/开发/数据库.md)
 
 ### MariaDB 配置
 
@@ -162,7 +159,7 @@ SQLite 模式下，账号和游戏资产统一保存在 `Data/game.db`，首次�
 }
 ```
 
-从 SQLite 迁移时，先冻结源库副本，用迁移工具的 `export` 生成数据包，再用 `import-game-schema` 生成完整游戏库。用导入回执中的库名配置 Serve，并在启动后核对 `Logs/ready.json` 的 `DatabaseProvider`、`DatabaseIdentity`、`SaveVersion` 和 `PhysicalSchemaRevision`。同一 MariaDB 游戏库由一个运行实例持有写入权。真实连接配置保存在实例私有目录。 [迁移工具](Tools/StorageMigration/README.md) · [切换与回退](Docs/开发/MariaDB切换与回退.md)
+从 SQLite 迁移时，先冻结源库副本，再用迁移工具的 `export` 和 `import-game-schema` 生成完整游戏库。已有 MariaDB 219/13 库需停写、备份，再运行 `upgrade-game-schema`。用回执中的库名配置 Serve，启动后核对 `Logs/ready.json` 的 `DatabaseProvider`、`DatabaseIdentity`、`SaveVersion` 和 `PhysicalSchemaRevision`。同一 MariaDB 游戏库由一个运行实例持有写入权。真实连接配置保存在实例私有目录。 [迁移工具](Tools/StorageMigration/README.md) · [切换与回退](Docs/开发/MariaDB切换与回退.md)
 
 ## 开发构建
 
@@ -201,7 +198,7 @@ dotnet run --project Server/DfoServer -c Debug --no-build -- --packet-capture
 | 启动提示缺少建库 SQL | 完整复制发布目录，确认程序旁存在 `Sqlite/game_schema.sql` |
 | 数据库基线或版本不受支持 | 核对程序与数据是否匹配；保留不兼容的数据库原文件，另用独立目录建库 |
 | 发布包缺少 MySqlConnector 或 SQLite 原生库 | 使用对应平台的完整发布目录，并检查 `server-module.json` 的文件清单 |
-| MariaDB 启动时拒绝 schema 或写入锁 | 核对导入回执对应的 219/13 游戏库及正在运行的实例 |
+| MariaDB 启动时拒绝 schema 或写入锁 | 核对回执对应的 219/14 游戏库及正在运行的实例 |
 | 端口被占用或只能本机连接 | 核对进程、`--server-ip`、监听地址及两个 TCP 端口；参数示例见环境文档 |
 | 提示已有 `stop.request` | 确认旧实例已退出，再移除本实例 `Logs/stop.request` 后启动 |
 

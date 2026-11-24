@@ -4,7 +4,9 @@
 
 将冻结 SQLite 副本导出为有类型的数据包，经独立 MariaDB 运输 schema 回读，再恢复为全新 SQLite。`stage_only` 目标没有游戏业务约束，不能配置成游戏存储或作为正式切库依据。已审的游戏运行表另有隔离逆向恢复入口；不支持运行中迁移。
 
-`restore-game-schema --template <原SQLite导入包> --expected-template-sha <manifest.json的SHA256> --connection-file <私有JSON> --output <新目录>` 支持原包对应的 MariaDB 219/physical13（269 张业务表）与旧版 215/physical12（264 张业务表）隔离库。配置使用 `isolated-r95-migration`，连接串带明确数据库名。调用前先停游戏及其它写入者。工具取得与 Serve 相同的命名锁后，按只读一致快照重建全新的 SQLite，并逐表核对原行标识、所有值、结构约束和自增高水位。新库重开及完整性检查通过后生成 `reverse-receipt.json`。
+`restore-game-schema --template <原SQLite导入包> --expected-template-sha <manifest.json的SHA256> --connection-file <私有JSON> --output <新目录>` 支持原包对应的 MariaDB 219/physical13、219/physical14（269 张业务表）与旧版 215/physical12（264 张业务表）隔离库。配置使用 `isolated-r95-migration`，连接串带明确数据库名。调用前先停游戏及其它写入者。工具取得与 Serve 相同的命名锁后，按只读一致快照重建全新的 SQLite，并逐表核对原行标识、所有值、结构约束和自增高水位。新库重开及完整性检查通过后生成 `reverse-receipt.json`。
+
+`upgrade-game-schema --connection-file <私有JSON>` 将已验证的 MariaDB 219/physical13 升到 physical14。先停止游戏及其它写入者并备份，私有配置连接串须指定库名。工具取得 Serve 的命名锁，校验旧映射及接取 ID 的原始字节长度，再将活动主线任务接取索引替换为有界二进制 BTREE，保留全零 ID 可重复及其它 ID 按角色唯一的行为。工具在结构验证后更新物理版本，重复执行可验证已升级的库，或接续已完成 DDL 且还未更新版本的库。完成时输出 JSON 回执。
 
 从仓库根构建和运行：
 
@@ -74,6 +76,6 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 
 `DfoServer --selftest-guild-storage [私有JSON]`使用真实事务参与者验证公会共享状态，无配置跑SQLite及既有公会定向回归；Maria配置Purpose为`isolated-r95-guild-storage-tests`，只接受自有r95_progress_隔离库。参与者显式返回原提交判据，拒绝可能回滚部分写入，调用方不得因正常返回就无条件提交。该入口不监听游戏，不能用来装配完整Maria运行实例。
 
-`import-game-schema` 提供完整游戏库。SQLite 219 来源使用 physical13 和 269 张业务表。旧版 SQLite 215 来源使用 physical12 和 264 张业务表。当前 Serve 的 MariaDB 运行入口使用 219/physical13。工具保留源 sqlite_sequence 中各表历史高水位，逐值核对全部源列及 rowid。可空文本主键使用独立物理 rowid 和可空 UNIQUE 保留原唯一语义，野兽与团队在途记录保留原部分唯一约束。非唯一部分索引映为相同键的完整索引，查询条件保留。跨表引用的回执、订单、队伍与比赛文本键预算为 64 码点，超长值由严格 SQL 模式拒绝。
+`import-game-schema` 提供完整游戏库。SQLite 219 来源使用 physical14 和 269 张业务表。旧版 SQLite 215 来源使用 physical12 和 264 张业务表。当前 Serve 使用 219/physical14。工具保留源 sqlite_sequence 中各表历史高水位，逐值核对全部源列及 rowid。可空文本主键使用独立物理 rowid 和可空 UNIQUE 保留原唯一语义，野兽与团队在途记录保留原部分唯一约束。非唯一部分索引映为相同键的完整索引，查询条件保留。跨表引用的回执、订单、队伍与比赛文本键预算为 64 码点，超长值由严格 SQL 模式拒绝。
 
 完整静态候选只证明结构和数据搬迁，不能直接作为完整Maria游戏实例启动。`DfoServer --selftest-special-storage [私有JSON]`用于特殊公会副本、卷轴、退票及配额参与者，配置Purpose为`isolated-r95-special-storage-tests`，限定自有r95_progress_隔离库；不监听游戏，不写玩家源。

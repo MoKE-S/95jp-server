@@ -30,6 +30,14 @@ internal sealed record RuntimeDatabaseConfiguration(
     internal static bool IsMariaDbConfigured(string dataDirectory) =>
         Read(dataDirectory).Backend == RuntimeDatabaseProvider.MariaDb;
 
+    internal static RuntimeDatabaseConfiguration ReadForServe(string dataDirectory)
+    {
+        var value = Read(dataDirectory);
+        if (value.Backend != RuntimeDatabaseProvider.MariaDb)
+            throw new InvalidDataException("server-MariaDB 要求在 Data/database.json 配置 MariaDB");
+        return value;
+    }
+
     internal static RuntimeDatabaseConfiguration Read(string dataDirectory)
     {
         string path = Path.Combine(dataDirectory, FileName);
@@ -60,7 +68,7 @@ internal sealed record RuntimeDatabaseConfiguration(
             ? new SqliteAccountDatabase(Path.Combine(dataDirectory, "game.db"))
             : new MariaDbAccountDatabase(ConnectionString!, runtime: true);
         if (database is MariaDbAccountDatabase selectedMaria && !selectedMaria.IsFullGameSchema)
-            throw new InvalidDataException("MariaDB运行模式要求219/physical13完整游戏schema");
+            throw new InvalidDataException($"MariaDB运行模式要求219/physical{GameSchema219.PhysicalRevision}完整游戏schema");
         IDisposable? writer = database is MariaDbAccountDatabase maria ? maria.AcquireRuntimeWriterLease() : null;
         return new(database, Backend, Backend == RuntimeDatabaseProvider.Sqlite ? "game.db" : ((MariaDbAccountDatabase)database).Schema, writer);
     }

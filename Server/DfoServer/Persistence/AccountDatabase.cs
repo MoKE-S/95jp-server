@@ -72,8 +72,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
     internal int PhysicalRevision { get; }
     internal bool IsFullGameSchema { get; }
 
-    internal static string RuntimeWriterLockName(string schema) => "dfo95:" + Convert.ToHexStringLower(
-        SHA256.HashData(Encoding.UTF8.GetBytes(schema.ToLowerInvariant())))[..58];
+    internal static string RuntimeWriterLockName(string schema) => AccountSchemaDefinition.RuntimeWriterLockName(schema);
     internal override bool UsesUpdateReturning => false;
 
     internal MariaDbAccountDatabase(string selectedConnectionString, bool runtime = false)
@@ -128,6 +127,9 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
             bool verifiedGame = row.GetString(2) == RemainingGameSchema.Scope && row.GetString(3) == "progress_verified";
             bool current = verifiedGame && business == GameSchema219.BusinessVersion && row.GetInt32(0) == GameSchema219.PhysicalRevision &&
                 row.GetString(4) == GameSchema219.MappingSha256;
+            if (runtime && verifiedGame && business == GameSchema219.BusinessVersion &&
+                row.GetInt32(0) == GameSchema219.LegacyPhysicalRevision && row.GetString(4) == GameSchema219.LegacyMappingSha256)
+                throw new InvalidDataException("MariaDB 219/physical13 需停服后执行 upgrade-game-schema");
             bool all = current || verifiedGame && business == 215 && row.GetInt32(0) == RemainingGameSchema.PhysicalRevision &&
                 row.GetString(4) == RemainingGameSchema.MappingSha256;
             IsFullGameSchema = current;

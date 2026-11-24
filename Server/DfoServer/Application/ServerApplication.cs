@@ -214,6 +214,9 @@ public static class ServerApplication
                 options.ListenAddress, options.AdvertisedAddress, options.ChannelPort, options.GamePort, options.GmPort,
                 options.PvfPath, DatabaseConfiguration = Path.Combine(options.DataDirectory, RuntimeDatabaseConfiguration.FileName), options.LogDirectory,
                 PacketCapture = options.PacketCaptureDirectory ?? "disabled", options.DevelopmentDungeonEntryProbe, options.TeleportPotionGates });
+            var serveDatabaseConfiguration = command.Kind == ServerCommandKind.Serve
+                ? Load("Database configuration", () => RuntimeDatabaseConfiguration.ReadForServe(options.DataDirectory))
+                : null;
             using var pvf = Load("PVF archive", () => PvfArchive.Open(options.PvfPath));
 
             if (command.Kind == ServerCommandKind.InspectDungeon)
@@ -305,12 +308,11 @@ public static class ServerApplication
                 SaveImportGuard.RequireNoPending(options.DataDirectory);
                 return true;
             });
-            var databaseConfiguration = Load("Database configuration", () => RuntimeDatabaseConfiguration.Read(options.DataDirectory));
+            var databaseConfiguration = serveDatabaseConfiguration ??
+                Load("Database configuration", () => RuntimeDatabaseConfiguration.Read(options.DataDirectory));
             if (databaseConfiguration.Backend == RuntimeDatabaseProvider.MariaDb &&
                 command.Kind is ServerCommandKind.PrepareCharacter or ServerCommandKind.PrepareBookCharacter or ServerCommandKind.ImportCharacters)
                 throw new InvalidDataException("该离线数据库工具尚未接入MariaDB");
-            if (command.Kind == ServerCommandKind.Serve && databaseConfiguration.Backend == RuntimeDatabaseProvider.Sqlite)
-                SqliteDatabaseBootstrap.EnableRuntimePooling();
             using var database = Load("Database backend", () => databaseConfiguration.Open(options.DataDirectory));
             log?.Write("startup", new { Stage = "Database identity", State = "selected", Provider = database.Provider.ToString(),
                 Identity = database.Identity, BusinessVersion = database.BusinessVersion, PhysicalRevision = database.PhysicalRevision });

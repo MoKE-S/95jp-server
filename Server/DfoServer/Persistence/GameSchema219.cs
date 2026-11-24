@@ -6,9 +6,28 @@ namespace DfoServer.Persistence;
 internal static class GameSchema219
 {
     internal const int BusinessVersion = 219;
-    internal const int PhysicalRevision = 13;
+    internal const int LegacyPhysicalRevision = 13;
+    internal const int PhysicalRevision = 14;
     internal const int BusinessTableCount = 269;
     internal const string DazzlementProgress = "character_dazzlement_tower_progress";
+    internal const string ActiveQuests = "character_active_main_quests";
+    internal const string AcceptanceIndex = "character_active_quest_acceptance";
+    internal const string AcceptanceLengthConstraint = "ck_r95_active_quest_acceptance_length";
+    internal const string AcceptanceLength = "OCTET_LENGTH(acceptance_id)=32";
+    internal const string AcceptanceKey = "__r95_acceptance VARBINARY(32) GENERATED ALWAYS AS " +
+        "(NULLIF(CAST(acceptance_id AS BINARY),CAST('00000000000000000000000000000000' AS BINARY))) PERSISTENT";
+    internal const string AcceptanceUnique = "UNIQUE KEY " + AcceptanceIndex + "(character_id,__r95_acceptance) USING BTREE";
+    internal const string AcceptanceCheck = "CONSTRAINT " + AcceptanceLengthConstraint + " CHECK(" + AcceptanceLength + ")";
+
+    // 旧 profile 继续使用自身 DDL 和指纹。
+    static string CreateActiveQuests => CharacterProgressSchema.CreateActive
+        .Replace("__r95_acceptance LONGBLOB", "__r95_acceptance VARBINARY(32)", StringComparison.Ordinal)
+        .Replace("UNIQUE KEY " + AcceptanceIndex + "(character_id,__r95_acceptance)",
+            AcceptanceUnique + ",\n  " + AcceptanceCheck, StringComparison.Ordinal);
+
+    internal static IEnumerable<string> Tables => RemainingGameSchema.Tables
+        .Select(ddl => ddl.StartsWith("CREATE TABLE " + ActiveQuests + "(", StringComparison.Ordinal) ? CreateActiveQuests : ddl)
+        .Concat(Sources.Select(row => row.Ddl));
 
     internal static readonly (string Name, string Sha, string Columns, int ForeignKeys, int Indexes, string Ddl)[] Sources =
     [
@@ -81,6 +100,7 @@ internal static class GameSchema219
             """)
     ];
 
-    internal static string MappingSha256 => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(
-        RemainingGameSchema.MappingSha256 + "\n" + string.Join("\n", Sources.Select(row => row.Ddl)))));
+    internal static string LegacyMappingSha256 => Fingerprint(RemainingGameSchema.MappingSha256 + "\n" + string.Join("\n", Sources.Select(row => row.Ddl)));
+    internal static string MappingSha256 => Fingerprint(LegacyMappingSha256 + "\n" + CreateActiveQuests);
+    static string Fingerprint(string definition) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(definition)));
 }
