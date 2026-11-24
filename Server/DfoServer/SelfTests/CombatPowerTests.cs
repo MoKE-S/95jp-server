@@ -163,6 +163,11 @@ internal static class CombatPowerTests
         string max = Body(MachineCharacterScorePackets.BuildCombat(Nonce, ushort.MaxValue, long.MaxValue, "complete", int.MaxValue,
             int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue, int.MaxValue, 9, 10000));
         That(max.Split('|').Length == 15 && max.Length <= 600, "v2最大字段在600字节内");
+        string detailed = Body(MachineCharacterScorePackets.BuildCombat("95c502d1" + Nonce[8..], 42, 7,
+            "complete", 100, 50, 900, 300, 800, 700, 1, 1200,
+            new CombatPowerBreakdown(200, 100, 500, 300, 600, 400), "A", 95));
+        That(detailed == "2d|95c502d189abcdef0123456789abcdef|42|7|cp-official|v1|complete|100|50|900|200|500|600|1|1200|100|300|400|4100|95",
+            "2d把黄追、爆追和技能攻单独编码，基础15字段仍保持原合同");
         void Reject(Action action) { bool ok = false; try { action(); } catch (InvalidDataException) { ok = true; } That(ok, "v2无效字段拒绝"); }
         Reject(() => MachineCharacterScorePackets.BuildCombat("bad", 1, 0, "complete", 0, 0, 0, 0, 0, 0, 0, 1));
         Reject(() => MachineCharacterScorePackets.BuildCombat(Nonce, 1, 0, "unrated", 0, 0, 0, 0, 0, 0, 0, 1));

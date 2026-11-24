@@ -37,6 +37,7 @@ internal static class CharacterScoreProjection
             if (!score.Partial) throw new InvalidDataException("完整评分缺少收集箱期限", error);
         }
         bool truncated = false;
+        byte[]? detailBody = null;
         byte[] body;
         if (machineNonce is null) body = CharacterScorePackets.Body(capture.Character.Name, score, out truncated);
         else
@@ -66,14 +67,21 @@ internal static class CharacterScoreProjection
                 body = MachineCharacterScorePackets.BuildCombat(machineNonce, power.CharacterId, power.CharacterRevision,
                     power.Partial ? "partial" : "complete", power.Total, power.BaseScore, power.WhiteBp, power.YellowBp,
                     power.CritDamageBp, power.EquipmentBp, power.Grade, ttl);
+                if (power.Breakdown is { } details &&
+                    machineNonce.StartsWith(MachineCharacterScorePackets.CombatDetailsNoncePrefix, StringComparison.Ordinal))
+                    detailBody = MachineCharacterScorePackets.BuildCombat(machineNonce, power.CharacterId, power.CharacterRevision,
+                        power.Partial ? "partial" : "complete", power.Total, power.BaseScore, power.WhiteBp, power.YellowBp,
+                        power.CritDamageBp, power.EquipmentBp, power.Grade, ttl, details, power.Profession, snapshot.Level);
             }
         }
         string status = session.CharacterScoreNoticeStatus(capture, deadline);
         if (status == "ready")
         {
-            bool queued = send((ushort)NotiPacketType.AAS_TIPS, body, "character_score_notice",
-                () => session.CharacterScoreNoticeStatus(capture, deadline) == "ready");
-            status = queued ? "queued" : "queue_rejected";
+            bool Current() => session.CharacterScoreNoticeStatus(capture, deadline) == "ready";
+            bool detailQueued = detailBody is not null &&
+                send((ushort)NotiPacketType.AAS_TIPS, detailBody, "character_score_notice", Current);
+            bool queued = send((ushort)NotiPacketType.AAS_TIPS, body, "character_score_notice", Current);
+            status = queued || detailQueued ? "queued" : "queue_rejected";
         }
         return new(status, false, score.CharacterId, score.CharacterRevision, score.Profile, score.Score,
             score.Status, score.ScoreCapped, deadline, truncated,

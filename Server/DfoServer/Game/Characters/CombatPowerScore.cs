@@ -5,6 +5,9 @@ using DfoServer.GameWorld.Items;
 
 namespace DfoServer.Game.Characters;
 
+internal readonly record struct CombatPowerBreakdown(int YellowBp, int YellowExtraBp, int CritDamageBp,
+    int CritExtraBp, int EquipmentBp, int SkillAttackBp);
+
 // 官方「我的战斗力值」乘区模型的本服实现（cp-official/v1）。规格与假设见 Docs/模块/官方战斗力.md。
 // 战斗力 = 基础属性分 × (1+白字) × (1+黄字) × (1+爆伤) × (1+装备)。
 internal sealed record CombatPowerResult(ushort CharacterId, long CharacterRevision, long ObservedAt, bool Partial,
@@ -12,6 +15,8 @@ internal sealed record CombatPowerResult(ushort CharacterId, long CharacterRevis
     int MainStat, int Attack, int CritRate, int Element, ImmutableArray<string> Notes)
 {
     public string GradeName => CombatPowerScore.GradeNames[Grade];
+    public CombatPowerBreakdown? Breakdown { get; init; }
+    public string Profession { get; init; } = "";
 }
 
 internal static class CombatPowerScore
@@ -195,7 +200,11 @@ internal static class CombatPowerScore
         int totalValue = Clamp(total);
         return new(snapshot.Equipment.CharacterId, snapshot.Equipment.CharacterRevision, observed, partial, totalValue,
             Clamp(baseScore), Clamp(white * 100), Clamp(yellow * 100), Clamp(critDamage * 100), Clamp(equipment * 100),
-            GradeOf(totalValue), Clamp(main), Clamp(attack), Clamp(crit), Clamp(bestElement), notes.ToImmutable());
+            GradeOf(totalValue), Clamp(main), Clamp(attack), Clamp(crit), Clamp(bestElement), notes.ToImmutable())
+        {
+            Breakdown = new(Clamp(yellowMax * 100), Clamp(yellowAdd * 100), Clamp(critMax * 100),
+                Clamp(critAdd * 100), Clamp(equipmentBp + allAttack * 100), Clamp((skillAttack - 1) * 10000))
+        };
 
         static (string Stat, string Mode, string Element, double Value) EffectKey(CombatEffectRow row) =>
             (row.Stat, row.Mode, row.Element, row.Value);

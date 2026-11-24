@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text;
+using DfoServer.Game.Characters;
 
 namespace DfoServer.Network.Builders;
 
@@ -7,6 +9,7 @@ internal static class MachineCharacterScorePackets
 {
     internal const string Title = "CP_SCORE/1";
     internal const string CombatTitle = "CP_SCORE/2";
+    internal const string CombatDetailsNoncePrefix = "95c502d1";
     internal static bool Nonce(string value) => value.Length == 32 && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
     static bool Token(string value, int maximum) => value.Length is > 0 && value.Length <= maximum &&
         value.All(c => c is >= 'A' and <= 'Z' or >= 'a' and <= 'z' or >= '0' and <= '9' or '.' or '_' or '/' or '-');
@@ -30,15 +33,26 @@ internal static class MachineCharacterScorePackets
     // 版本2：官方风格战斗力乘区；百分比字段为基点（1% = 100），grade 为 0..9 段位序号。
     // 2|nonce|charId|rev|cp-official|v1|status|total|base|white_bp|yellow_bp|crit_bp|equip_bp|grade|ttl
     internal static byte[] BuildCombat(string nonce, ushort characterId, long revision, string status, int total, int baseScore,
-        int whiteBp, int yellowBp, int critBp, int equipBp, int grade, int ttlMs)
+        int whiteBp, int yellowBp, int critBp, int equipBp, int grade, int ttlMs,
+        CombatPowerBreakdown? breakdown = null, string profession = "", byte level = 0)
     {
         if (!Nonce(nonce) || revision < 0 || ttlMs is < 1 or > 10000 || status is not ("complete" or "partial") ||
             total < 0 || baseScore < 0 || whiteBp < 0 || yellowBp < 0 || critBp < 0 || equipBp < 0 || grade is < 0 or > 9)
             throw new InvalidDataException("机器战斗力字段不满足版本2合同");
         string I(long v) => v.ToString(CultureInfo.InvariantCulture);
-        string text = string.Join('|', "2", nonce, I(characterId), I(revision), Game.Characters.CombatPowerScore.Profile,
-            Game.Characters.CombatPowerScore.Version, status, I(total), I(baseScore), I(whiteBp), I(yellowBp), I(critBp), I(equipBp),
-            I(grade), I(ttlMs));
+        string text = string.Join('|', breakdown is null ? "2" : "2d", nonce, I(characterId), I(revision), CombatPowerScore.Profile,
+            CombatPowerScore.Version, status, I(total), I(baseScore), I(whiteBp), I(breakdown?.YellowBp ?? yellowBp),
+            I(breakdown?.CritDamageBp ?? critBp), I(breakdown?.EquipmentBp ?? equipBp), I(grade), I(ttlMs));
+        if (breakdown is { } details)
+        {
+            if (details.YellowBp < 0 || details.YellowExtraBp < 0 || details.CritDamageBp < 0 ||
+                details.CritExtraBp < 0 || details.EquipmentBp < 0 || details.SkillAttackBp < 0)
+                throw new InvalidDataException("机器战斗力明细存在负值");
+            string name = profession.Length is > 0 and <= 24 && level > 0 &&
+                !profession.Any(c => char.IsControl(c) || char.IsSurrogate(c))
+                ? Convert.ToHexString(Encoding.Unicode.GetBytes(profession)) : "-";
+            text = string.Join('|', text, I(details.YellowExtraBp), I(details.CritExtraBp), I(details.SkillAttackBp), name, I(level));
+        }
         if (text.Length > ServerNoticePackets.BodyMaxBytes) throw new InvalidDataException("机器战斗力帧超限");
         var body = ServerNoticePackets.Build(CombatTitle, text, out bool truncated);
         if (truncated) throw new InvalidDataException("机器战斗力帧不得截断");
