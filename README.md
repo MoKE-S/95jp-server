@@ -39,11 +39,25 @@ Copyright (C) 2026 deadbeef7799 and contributors.
 
 ## 快速构建可运行包
 
+SQLite 服务端分支可直接检出。
+
+```bash
+git clone --single-branch --branch server-master-sqlite https://gitee.com/night-dance-z/95-server.git
+cd 95-server
+```
+
 ### 1. 准备构建环境
 
 安装 [.NET 10 SDK](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)，在终端执行 `dotnet --list-sdks`，确认存在 `10.0.x`。构建需要 SDK，仅安装 Runtime 不够；编辑器不限，不要求安装 Visual Studio。
 
-首次构建需要可访问的 NuGet 源，依赖会自动还原。**编译和发布不需要客户端或 PVF**；运行服务端和资源相关测试时才需要自行准备 `Script.pvf`。服务端使用 SQLite，不需要另装数据库服务。构建、自测和 TCP 回归不依赖 Python。
+本分支携带服务端依赖的 NuGet 原包，包括 SQLite 托管组件和平台原生库。锁定文件记录直接及传递依赖的版本与内容哈希。下列命令仅从仓库内的源还原。
+
+```bash
+dotnet restore ServerS5A9.sln --configfile Tools/ServerDll/NuGet.Offline.Config --locked-mode -p:NuGetAudit=false
+dotnet build ServerS5A9.sln -c Release --no-restore
+```
+
+普通联网构建可使用 `dotnet build ServerS5A9.sln -c Release`，由 NuGet 自动还原并检查依赖公告。离线还原跳过在线公告查询。运行游戏服务和资源相关测试时，自行准备匹配客户端的 `Script.pvf`。SQLite 随发布包提供。远程 GM 和启动器各有独立的构建入口。[依赖锁](Server/DfoServer/packages.lock.json) · [第三方许可](THIRD-PARTY-NOTICES.md) · [远程 GM 构建](Tools/RemoteGm/README.md)
 
 ### 2. 发布目标平台的程序
 
@@ -54,6 +68,7 @@ pwsh -NoProfile -File Tools/Build-Server.ps1
 # 使用新的隔离输出目录，构建不修改运行目录或玩家数据
 pwsh -NoProfile -File Tools/Build-Server.ps1 -OutputDirectory dist/server-dll-1 -Version v1.0.0 -Zip
 # 其他平台按需指定 -Runtime linux-x64、linux-arm64、osx-x64 或 osx-arm64
+pwsh -NoProfile -File Tools/Build-Server.ps1 -Runtime linux-x64 -Offline -OutputDirectory dist/linux-x64
 ```
 
 默认输出 `build/server-dll/`，包含 `DfoServer.dll`、`PvfLib.dll`、依赖、运行时配置、启动脚本、许可和 `server-module.json`。输出目录必须不存在，避免混入旧程序；重新构建选新目录。没有客户端、PVF、数据库、日志或个人配置。原 `build-single-server.bat` 兼容入口也改为构建 DLL 包。

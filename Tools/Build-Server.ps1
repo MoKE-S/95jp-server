@@ -5,7 +5,8 @@ param(
     [string]$Version = '',
     [ValidateSet('win-x64','linux-x64','linux-arm64','osx-x64','osx-arm64')][string]$Runtime = 'win-x64',
     [Alias('PackageVersion')][string]$PackageVersionAlias = '',
-    [switch]$Zip
+    [switch]$Zip,
+    [switch]$Offline
 )
 $ErrorActionPreference = 'Stop'
 $moduleRepository = Split-Path -Parent $PSScriptRoot
@@ -20,8 +21,13 @@ if (Test-Path -LiteralPath $moduleOutput) { throw 'Output directory must not alr
 $moduleModified = [bool]@(& git -C $moduleRepository status --porcelain --untracked-files=normal)
 if ($LASTEXITCODE -ne 0) { throw 'Unable to inspect source state.' }
 if ($Version -notmatch '^[a-zA-Z0-9][a-zA-Z0-9.+-]{0,79}$') { throw 'Invalid module version.' }
+$restoreOptions = @()
+if ($Offline) {
+    $offlineConfig = Join-Path $PSScriptRoot 'ServerDll/NuGet.Offline.Config'
+    $restoreOptions = @("-p:RestoreConfigFile=$offlineConfig", '-p:RestoreLockedMode=true', '-p:NuGetAudit=false')
+}
 & dotnet publish (Join-Path $moduleRepository 'Server/DfoServer/DfoServer.csproj') -c Release -r $Runtime `
-    --self-contained false -p:ServerDllPackage=true -p:UseAppHost=false -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -o $moduleOutput
+    --self-contained false -p:ServerDllPackage=true -p:UseAppHost=false -p:PublishSingleFile=false -p:DebugType=none -p:DebugSymbols=false -o $moduleOutput @restoreOptions
 if ($LASTEXITCODE -ne 0) { throw 'Server module publish failed.' }
 foreach ($moduleNotice in @('LICENSE','THIRD-PARTY-NOTICES.md','THIRD-PARTY.md')) {
     Copy-Item -LiteralPath (Join-Path $moduleRepository $moduleNotice) -Destination $moduleOutput
