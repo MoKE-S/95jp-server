@@ -255,7 +255,10 @@ internal static class AdventurePackets
         for (int i = 0; i < count; i++)
         {
             for (int slot = 0; slot < WeeklyDungeonPolicy.SlotCount; slot++)
+            {
                 U32(block, slot * 4, unchecked((uint)selected[i].UsedAt(slot)));
+                U32(block, 0x24 + slot * 4, checked((uint)selected[i].DailyUsedAt(slot)));
+            }
             byte[] bytes = Prefix(selected[i].Name, ServerCharacterNameMaxBytes);
             writer.Write(checked((uint)bytes.Length)); writer.Write(bytes); writer.Write(block);
         }

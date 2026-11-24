@@ -104,6 +104,28 @@ internal static class PeripheralStorageTests
         TestCheck.That(initial.State.LoginStreakDays == 1 && initial.Members.Length == 2, "冒险团初始化保存真实登录日与本账号名册");
         Write(owner, (DbConnection db, DbTransaction tx, out bool commit) => repository.InitializeAdventureInTransaction(db, tx, out commit, owner, catalog, now));
         TestCheck.That(Adventure(owner, now).State.Revision == initial.State.Revision && Query((db, tx) => repository.ReadAdventureWeeklyRosterInTransaction(db, tx, owner, 1)).Length == 2, "同日初始化零变化，周名册读取不加载外账号");
+        var period = DfoServer.Game.Dungeons.DungeonIncountPolicy.Period(now, 4);
+        void SeedIncount(AccountOwners.Lease lease, ushort id, bool extra) => Write(lease, (DbConnection db, DbTransaction tx, out bool commit) =>
+        {
+            using var command = db.CreateCommand(); command.Transaction = tx;
+            command.CommandText = extra
+                ? "INSERT INTO character_dungeon_incount_extra(character_id,account,dungeon,day,daily_extra,week,weekly_extra) VALUES(@id,@account,291100320,@day,1,@week,2)"
+                : "INSERT INTO character_dungeon_incount(character_id,account,dungeon,day,daily_used,week,weekly_used) VALUES(@id,@account,291100320,@day,2,@week,4)";
+            AccountDatabase.Bind(command, "@id", id);
+            AccountDatabase.Bind(command, "@account", storage.AccountValue(lease.Account));
+            AccountDatabase.Bind(command, "@day", period.Day);
+            AccountDatabase.Bind(command, "@week", period.Week);
+            commit = true;
+            return command.ExecuteNonQuery();
+        });
+        SeedIncount(owner, first.Id, false);
+        SeedIncount(owner, first.Id, true);
+        SeedIncount(other, foreign.Id, false);
+        var runtimeRoster = new CharacterRepository(storage).ReadAdventureWeeklyRoster(owner, now, null, null);
+        TestCheck.That(runtimeRoster.Select(row => row.Id).SequenceEqual(new uint[] { first.Id, second.Id })
+            && runtimeRoster[0].DailyUsedAt(3) == 1 && runtimeRoster[0].UsedAt(3) == 2
+            && runtimeRoster[1].DailyUsedAt(3) == 0 && runtimeRoster[1].UsedAt(3) == 0,
+            "正式周常名册按账号隔离并扣除对应日周加次数");
         Write(owner, (DbConnection db, DbTransaction tx, out bool commit) => repository.WriteAdventureWeeklyConfigInTransaction(db, tx, out commit, owner, [4, 3, 2, 1, 0]));
         TestCheck.That(Query((db, tx) => repository.ReadAdventureWeeklyConfigInTransaction(db, tx, owner)).SequenceEqual(new byte[] { 4, 3, 2, 1, 0 }), "冒险团5字节配置独立保存");
         var naming = new AdventureNameService(catalog, _ => null); string name = prefix + "Group";

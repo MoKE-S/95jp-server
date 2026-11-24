@@ -7,7 +7,9 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.Adventure;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
+using DfoServer.Game.Raids;
 using DfoServer.GameWorld.Adventure;
+using DfoServer.GameWorld.Dungeons;
 using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
@@ -79,6 +81,100 @@ internal sealed partial class CharacterRepository
         for (int slot = 0; slot < row.Length; slot++) if (WeeklyDungeonPolicy.Mapped(slot)) row[slot] = 0;
         return row;
     }
+
+    public ImmutableArray<AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(AccountOwners.Lease owner, DateTimeOffset now,
+        DungeonIncountCatalog? incounts, RaidWeeklyCycle? lukeCycle) => owner.Execute(() =>
+    {
+        using var db = database.Open();
+        using var tx = AccountDatabase.ReadSnapshot(db);
+        using var query = db.CreateCommand();
+        query.Transaction = tx;
+        DirectoryBind(query, "@account", DirectoryText(db, owner.Account));
+        query.CommandText = """
+            SELECT id,name,level,job,grow_type FROM characters c WHERE c.account=@account
+              AND NOT EXISTS(SELECT 1 FROM account_pvp_private_characters p WHERE p.character_id=c.id)
+            ORDER BY slot,id
+            """;
+        var characters = new List<(ushort Id, string Name, ushort Level, byte Job, byte Grow)>();
+        using (var reader = query.ExecuteReader())
+            while (reader.Read())
+                characters.Add((checked((ushort)reader.GetInt64(0)), DirectoryName(reader, 1), checked((ushort)reader.GetInt32(2)),
+                    checked((byte)reader.GetInt32(3)), checked((byte)reader.GetInt32(4))));
+        if (characters.Count == 0) return [];
+        var usage = characters.ToDictionary(row => row.Id, _ => (Week: EmptyWeeklyUsage(), Day: new int[WeeklyDungeonPolicy.SlotCount]));
+        var periods = RaidClearCounts.Periods(now, lukeCycle);
+        DirectoryBind(query, "@dayStart", periods[3].DayStart);
+        DirectoryBind(query, "@lukeWeek", periods[1].Week);
+        DirectoryBind(query, "@fiendWeek", periods[2].Week);
+        DirectoryBind(query, "@preyWeek", periods[3].Week);
+        query.CommandText = """
+            SELECT r.character_id,r.raid_type,
+              SUM(CASE WHEN COALESCE(r.phase1_anchor,r.phase0_anchor)>=@dayStart
+                AND COALESCE(r.phase1_anchor,r.phase0_anchor)<@dayStart+86400 THEN 1 ELSE 0 END),
+              SUM(CASE WHEN r.clear_week=CASE r.raid_type
+                WHEN 1 THEN @lukeWeek WHEN 2 THEN @fiendWeek ELSE @preyWeek END THEN 1 ELSE 0 END)
+            FROM character_raid_runs r WHERE r.account=@account AND r.state=2 AND r.raid_type IN (1,2,3)
+              AND r.entry_epoch=COALESCE((SELECT q.entry_epoch FROM account_raid_quota_epochs q
+                WHERE q.account=r.account AND q.raid_type=r.raid_type),0)
+              AND (r.clear_week=CASE r.raid_type WHEN 1 THEN @lukeWeek WHEN 2 THEN @fiendWeek ELSE @preyWeek END
+                OR COALESCE(r.phase1_anchor,r.phase0_anchor)>=@dayStart)
+            GROUP BY r.character_id,r.raid_type
+            """;
+        using (var reader = query.ExecuteReader())
+            while (reader.Read())
+                if (usage.TryGetValue(checked((ushort)reader.GetInt64(0)), out var row))
+                {
+                    int slot = 3 - reader.GetInt32(1);
+                    row.Day[slot] = checked(Convert.ToInt32(reader.GetValue(2)));
+                    row.Week[slot] = checked(Convert.ToInt32(reader.GetValue(3)));
+                }
+
+        var tracked = new Dictionary<int, (int Slot, int Reset)>
+        {
+            [291100320] = (3, 4), [8523] = (4, 1), [5428] = (7, 4), [8500] = (8, 4)
+        };
+        query.CommandText = """
+            SELECT k.character_id,k.dungeon,COALESCE(c.day,0),COALESCE(c.daily_used,0),
+                COALESCE(c.week,0),COALESCE(c.weekly_used,0),COALESCE(e.day,0),COALESCE(e.daily_extra,0),
+                COALESCE(e.week,0),COALESCE(e.weekly_extra,0)
+            FROM (SELECT character_id,dungeon FROM character_dungeon_incount WHERE account=@account
+                AND dungeon IN (291100320,8523,5428,8500)
+                UNION SELECT character_id,dungeon FROM character_dungeon_incount_extra WHERE account=@account
+                AND dungeon IN (291100320,8523,5428,8500)) k
+            LEFT JOIN character_dungeon_incount c ON c.character_id=k.character_id AND c.account=@account AND c.dungeon=k.dungeon
+            LEFT JOIN character_dungeon_incount_extra e ON e.character_id=k.character_id AND e.account=@account AND e.dungeon=k.dungeon
+            """;
+        using (var reader = query.ExecuteReader())
+            while (reader.Read())
+            {
+                if (!usage.TryGetValue(checked((ushort)reader.GetInt64(0)), out var row)) continue;
+                int dungeon = reader.GetInt32(1);
+                var (slot, fallback) = tracked[dungeon];
+                var period = DungeonIncountPolicy.Period(now, incounts?.WeeklyResetDay(dungeon) ?? fallback);
+                row.Day[slot] = Math.Max(0, CountAt(2, period.Day) - CountAt(6, period.Day));
+                row.Week[slot] = Math.Max(0, CountAt(4, period.Week) - CountAt(8, period.Week));
+                int CountAt(int at, int key) => reader.GetInt32(at) == key ? reader.GetInt32(at + 1) : 0;
+            }
+
+        var tower = DazzlementTowerAdmission.At(now);
+        DirectoryBind(query, "@towerWeek", tower.Week);
+        DirectoryBind(query, "@towerDay", tower.Day);
+        query.CommandText = """
+            SELECT character_id,cleared_floors,0 FROM character_dazzlement_tower_progress WHERE account=@account AND week=@towerWeek
+            UNION ALL
+            SELECT character_id,0,1 FROM account_dazzlement_tower_bindings
+              WHERE account=@account AND week=@towerWeek AND last_entry_day >= @towerDay AND character_id IS NOT NULL
+            """;
+        using (var reader = query.ExecuteReader())
+            while (reader.Read())
+                if (usage.TryGetValue(checked((ushort)reader.GetInt64(0)), out var row))
+                {
+                    row.Week[6] = Math.Max(row.Week[6], reader.GetInt32(1));
+                    row.Day[6] = Math.Max(row.Day[6], reader.GetInt32(2));
+                }
+        return characters.Select(row => new AdventureWeeklyCharacter(row.Id, row.Name, row.Level, row.Job, row.Grow,
+            ImmutableArray.Create(usage[row.Id].Week), ImmutableArray.Create(usage[row.Id].Day))).ToImmutableArray();
+    });
 
     public ImmutableArray<byte> ReadAdventureWeeklyConfig(AccountOwners.Lease owner) => owner.Execute(() =>
     {

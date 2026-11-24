@@ -72,6 +72,9 @@ internal sealed partial class CharacterRepository
             while (raidReader.Read())
                 if (raidReader.GetInt32(0) is >= 0 and < 4) raids.Add(new(raidReader.GetInt32(0), raidReader.GetInt32(1), raidReader.GetInt32(2)));
         }
-        return new SelectionContentsState(level, usage, despair, grief, counts.ToImmutable(), raids.ToImmutable(), ReadDazzlementTower(db, tx, owner.Account));
+        return new SelectionContentsState(level, usage, despair, grief, counts.ToImmutable(), raids.ToImmutable(), ReadDazzlementTower(db, tx, owner.Account))
+        {
+            DazzlementProgress = expected is null ? null : ReadDazzlementProgress(db, tx, owner.Account, expected.Id)
+        };
     });
 }

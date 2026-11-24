@@ -7,9 +7,11 @@ namespace DfoServer.Game.Session;
 
 internal sealed partial class GameSession
 {
-    // 718名册与719次数共用：本周按周四06:00边界计算；选角期与已就绪角色都可查询，不改变会话阶段。
+    internal DfoServer.Game.Raids.RaidWeeklyCycle? AdventureWeeklyLukeCycle { get; set; }
+
+    // 718和719共用各玩法真实日周周期与结算账本。
     public ImmutableArray<AdventureWeeklyCharacter> ReadAdventureWeeklyRoster() =>
-        repository.ReadAdventureWeeklyRoster(owner, WeeklyDungeonPolicy.WeekKey((timeProvider ?? TimeProvider.System).GetUtcNow()));
+        repository.ReadAdventureWeeklyRoster(owner, (timeProvider ?? TimeProvider.System).GetUtcNow(), incounts, AdventureWeeklyLukeCycle);
     public ImmutableArray<byte> ReadAdventureWeeklyConfig() => repository.ReadAdventureWeeklyConfig(owner);
 
     // 每周地下城配置是账号级排列，保存后不推进冒险团信息包，也不重建Actor。

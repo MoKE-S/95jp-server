@@ -747,6 +747,8 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     public async Task ReturnFromFormalDungeonAsync(GameConnectionContext context, TownTravelReceipt receipt, string action)
     {
         bool CanSend() => context.Session.CanPublishTravel(receipt);
+        bool SceneCurrent() => context.Owner.IsCurrent && context.Owner.Generation == receipt.Generation &&
+            context.Session.MatchesSelection(receipt.SelectionEpoch, receipt.Character.Id);
         if (CanSend()) GuildDungeonPartyBuffProjection.Post(context, clear: true);
         await context.Notify(NotiPacketType.USER_STATE, TownPackets.ActorState(receipt.Character.Id), "formal_return_town_state", CanSend);
         // 返城重建Actor后补发网吧特权buff；副本内的buff栏不会保留系统buff。
@@ -761,7 +763,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             void SceneWritten()
             {
                 var latest = raid.Battle.View;
-                bool Current() => CanSend() && raid.Actor.IsCurrent &&
+                bool Current() => SceneCurrent() && raid.Actor.IsCurrent &&
                     ReferenceEquals(context.Session.CurrentRaidBattle(raid.Actor), raid.Battle) &&
                     latest.Phase == raid.View.Phase && !latest.PhaseExpired && !latest.ClockFaulted &&
                     context.Session.CanPublishRaidBattle(raid.Actor, latest);
@@ -769,14 +771,19 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
                     // 只排当前已提交演出；完整Notice含资格查询，不能在发送泵回调中执行。
                     RaidCombatProjection.PostState(context, latest, raid.Actor, Current, "raid_return_state");
             }
-            if (!context.Sender.TryPost(0, (ushort)NotiPacketType.AREA_USERS, TownPackets.Transition(receipt.Character),
-                action, CanSend, afterWritten: SceneWritten))
+            byte[] transition = TownPackets.Transition(receipt.Character);
+            bool? queued = context.Owner.Execute<bool?>(() => CanSend()
+                ? context.Sender.TryPost(0, (ushort)NotiPacketType.AREA_USERS, transition,
+                    action, SceneCurrent, afterWritten: SceneWritten)
+                : null);
+            if (queued is null) return;
+            if (queued == false)
                 throw new IOException("Raid return scene queue unavailable");
             // 42在排队发布里会跳过Drain，24的写后回调因此落在ACK 1278之后。引导奖励须把601紧跟24入队，探针才能在屏障内看到演出。
             if (raid.Battle.PreyGuide)
             {
                 var follow = raid.Battle.View;
-                bool Follow() => CanSend() && raid.Actor.IsCurrent &&
+                bool Follow() => SceneCurrent() && raid.Actor.IsCurrent &&
                     ReferenceEquals(context.Session.CurrentRaidBattle(raid.Actor), raid.Battle) &&
                     follow.State == Game.Raids.AntonRaidBattleState.Reward && follow.Phase == raid.View.Phase &&
                     !follow.PhaseExpired && !follow.ClockFaulted && context.Session.CanPublishRaidBattle(raid.Actor, follow);
@@ -799,7 +806,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         Join(context, CanSend);
         // 先安装城镇场景，再启动本阶段演出，避免24重建场景清掉刚收到的601/587。
         if (receipt.RaidBattleChange is not null && CanSend()) context.Session.PublishRaidCombat();
-        RaidCombatProjection.RestoreStatusForScene(context, CanSend);
+        RaidCombatProjection.RestoreStatusForScene(context, SceneCurrent);
     }
 
     internal static async Task PublishExitEnterCountsAsync(GameConnectionContext context,

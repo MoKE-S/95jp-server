@@ -15,7 +15,10 @@ internal readonly record struct SelectionIncount(int Dungeon, DungeonIncountPeri
 internal readonly record struct SelectionRaidClear(int Kind, int Week, int Count);
 internal sealed record SelectionContentsState(int AdventureLevel, DungeonSpecialEntryUsage DespairUsage,
     DungeonDespairProgress Despair, GriefTowerEntryState Grief, ImmutableArray<SelectionIncount> Incounts,
-    ImmutableArray<SelectionRaidClear> RaidClears, DazzlementTowerState Dazzlement);
+    ImmutableArray<SelectionRaidClear> RaidClears, DazzlementTowerState Dazzlement)
+{
+    public DazzlementWeeklyProgress? DazzlementProgress { get; init; }
+}
 
 internal sealed record SelectionTowerCounts(int DespairRemaining, int DespairMaximum, int GriefRemaining, int GriefMaximum);
 internal sealed record SelectionContents(int DespairUsed, int DespairFloor, int DimensionUsed,
@@ -24,7 +27,7 @@ internal sealed record SelectionContents(int DespairUsed, int DespairFloor, int 
 
 internal sealed class SelectionContentsRules(TowerOfDespairCatalog despair, GriefTowerCatalog grief,
     DungeonIncountCatalog incounts, EvildomWarCatalog? war, RaidWeeklyCycle? lukeCycle = null,
-    AdventureCatalog? adventure = null)
+    AdventureCatalog? adventure = null, DazzlementTowerCatalog? dazzlement = null)
 {
     public SelectionTowerCounts Towers(SelectionContentsState state)
     {
@@ -51,7 +54,9 @@ internal sealed class SelectionContentsRules(TowerOfDespairCatalog despair, Grie
                 state.RaidClears.Where(row => row.Kind == kind && row.Week ==
                     RaidClearCounts.Week((byte)kind, now, lukeCycle))
                     .Sum(row => row.Count))],
-            Remaining(400000016), Remaining(291100320), state.Dazzlement.UsedToday(character, DazzlementTowerAdmission.At(now)),
+            Remaining(400000016), Remaining(291100320),
+            state.DazzlementProgress is { } progress && progress.Week == DazzlementTowerAdmission.At(now).Week
+                ? Math.Clamp((int)progress.ClearedFloors, 0, dazzlement?.MaxLayer ?? 7) : 0,
             Remaining(8523), war is null ? 0 : Remaining(war.IncountDungeon, war.WeeklyLimit), Remaining(8500));
 
         DungeonIncountUsage Usage(int key)

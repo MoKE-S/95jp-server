@@ -851,7 +851,7 @@ internal static class ServerRuntime
         }
         var selectionContents = incounts is null ? null : new SelectionContentsProjection(
             new Game.Characters.SelectionContentsRules(dungeonCatalog.Despair, dungeonCatalog.GriefTower, incounts,
-                warCatalog, lukeStartPolicy?.Completion?.Cycle));
+                warCatalog, lukeStartPolicy?.Completion?.Cycle, adventureCatalog, dungeonCatalog.DazzlementTower));
         var skinService = new InventoryCreatureSkinService(itemResources.Items, clock);
         var levelUpItems = new LevelUpTicketHandler(
             new Game.Characters.LevelUpTicketService(itemResources.Items,growth,clock,characters,learning),
@@ -1119,7 +1119,8 @@ internal static class ServerRuntime
                 new Game.Chat.NamedWhisperService(online, repository), guildContribution,
                 new SelfCharacterScoreProjection(new Game.Characters.CharacterInvestmentService(itemResources.Items,
                     itemResources.CharacterInvestmentMetadata, itemResources.CollectBoxes, itemResources.RandomOptions),
-                    new Game.Characters.CombatPowerService(itemResources.Items, itemResources.CharacterInvestmentMetadata, stats)), chatEmoticons,
+                    new Game.Characters.CombatPowerService(itemResources.Items, itemResources.CharacterInvestmentMetadata,
+                        stats, characters, itemResources.CollectBoxes, itemResources.EpicCollection)), chatEmoticons,
                 promotionPage: promotionPage, learning: learning)
 #if DEBUG
                 { DebugDungeonKill = dungeon is DungeonHandler killHandler ? killHandler.DebugKillAsync : null }
@@ -1157,6 +1158,7 @@ internal static class ServerRuntime
             settlement?.PreparePartyContext(context);
             if (itemResources.EpicCollection is not null)
                 context.RefreshEpicCollection = () => collectBoxProjection.RefreshEpicAsync(context);
+            context.Session.AdventureWeeklyLukeCycle = lukeStartPolicy?.Completion?.Cycle;
         }
 
         var game = new GameProtocolHandler(options, login, commands, repository, towns, online, projection, log, createActivity, mailboxProjection, quests, debugSettings, adventureProjection,questEffects,itemResources.Contracts,stats,inventoryProjection,clock,guildProjection,passiveDrops,devil,creatures,creatureProjection,questStages,itemResources.Boosters,native,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,experienceBonuses,weaponSkinProjection,expertStores,presence,incounts: incounts,levels: levelProjection,social: social,parties: parties,operationHope: operationHope,prepareDungeon: PrepareDungeonContext,guildManagement: guildManagementProjection,guildInvitations: guildInvitations,guildCargo: guildCargoProjection,guildEconomy: guildEconomyProjection,guildTeleport: guildTeleportHandler,guildTeleportService: guildTeleportService,guildNpcs: guildNpcProjection,enableLukeRaidStart: lukeStart is not null,arena: arena,guildDungeons: guildDungeons,pvpRatings: pvpRatings,tagEvildomRun: tagEvildomRun,imperialArena: imperialArenaProjection, monsterBattleLevels: monsterBattleLevels.Settings, monsterAi: monsterAi.Settings, itemCycles: serverItemCycles,lukeRejoin: lukeRejoin,guildNpcBenefits: guildNpcBenefitService, trade: tradeHandler, pvpMissions: pvpMissions, missionBook: pvpMissionBook, serverEvents: events, promotionStore: repository, settingsProjection: settingsProjection, consumables: itemResources.RecoveryConsumables, springTreasure: springTreasure, strongway2019: strongwayCatalog, strongway2019AntiEvil: strongwayAntiEvil, strongwayMatching: strongwayMatching, strongwayProjection: strongwayProjection, pcRoom: itemResources.PcRoom, pcRoomTimePoint: pcRoomTimePoint, riftNamedEpics: riftNamedEpics, endlessAdventure: endlessAdventure, dailyAttendance: dailyAttendance, weeklyAttendance: weeklyAttendance, monsterMockBattle: monsterMockBattle, epicPieceBonuses: itemResources.EpicPieceBonusDrops, dropControl: dropControl.Settings, accountSupportSkills: learning, accountSupportBoxes: itemResources.CollectBoxes, accountSupportGuildEconomy: guildEconomyService, accountSupportGuildNpcs: guildNpcService);

@@ -720,7 +720,7 @@ internal sealed partial class GameSession
                 if (assault.Hidden || normalRemaining > 0 || hiddenRemaining <= 0) return null;
                 var decision = AssaultModeEntryPolicy.Select(rewards.Catalog, expected.Character,
                     checked((uint)rewards.Catalog.HiddenBaseDungeon), open.Day, rewards.Pieces, now,
-                    System.Security.Cryptography.RandomNumberGenerator.GetInt32, counts, assault.DayKey);
+                    System.Security.Cryptography.RandomNumberGenerator.GetInt32, counts, assault.DayKey, rewards.Items.DungeonFreePasses());
                 if (!decision.Accepted || decision.Selection is not { Hidden: true } selected) return null;
                 assaultOverride = selected;
                 retryTarget = selected.Mission;
@@ -731,7 +731,7 @@ internal sealed partial class GameSession
                 if (assault.Hidden || normalRemaining <= 0) return null;
                 var decision = AssaultModeEntryPolicy.Select(rewards.Catalog, expected.Character, assault.Parent,
                     open.Day, rewards.Pieces, now, System.Security.Cryptography.RandomNumberGenerator.GetInt32,
-                    counts, assault.DayKey);
+                    counts, assault.DayKey, rewards.Items.DungeonFreePasses());
                 if (!decision.Accepted || decision.Selection is not { Hidden: false } selected) return null;
                 assaultOverride = selected;
                 retryTarget = selected.Mission;

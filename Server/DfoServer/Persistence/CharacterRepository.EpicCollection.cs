@@ -121,6 +121,65 @@ internal sealed partial class CharacterRepository
         return imported;
     }
 
+    internal int BackfillEpicWarehouseCollection()
+    {
+        if (epicCollection is not { } catalog) return 0;
+        using var db = database.Open();
+        using var write = database.BeginWrite(db, "CharacterRepository.BackfillEpicWarehouseCollection");
+        using var tx = write.Transaction;
+        using var query = db.CreateCommand();
+        query.Transaction = tx;
+        string metadataKey = db is SqliteConnection ? "key" : "`key`";
+        query.CommandText = $"SELECT value FROM schema_metadata WHERE {metadataKey}='epic_collection_warehouse_opening_v1'";
+        if (query.ExecuteScalar() is not null) return 0;
+
+        string sameOwner = db is SqliteConnection ? "IS" : "<=>";
+        string isNotRental = db is SqliteConnection
+            ? "coalesce(json_extract(i.item_core,'$.IsRental'),0)=0"
+            : "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(i.item_core,'$.IsRental')),'0') IN ('false','0')";
+        query.CommandText = $"""
+            SELECT s.account,json_extract(i.item_core,'$.ItemId')
+            FROM character_inventory_slots s
+            JOIN character_inventory_items i ON i.item_uid=s.item_uid AND i.account=s.account
+                AND i.character_id {sameOwner} s.character_id
+            WHERE s.list_type IN (@personal,@warehouse)
+                AND json_extract(i.item_core,'$.Kind')=@equipment
+                AND {isNotRental}
+            """;
+        DirectoryBind(query, "@personal", (int)InventoryListType.PersonalCargo);
+        DirectoryBind(query, "@warehouse", (int)InventoryListType.AccountCargo);
+        DirectoryBind(query, "@equipment", (int)ItemKind.Equipment);
+        var warehouseEntries = new HashSet<(string Account, int Item)>();
+        using (var reader = query.ExecuteReader())
+            while (reader.Read())
+            {
+                int resolved = catalog.Resolve(Convert.ToInt32(reader.GetValue(1), System.Globalization.CultureInfo.InvariantCulture));
+                if (resolved != 0) warehouseEntries.Add((DirectoryName(reader, 0), resolved));
+            }
+        using var insert = db.CreateCommand();
+        insert.Transaction = tx;
+        insert.CommandText = db is SqliteConnection
+            ? "INSERT INTO account_epic_collection(account,item_id) VALUES(@account,@item) ON CONFLICT(account,item_id) DO NOTHING"
+            : """
+                INSERT INTO account_epic_collection(account,item_id) SELECT @account,@item
+                WHERE NOT EXISTS (SELECT 1 FROM account_epic_collection WHERE account=@account AND item_id=@item)
+                """;
+        DirectoryBind(insert, "@account", DirectoryText(db, ""));
+        DirectoryBind(insert, "@item", 0);
+        int imported = 0;
+        foreach (var (account, item) in warehouseEntries)
+        {
+            insert.Parameters["@account"].Value = DirectoryText(db, account);
+            insert.Parameters["@item"].Value = item;
+            imported += insert.ExecuteNonQuery();
+        }
+        query.Parameters.Clear();
+        query.CommandText = $"INSERT INTO schema_metadata({metadataKey},value) VALUES('epic_collection_warehouse_opening_v1','complete')";
+        query.ExecuteNonQuery();
+        tx.Commit();
+        return imported;
+    }
+
     internal int ReturnLegacyCollectBoxes(ItemCatalog items, DateTimeOffset now)
     {
         using var db = database.Open();
