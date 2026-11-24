@@ -673,11 +673,13 @@ internal static partial class PartyDungeonTcpTests
                     .SequenceEqual(Enumerable.Range(1, count)),
                     "连续快速翻牌时每次提交均向每位成员排队通知，不只收到最后一份汇总快照");
                 rows.Add(events[^1]);
-                var amounts = fixture.Query("SELECT paid_cost,json_extract(paid_reward_json,'$.Gold'),paid_reward_json FROM character_dungeon_card_options WHERE character_id=$p0 AND instance_id=$p1", peer.Id, instanceId);
-                That(amounts is [[long cost, long gain, string]] && fixture.Query("SELECT gold FROM characters WHERE id=$p0", peer.Id) is [[long after]] &&
+                var amount = fixture.Query("SELECT paid_cost,paid_reward_json FROM character_dungeon_card_options WHERE character_id=$p0 AND instance_id=$p1",
+                    peer.Id, instanceId).Single();
+                using var reward = System.Text.Json.JsonDocument.Parse((string)amount[1]!);
+                long gain = reward.RootElement.GetProperty("Gold").GetInt64();
+                That(amount[0] is long cost && fixture.Query("SELECT gold FROM characters WHERE id=$p0", peer.Id) is [[long after]] &&
                     after == goldBefore[peer.Id] - cost + gain,
                     "每人只扣自己的费用、增加自己的奖励金币，不影响其他成员");
-                using var reward = System.Text.Json.JsonDocument.Parse((string)amounts.Single()[2]!);
                 var expectedItems = new List<(uint Item, uint Count)>();
                 // 独立读取已提交核心，按合同合并同ID数量；装备Value是品级，不是件数。
                 foreach (var field in new[] { "Item", "ExtraItem", "HopeEquipment", "HopeSealingItem", "TayberrsWish" })

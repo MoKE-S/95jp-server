@@ -366,6 +366,8 @@ internal static partial class PartyDungeonTcpTests
                     role = DfoServer.Game.Inventory.Services.InventoryService.Commit(repo, owner, role, grant);
                 }
                 Peers[i]=TcpPeer.Open(fixture,account); Peers[i].Select(role.Slot,prepared:true,resumeTown:true,room:false);
+                // 选角请求结束前才向已有成员投递同屏通知，先等本连接的后续命令应答。
+                Drain(Peers[i]);
             }
             expectedIncompleteHellQuestSlots = blocked.ToArray();
             All();
