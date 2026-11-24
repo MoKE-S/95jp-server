@@ -613,8 +613,8 @@ internal sealed partial class GameSession
             // 实验性：入场票。未配置 EpicPieceCatalog 时无法规划消耗，保守拒绝（不免费放行）。
             int? ticketWorld = towns.Areas.TryGetValue((expected.Position.Town, expected.Position.Area), out var ticketArea)
                 ? ticketArea.DungeonWorldMap : null;
-            var hellTickets = ticketWorld is { } world && towns.DungeonMaps.TryGetValue(world, out var ticketMap)
-                ? ticketMap.HellItemConditions : [];
+            var ticketMap = ticketWorld is { } world ? towns.DungeonMaps.GetValueOrDefault(world) : null;
+            var hellTickets = ticketMap?.HellItemConditions ?? [];
             var dungeonDefinition = catalog.Get(checked((int)dungeonId));
             int ticketCount = entry!.IsCosmo ? dungeonDefinition.CosmoInvitationCount :
                 entry.IsInfernoParty ? dungeonDefinition.HellPartyItemCount :
@@ -625,11 +625,14 @@ internal sealed partial class GameSession
                 HellPartyEntryCost.LegendPass(expected.Inventory, items.LegendHellPasses(), pieces, now) is ({ } legendPass, { } legendPlan)
                 ? (legendPass, null, legendPlan) : (null, null, null);
             bool usesPass = pass.Item1 is not null;
+            var infernoPass = entry.IsInfernoParty && !entry.IsCosmo && !usesPass && pieces is not null && ticketMap is not null
+                ? HellPartyEntryCost.InfernoPass(expected.Inventory, ticketMap.InfernoFreePasses, pieces, now) : (null, null);
             // 普通券仅替代邀请函；魔界裂缝、时空裂缝及超星空保持各自费用入口。
             var ordinaryPass = !entry.IsCosmo && !entry.IsInfernoParty && entry.DungeonId != 316 && ticketCount > 0 && !hellTickets.IsEmpty &&
                 items is not null && pieces is not null && ticketWorld is { } passWorld
                 ? HellPartyEntryCost.OrdinaryPass(expected.Inventory, items.OrdinaryHellPasses(), passWorld, pieces, now) : (null, null);
-            var ticketPlan = usesPass ? (pass.Item1, pass.Item3) : ordinaryPass.Item1 is not null ? ordinaryPass : pieces is null ? (null, null) :
+            var ticketPlan = usesPass ? (pass.Item1, pass.Item3) : infernoPass.Item1 is not null ? infernoPass :
+                ordinaryPass.Item1 is not null ? ordinaryPass : pieces is null ? (null, null) :
                 HellPartyEntryCost.Plan(expected.Inventory, hellTickets, ticketCount, pieces, now);
             if (ticketPlan.Item1 is null) return RejectFormal("hell-party-item-required");
             hellTicket = ticketPlan.Item1;

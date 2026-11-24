@@ -40,8 +40,32 @@ internal static class DungeonEntryCostTests
         PartyEntryTransaction();
         DaybreakPass();
         ParticularHellPass();
+        InfernoPass();
         DazzlementTowerAdmissionTests.RunCore();
         Console.WriteLine($"PASS {Count-checks} 副本入场费用声明与抵料边界断言");
+    }
+
+    static void InfernoPass()
+    {
+        var map = TownDungeonMap.Read(39, "fixture", [
+            new(3, 1), new(0, 1), new(0, -1), new(3, 2),
+            new(3, 3), new(0, 100), new(0, 2), new(0, 200), new(0, 1), new(3, 4), new(0, 3330)
+        ], id => id switch { 1 => "[dungeon]", 2 => "[/dungeon]", 3 => "[inferno freepass item]", _ => "[item condition]" });
+        That(map.InfernoFreePasses.SequenceEqual([new(100, 2), new(200, 1)]) &&
+            map.HellItemConditions.SequenceEqual([3330]), "选图配置保留通行证数量和常规邀请函");
+        var now = DateTimeOffset.FromUnixTimeSeconds(1800000000);
+        var pieces = new EpicPieceCatalog("[piece list]\n1 2\n[/piece list]");
+        var first = new InventoryItem(81, new(InventoryListType.Main, 121), new(100, ItemKind.Material, 2));
+        var second = new InventoryItem(82, new(InventoryListType.Main, 122), new(200, ItemKind.Material, 1));
+        var payment = HellPartyEntryCost.InfernoPass(new([first, second]), map.InfernoFreePasses, pieces, now);
+        That(payment.Ticket == new HellPartyTicket(100, 2) &&
+            payment.Plan?.After.Items.Any(item => item.Core.ItemId == 200) == true,
+            "优先选第一张可支付的券，仅消耗实际选中材料");
+        var fallback = HellPartyEntryCost.InfernoPass(new([first with { Core = first.Core with { EquipmentLockId = 1 } }, second]),
+            map.InfernoFreePasses, pieces, now);
+        That(fallback.Ticket == new HellPartyTicket(200, 1) &&
+            HellPartyEntryCost.InfernoPass(new([]), map.InfernoFreePasses, pieces, now).Ticket is null,
+            "跳过锁定品，无券时允许原入口继续判断常规材料");
     }
 
     static void ParticularHellPass()
