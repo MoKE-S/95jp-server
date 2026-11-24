@@ -64,6 +64,21 @@ dotnet build Tools/StorageMigration/StorageMigration.csproj -c Release
 
 构建还原上述 NuGet 包及其传递依赖。运行服务端或资源相关测试时，请为该实例提供匹配的 `Data/Pvf/Script.pvf`。选择 MariaDB 的实例还需要能够连接到已导入的 MariaDB 游戏库。
 
+仓库内的 `Dependencies/NuGet` 提供服务端和迁移工具所用的 NuGet 原包及平台 SQLite 原生库。各项目的锁文件记录版本与内容哈希。需要离线构建时，从仓库根目录执行下列命令。
+
+```text
+dotnet restore ServerS5A9.sln --configfile Tools/ServerDll/NuGet.Offline.Config --locked-mode -p:NuGetAudit=false
+dotnet build ServerS5A9.sln -c Release --no-restore
+dotnet restore Tools/StorageMigration/StorageMigration.csproj --configfile Tools/ServerDll/NuGet.Offline.Config --locked-mode -p:NuGetAudit=false
+dotnet build Tools/StorageMigration/StorageMigration.csproj -c Release --no-restore
+```
+
+离线发布服务端时，给 `Tools/Build-Server.ps1` 加 `-Offline`。需要发布迁移工具的 Linux x64 DLL 包时，使用同一离线源和锁文件。
+
+```text
+dotnet publish Tools/StorageMigration/StorageMigration.csproj -c Release -r linux-x64 --self-contained false -p:UseAppHost=false -p:RestoreConfigFile=Tools/ServerDll/NuGet.Offline.Config -p:RestoreLockedMode=true -p:NuGetAudit=false -o dist/migration-linux-x64
+```
+
 ### 2. 发布目标平台的程序
 
 保留独立构建脚本，不再生成服务端 EXE 或服务端界面程序。安装 PowerShell 7 与 .NET 10 SDK 后执行：
