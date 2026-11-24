@@ -279,8 +279,9 @@ public static class ServerApplication
                 if (itemResources.EpicCollection is not null)
                 {
                     int imported = Load("Epic collection history", repository.BackfillEpicCollection);
+                    int warehouse = Load("Epic collection warehouse", repository.BackfillEpicWarehouseCollection);
                     int returned = Load("Legacy collect boxes", () => repository.ReturnLegacyCollectBoxes(itemResources.Items, DateTimeOffset.UtcNow));
-                    log?.Write("startup", new { Stage = "Epic collection", State = "complete", Imported = imported, Returned = returned });
+                    log?.Write("startup", new { Stage = "Epic collection", State = "complete", Imported = imported, Warehouse = warehouse, Returned = returned });
                 }
                 var recovery = Load("Fiendwar interruption recovery", () => repository.RecoverInterruptedFiendwar(DateTimeOffset.UtcNow));
                 log?.Write("startup", new { Stage = "Fiendwar interruption recovery", State = "complete",

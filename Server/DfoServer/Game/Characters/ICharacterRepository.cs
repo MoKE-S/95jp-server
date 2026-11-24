@@ -43,6 +43,10 @@ internal interface ICharacterRepository
     // 每周地下城信息页：718名册含等级/职业/成长与本周各列已用次数，791保存客户端提交的5槽位排列。
     System.Collections.Immutable.ImmutableArray<DfoServer.Game.Adventure.AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(
         AccountOwners.Lease owner, int week);
+    System.Collections.Immutable.ImmutableArray<DfoServer.Game.Adventure.AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(
+        AccountOwners.Lease owner, DateTimeOffset now, DfoServer.GameWorld.Dungeons.DungeonIncountCatalog? incounts,
+        DfoServer.Game.Raids.RaidWeeklyCycle? lukeCycle) =>
+        ReadAdventureWeeklyRoster(owner, DfoServer.Game.Dungeons.WeeklyDungeonPolicy.WeekKey(now));
     System.Collections.Immutable.ImmutableArray<byte> ReadAdventureWeeklyConfig(AccountOwners.Lease owner);
     void WriteAdventureWeeklyConfig(AccountOwners.Lease owner, System.Collections.Immutable.ImmutableArray<byte> slots);
     // 结算加成只读取账号等级，不装载商店、代表与远征；未初始化账号按初始等级1处理。

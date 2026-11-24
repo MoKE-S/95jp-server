@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Services;
+using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Items;
 using DfoServer.Persistence;
 using static DfoServer.Testing.TcpPeer;
@@ -237,9 +238,31 @@ internal static partial class CollectBoxTcpTests
             var character = old.Create(owner, new("EpicCollect", resources.Towns.Room, resources.Towns.InitialReturn) { AcceptedStoryLevel = 1 });
             slot = character.Slot;
             var alt = old.Create(owner, new("EpicOther", resources.Towns.Room, resources.Towns.InitialReturn));
-            character = Award(old, owner, character, templates[0]);
+            var stock = alt.Inventory with
+            {
+                AccountCargo = alt.Inventory.AccountCargo with { Capacity = 8 },
+                Items = alt.Inventory.Items.AddRange(new InventoryItem[]
+                {
+                    new(0, new(InventoryListType.PersonalCargo, 0), InventoryRewardGrantService.Create(templates[0], 1, now, 0, 0)),
+                    new(0, new(InventoryListType.AccountCargo, 0), InventoryRewardGrantService.Create(templates[1], 1, now, 0, 0))
+                })
+            };
+            old.CommitInventory(owner, alt, new(alt.Inventory, stock, "legacy_warehouse_fixture"));
+            character = Award(old, owner, old.LoadCharacter(owner, slot), templates[0]);
             That(updated.BackfillEpicCollection() == 1 && updated.BackfillEpicCollection() == 0,
                 "首次补录实际取得史诗，重复启动不再写");
+            fixture.Sql("""
+                CREATE TRIGGER epic_warehouse_marker_failure BEFORE INSERT ON schema_metadata
+                WHEN NEW.key='epic_collection_warehouse_opening_v1'
+                BEGIN SELECT RAISE(ABORT,'warehouse rollback'); END
+                """);
+            Reject<Microsoft.Data.Sqlite.SqliteException>(() => updated.BackfillEpicWarehouseCollection(),
+                "仓库完成标记失败时回滚当次史诗收录");
+            That(updated.LoadCharacter(owner, slot).Inventory.EpicCollection.SetEquals([templates[0].Id]),
+                "仓库补录失败保留旧收录，未留下部分补录");
+            fixture.Sql("DROP TRIGGER epic_warehouse_marker_failure");
+            That(updated.BackfillEpicWarehouseCollection() == 1 && updated.BackfillEpicWarehouseCollection() == 0,
+                "两类仓库按账号补录并去重，重复启动不再写");
             character = updated.LoadCharacter(owner, slot);
             character = Award(updated, owner, character, templates[1]);
             int[] expected = [templates[0].Id, templates[1].Id];

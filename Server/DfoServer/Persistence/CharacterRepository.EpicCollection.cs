@@ -106,6 +106,56 @@ internal sealed partial class CharacterRepository
         return imported;
     }
 
+    internal int BackfillEpicWarehouseCollection()
+    {
+        if (epicCollection is not { } catalog) return 0;
+        using var db = database.Open();
+        using var write = db.BeginWrite("CharacterRepository.BackfillEpicWarehouseCollection");
+        using var tx = write.Transaction;
+        using var query = db.CreateCommand();
+        query.Transaction = tx;
+        query.CommandText = "SELECT value FROM schema_metadata WHERE key='epic_collection_warehouse_opening_v1'";
+        if (query.ExecuteScalar() is not null) return 0;
+
+        query.CommandText = """
+            SELECT s.account,json_extract(i.item_core,'$.ItemId')
+            FROM character_inventory_slots s
+            JOIN character_inventory_items i ON i.item_uid=s.item_uid AND i.account=s.account
+                AND i.character_id IS s.character_id
+            WHERE s.list_type IN ($personal,$account)
+                AND json_extract(i.item_core,'$.Kind')=$equipment
+                AND coalesce(json_extract(i.item_core,'$.IsRental'),0)=0
+            """;
+        query.Parameters.AddWithValue("$personal", (int)InventoryListType.PersonalCargo);
+        query.Parameters.AddWithValue("$account", (int)InventoryListType.AccountCargo);
+        query.Parameters.AddWithValue("$equipment", (int)ItemKind.Equipment);
+        using var insert = db.CreateCommand();
+        insert.Transaction = tx;
+        insert.CommandText = """
+            INSERT INTO account_epic_collection(account,item_id)
+            VALUES($account,$item) ON CONFLICT(account,item_id) DO NOTHING
+            """;
+        var account = insert.Parameters.Add("$account", SqliteType.Text);
+        var item = insert.Parameters.Add("$item", SqliteType.Integer);
+        int imported = 0;
+        using (var reader = query.ExecuteReader())
+        {
+            while (reader.Read())
+            {
+                int resolved = catalog.Resolve(reader.GetInt32(1));
+                if (resolved == 0) continue;
+                account.Value = reader.GetString(0);
+                item.Value = resolved;
+                imported += insert.ExecuteNonQuery();
+            }
+        }
+        query.Parameters.Clear();
+        query.CommandText = "INSERT INTO schema_metadata(key,value) VALUES('epic_collection_warehouse_opening_v1','complete')";
+        query.ExecuteNonQuery();
+        tx.Commit();
+        return imported;
+    }
+
     internal int ReturnLegacyCollectBoxes(ItemCatalog items, DateTimeOffset now)
     {
         using var db = database.Open();
