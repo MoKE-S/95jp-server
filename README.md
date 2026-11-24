@@ -6,6 +6,8 @@
 
 PVF 读取由独立的 [PvfLib](Tools/PvfLib/README.md) 提供，游戏资源定义和业务查询位于服务端 GameWorld。
 
+`server-MariaDB` 分支支持在 `Data/database.json` 中选择 MariaDB 作为服务端存储。运行用库要求业务版本 219 和物理结构版本 13。默认后端为 SQLite。
+
 ## 许可证
 
 Copyright (C) 2026 deadbeef7799 and contributors.
@@ -41,9 +43,26 @@ Copyright (C) 2026 deadbeef7799 and contributors.
 
 ### 1. 准备构建环境
 
-安装 [.NET 10 SDK](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)，在终端执行 `dotnet --list-sdks`，确认存在 `10.0.x`。构建需要 SDK，仅安装 Runtime 不够；编辑器不限，不要求安装 Visual Studio。
+安装 .NET 10 SDK，在终端执行 `dotnet --list-sdks`，确认存在 `10.0.x`。使用发布脚本时安装 PowerShell 7。首次构建需要能访问 NuGet 源。 [.NET 10 SDK](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)
 
-首次构建需要可访问的 NuGet 源，依赖会自动还原。**编译和发布不需要客户端或 PVF**；运行服务端和资源相关测试时才需要自行准备 `Script.pvf`。服务端使用 SQLite，不需要另装数据库服务。构建、自测和 TCP 回归不依赖 Python。
+从 Git 拉取该分支后，在仓库根目录执行以下命令。
+
+```text
+git clone --branch server-MariaDB https://gitee.com/night-dance-z/95-server.git
+cd 95-server
+dotnet build ServerS5A9.sln -c Release
+dotnet build Tools/StorageMigration/StorageMigration.csproj -c Release
+```
+
+服务端和迁移工具的直接依赖在各自的项目文件中固定版本。编译期分析器使用 .NET 10 SDK 自带的 Roslyn。构建所需的 `PvfLib` 和分层检查项目源码随仓库提供。 [服务端项目](Server/DfoServer/DfoServer.csproj) · [迁移工具项目](Tools/StorageMigration/StorageMigration.csproj) · [分层检查项目](Tools/ArchitectureCheck/ArchitectureCheck.csproj)
+
+| NuGet 包 | 版本 |
+|---|---|
+| MySqlConnector | 2.6.2 |
+| Microsoft.Data.Sqlite | 10.0.9 |
+| SQLitePCLRaw.bundle_e_sqlite3 | 3.0.3 |
+
+构建还原上述 NuGet 包及其传递依赖。运行服务端或资源相关测试时，请为该实例提供匹配的 `Data/Pvf/Script.pvf`。选择 MariaDB 的实例还需要能够连接到已导入的 MariaDB 游戏库。
 
 ### 2. 发布目标平台的程序
 
@@ -57,6 +76,13 @@ pwsh -NoProfile -File Tools/Build-Server.ps1 -OutputDirectory dist/server-dll-1 
 ```
 
 默认输出 `build/server-dll/`，包含 `DfoServer.dll`、`PvfLib.dll`、依赖、运行时配置、启动脚本、许可和 `server-module.json`。输出目录必须不存在，避免混入旧程序；重新构建选新目录。没有客户端、PVF、数据库、日志或个人配置。原 `build-single-server.bat` 兼容入口也改为构建 DLL 包。
+
+Windows 和 Linux x64 可分别发布到独立目录。随包部署完整的 DLL、对应平台的 SQLite 原生库和 `server-module.json`。
+
+```powershell
+pwsh -NoProfile -File Tools/Build-Server.ps1 -Runtime win-x64 -OutputDirectory dist/win-x64
+pwsh -NoProfile -File Tools/Build-Server.ps1 -Runtime linux-x64 -OutputDirectory dist/linux-x64
+```
 
 ### 3. 放入资源并启动
 
@@ -96,15 +122,30 @@ macOS/Linux 的 `start-server.sh` 接受相同参数。`auto` 自动选择活动
   start-server.bat / start-server.sh
   Data/
     Pvf/Script.pvf           自行提供
-    game.db                 账号与全部游戏数据，首次启动创建
+    game.db                 SQLite 模式下的存档
+    database.json           选择 MariaDB 时配置
   Logs/
     server.jsonl            服务日志
     ready.json              本次启动信息
 ```
 
-服务端启动使用命令行参数，不读取旧服务端界面的 JSON 运行配置；PVF 和 Data 默认位于程序目录，可用 `--pvf-path`、`--data-dir` 指定其它位置，宿主传入的数据、日志和资源路径优先。启动器的本地设置用于生成启动参数。重复登录固定为 `ReplaceExisting`，验证凭据后替换旧连接，不校验客户端来源 IP。
+服务端启动使用命令行参数。PVF 和 Data 默认位于程序目录，可用 `--pvf-path`、`--data-dir` 指定其它位置，宿主传入的数据、日志和资源路径优先。启动器的本地设置用于生成启动参数。重复登录固定为 `ReplaceExisting`，验证凭据后替换旧连接。
 
-账号和游戏资产统一保存在 `Data/game.db`，沿用 v1 基线标识；结构版本与迁移以[数据库初始化与升级](Docs/开发/数据库.md)及当前代码为准。新库按完整 SQL 建立；已有受支持库连续迁移升级，失败整体回滚。升级前正常停服并备份 `Data/`。没有本项目基线标识的旧库不自动迁移或覆盖。多个实例分别使用独立目录和端口。
+SQLite 模式下，账号和游戏资产统一保存在 `Data/game.db`，首次启动可以建库。已有兼容存档按版本连续升级。升级前正常停服并备份 `Data/`。多个实例分别使用独立数据目录和端口。 [数据库初始化与升级](Docs/开发/数据库.md)
+
+### MariaDB 配置
+
+在实际运行实例的 Data 目录下创建 `database.json`，填入已验证的 MariaDB 游戏库和该实例的连接信息。以下示例中的地址、库名、账号和密码均为占位值。
+
+```json
+{
+  "schema_version": 1,
+  "provider": "MariaDB",
+  "connection_string": "Server=db.example.invalid;Port=3306;Database=replace_with_imported_schema;User ID=replace_with_runtime_user;Password=replace_with_password"
+}
+```
+
+从 SQLite 迁移时，先冻结源库副本，用迁移工具的 `export` 生成数据包，再用 `import-game-schema` 生成完整游戏库。用导入回执中的库名配置 Serve，并在启动后核对 `Logs/ready.json` 的 `DatabaseProvider`、`DatabaseIdentity`、`SaveVersion` 和 `PhysicalSchemaRevision`。同一 MariaDB 游戏库由一个运行实例持有写入权。真实连接配置保存在实例私有目录。 [迁移工具](Tools/StorageMigration/README.md) · [切换与回退](Docs/开发/MariaDB切换与回退.md)
 
 ## 开发构建
 
@@ -142,7 +183,8 @@ dotnet run --project Server/DfoServer -c Debug --no-build -- --packet-capture
 | 构建成功，启动提示缺少 PVF | 检查实际运行程序旁的 `Data/Pvf/Script.pvf`；Linux 路径大小写也须一致 |
 | 启动提示缺少建库 SQL | 完整复制发布目录，确认程序旁存在 `Sqlite/game_schema.sql` |
 | 数据库基线或版本不受支持 | 核对程序与数据是否匹配；保留不兼容的数据库原文件，另用独立目录建库 |
-| 发布包缺少运行库或 SQLite 原生库 | 完整复制对应 RID 的发布目录，不单独复制可执行文件 |
+| 发布包缺少 MySqlConnector 或 SQLite 原生库 | 使用对应平台的完整发布目录，并检查 `server-module.json` 的文件清单 |
+| MariaDB 启动时拒绝 schema 或写入锁 | 核对导入回执对应的 219/13 游戏库及正在运行的实例 |
 | 端口被占用或只能本机连接 | 核对进程、`--server-ip`、监听地址及两个 TCP 端口；参数示例见环境文档 |
 | 提示已有 `stop.request` | 确认旧实例已退出，再移除本实例 `Logs/stop.request` 后启动 |
 
