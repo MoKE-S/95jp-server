@@ -88,6 +88,8 @@ pwsh -NoProfile -File Tools/Build-Server.ps1 -Runtime linux-x64 -OutputDirectory
 
 目标机器安装与架构匹配的 [.NET 10 ASP.NET Core Runtime](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)。自行放置匹配客户端的 `Data/Pvf/Script.pvf`；如已有存档，继续使用原 `Data`，不要另建目录代替。
 
+运行账号需要能在程序目录创建和打开 `.95jp-module.lock`，也需要写入实际的 Data 与 Logs 目录。容器部署时，为程序安装目录或该锁文件提供可写挂载。
+
 Windows 运行构建目录中的 `start-server.bat`；Linux/macOS 运行 `bash start-server.sh`。也可直接执行 `dotnet DfoServer.dll` 并传原命令行参数，**不要求安装或打开 95JP 启动器**。脚本开启本机 GM 端口 23102/23103，参数可覆盖；停服用 Ctrl+C 等待正常保存退出。
 
 与新版 95JP 启动器配套时，将整个 DLL 包放到 `ServerS5A9/.95jp-runtime/`，存档、PVF、日志、显示配置和外部业务配置仍在 `ServerS5A9/Data`、`Logs`、`Resources`。包内启动脚本识别此布局，直接启动也使用同一份数据。更新前停止服务，覆盖该目录的程序及依赖，不必重新构建启动器；保留模块清单和全部依赖，不要只换一个 DLL。启动器不内置服务端，也没有内置回退。
