@@ -10,11 +10,11 @@ internal sealed record CharacterGrowthOptions(string BaseName, IReadOnlyList<Cha
 {
     public string DisplayName(byte growType)
     {
-        var option = GrowTypes.FirstOrDefault(value => value.Value == (growType & 0xf));
+        var option = GrowTypes.FirstOrDefault(value => value.Value == (growType & 15));
         if (option is null) return BaseName;
-        int awakening = (growType >> 4) - 1;
-        return awakening >= 0 && awakening < option.Awakenings.Count &&
-            !string.IsNullOrWhiteSpace(option.Awakenings[awakening]) ? option.Awakenings[awakening] : option.Label;
+        int stage = growType >> 4;
+        return stage > 0 && stage <= option.Awakenings.Count && !string.IsNullOrWhiteSpace(option.Awakenings[stage - 1])
+            ? option.Awakenings[stage - 1] : option.Label;
     }
 }
 

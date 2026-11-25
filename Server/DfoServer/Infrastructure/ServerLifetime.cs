@@ -14,8 +14,7 @@ internal static class ServerLifetime
         SkillLearningCatalog learning, ItemResources itemResources, DfoServer.GameWorld.Quests.QuestCatalog quests, ServerLog log,
         DfoServer.GameWorld.Adventure.AdventureCatalog? adventureCatalog = null,
         CharacterGrowthCatalog? growthCatalog = null, Func<CashShopPromotionCatalog>? promotions = null,
-        CashShopPromotionConfiguration? promotionConfiguration = null, DungeonCatalog? dungeonCatalog = null,
-        AccountDatabase? database = null)
+        CashShopPromotionConfiguration? promotionConfiguration = null, DungeonCatalog? dungeonCatalog = null, AccountDatabase? database = null)
     {
         using var stop = new CancellationTokenSource();
         ConsoleCancelEventHandler onCancel = (_, args) =>
@@ -28,8 +27,8 @@ internal static class ServerLifetime
         AppDomain.CurrentDomain.ProcessExit += onExit;
         try
         {
-            database ??= new SqliteAccountDatabase(Path.Combine(options.DataDirectory, "game.db"));
-            bool resetDefaults = ServerDefaultsUpgrade.Apply(options.DataDirectory, options.EpicRoad2019Enabled, database);
+            bool resetDefaults = ServerDefaultsUpgrade.Apply(options.DataDirectory, options.EpicRoad2019Enabled,
+                database ?? new SqliteAccountDatabase(Path.Combine(options.DataDirectory, "game.db")));
             log.Write("server_defaults_upgrade", new { ServerDefaultsUpgrade.Generation, Applied = resetDefaults,
                 Activities = "registered-implemented", RaidWindows = "all-supported-all-day", SupportCompanions = "off-on-upgrade" });
             Directory.CreateDirectory(options.LogDirectory);
@@ -53,12 +52,12 @@ internal static class ServerLifetime
             watcher.Renamed += (_, _) => RequestStop();
             if (File.Exists(Path.Combine(options.LogDirectory, "stop.request")))
                 throw new InvalidDataException("Remove prior stop.request before starting a new run");
-            await ServerRuntime.Create(options, pvf, repository, towns, characters, learning, itemResources, log, quests,
+            var host = StartupStage.Run(log, "Runtime construction", () => ServerRuntime.Create(options, pvf, repository, towns, characters, learning, itemResources, log, quests,
                 adventureCatalog: adventureCatalog, growthCatalog: growthCatalog, promotions: promotions,
                 promotionConfiguration: promotionConfiguration,
                 enablePromotionPage: options.EnablePromotionPage,
-                epicRoad2019Enabled: options.EpicRoad2019Enabled, dungeonCatalog: dungeonCatalog,
-                database: database).RunAsync(stop.Token);
+                epicRoad2019Enabled: options.EpicRoad2019Enabled, dungeonCatalog: dungeonCatalog, database: database));
+            await host.RunAsync(stop.Token);
         }
         finally
         {

@@ -83,7 +83,7 @@ internal sealed partial class CharacterRepository
     }
 
     public ImmutableArray<AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(AccountOwners.Lease owner, DateTimeOffset now,
-        DungeonIncountCatalog? incounts, RaidWeeklyCycle? lukeCycle) => owner.Execute(() =>
+        DungeonIncountCatalog? incounts = null, RaidWeeklyCycle? lukeCycle = null) => owner.Execute(() =>
     {
         using var db = database.Open();
         using var tx = AccountDatabase.ReadSnapshot(db);

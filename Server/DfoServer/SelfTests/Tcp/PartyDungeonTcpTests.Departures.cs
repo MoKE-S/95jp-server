@@ -48,18 +48,13 @@ internal static partial class PartyDungeonTcpTests
             That(fixture.Snapshot("SELECT * FROM character_dungeon_growth_receipts WHERE character_id=" + peers[0].Id) == removedGrowth,
                 "退出者不再获得幸存者后续击杀经验");
             var report = DungeonSettlementProtocolTests.Report(peers.Select(p => (p.Id, (byte)99)).ToArray());
-            WirePacket[][] resultRows = [];
+            foreach (var peer in active[..^1]) { peer.Send(46, report); group.All(peer); }
+            active[^1].Send(46, report);
+            var results = group.All(active[^1]);
             foreach (var peer in active)
             {
-                peer.Send(46, report);
-                resultRows = group.All(peer);
-                if (!ReferenceEquals(peer, active[^1]))
-                    That(resultRows.All(rows => !rows.Any(p => p is { Kind: 0, Opcode: 34 })),
-                        "结算等待其余幸存者的原始报告");
-            }
-            foreach (var peer in active)
-            {
-                That(resultRows[Array.IndexOf(peers, peer)].Any(p => p is { Kind: 0, Opcode: 34 }), "换队长后剩余成员可以正常结算");
+                That(results[Array.IndexOf(peers, peer)].Count(p => p is { Kind: 0, Opcode: 34 }) == 1,
+                    "换队长后只等待并结算仍在实例的成员");
                 peer.Send(69); group.All(peer); peer.Send(70);
                 var rights = group.All(peer)[Array.IndexOf(peers, peer)].Single(p => p is { Kind: 1, Opcode: 70 }).Body;
                 int slot = Array.IndexOf(peers, peer);
@@ -113,9 +108,7 @@ internal static partial class PartyDungeonTcpTests
             }
         }
 
-        foreach (bool waitingOnDisconnect in new[] { false, true })
-        using (var group = new Coop(fixture, resources, waitingOnDisconnect ? "resultlost" : "cardexit",
-            new(38, 2, 1085, 249), [3145], 95, 4))
+        using (var group = new Coop(fixture, resources, "cardexit", new(38, 2, 1085, 249), [3145], 95, 4))
         {
             var peers = group.Peers;
             group.Join(); group.Enter(3, 0); group.Load();
@@ -124,28 +117,28 @@ internal static partial class PartyDungeonTcpTests
                 new(group.Information[8], group.Information[9]));
             foreach (var next in path.Skip(1)) { ClearRoom(); group.Move((byte)next.X, (byte)next.Y); group.Load(); }
             ClearRoom();
-            if (waitingOnDisconnect)
+            peers[3].Send(191, [0, 1]); group.All(peers[3]);
+            var report = DungeonSettlementProtocolTests.Report(peers.Select(p => (p.Id, (byte)99)).ToArray());
+            foreach (var peer in peers[..^1])
             {
-                var report = DungeonSettlementProtocolTests.Report(peers.Select(peer => (peer.Id, (byte)99)).ToArray());
-                foreach (var peer in peers.Where((_, slot) => slot != 2))
-                {
-                    peer.Send(46, report);
-                    That(group.All(peer).All(rows => !rows.Any(packet => packet is { Kind: 0, Opcode: 34 })),
-                        "未报告的成员仍在线时不释放普通结算");
-                }
-                peers[2].Dispose();
-                peers[0].Expect(0, 6);
-                var released = new[] { Drain(peers[0]), Drain(peers[1]), Drain(peers[3]) };
-                That(released.All(rows => rows.Count(packet => packet is { Kind: 0, Opcode: 34 }) == 1),
-                    "最后一名未报告的成员断线后，只向在线原成员各释放一次结果");
-                That(fixture.Query("SELECT count(*) FROM character_dungeon_settlement_receipts WHERE character_id IN ($p0,$p1,$p2,$p3)",
-                    peers.Select(peer => (object)peer.Id).ToArray()) is [[3L]], "断线成员没有结算回执");
-                continue;
+                peer.Send(46, report);
+                That(group.All(peer).All(rows => rows.All(p => p is not { Kind: 0, Opcode: 34 or 35 })),
+                    "对白中的队友尚在实例时先到的结果报告不能结算");
             }
-            group.Settle();
             peers[3].Send(13);
             var left = group.All(peers[3]);
             CheckRemoved(left[3], 13);
+            That(left[^1].All(p => p is not { Kind: 0, Opcode: 34 or 35 }) &&
+                left.Take(3).All(rows =>
+                {
+                    int resume = Array.FindIndex(rows, p => p is { Kind: 0, Opcode: 170, Body: [_, _, 1, 1] });
+                    return resume >= 0 && resume < Array.FindIndex(rows, p => p is { Kind: 0, Opcode: 34 }) &&
+                        rows.Count(p => p is { Kind: 0, Opcode: 35 }) == 1;
+                }),
+                "暂停成员退队后恢复原场景，只结算幸存成员且不把离队者带入结算");
+            var initialized = DungeonSettlementProtocolTests.CardRewards(left[0].Single(p => p is { Kind: 0, Opcode: 35 }).Body);
+            That(initialized[0][1].Length != 0 && initialized[0][3].Length == 0,
+                "结算首包已含幸存队友的免费牌，离队成员不再补牌");
             peers[2].Dispose();
             peers[0].Expect(0, 6);
             Drain(peers[0]); Drain(peers[1]); Drain(peers[3]);
@@ -157,7 +150,7 @@ internal static partial class PartyDungeonTcpTests
                 await Task.Delay(TimeSpan.FromSeconds(1));
                 updates.AddRange(Drain(peers[0]));
             }
-            That(updates.Any(p => p is { Kind: 0, Opcode: 35 } && HasCardSeat(p.Body, 1)) &&
+            That(updates.All(p => p is not { Kind: 0, Opcode: 34 or 35 }) &&
                 updates.Any(p => p is { Kind: 1, Opcode: 71, Body: [1, ..] } &&
                     DungeonSettlementProtocolTests.CardMembers(p.Body)[1].Free == 1),
                 "结算中离队及断线后个人自动翻牌仍按原成员归属通知在线幸存者");

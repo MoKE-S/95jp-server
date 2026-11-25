@@ -8,36 +8,31 @@ using DfoServer.Network.Protocol;
 namespace DfoServer.Network.Handlers;
 
 internal sealed class CollectBoxHandler(CollectBoxService service, CollectBoxProjection boxes,
-    InventoryProjection inventory, TimeProvider? clock = null) : IGameCommandModule
+    InventoryProjection inventory, TimeProvider? clock = null, bool retired = false) : IGameCommandModule
 {
     readonly TimeProvider timer = clock ?? TimeProvider.System;
 
     public void Register(GameCommandRegistry commands)
     {
-        if (boxes.HasEpicDisplayBoxes)
-        {
-            commands.Register(CmdPacketType.SELECT_COLLECTBOX, BrowseEpic, nameof(CollectBoxHandler));
-            commands.Register(CmdPacketType.ADD_COLLECTBOX_ITEM, RejectRetired, nameof(CollectBoxHandler));
-            commands.Register(CmdPacketType.REMOVE_COLLECTBOX_ITEM, RejectRetired, nameof(CollectBoxHandler));
-            commands.Register(CmdPacketType.EXTEND_COLLECTBOX_EXPIRY_DATE, RejectRetired, nameof(CollectBoxHandler));
-            return;
-        }
-        commands.Register(CmdPacketType.SELECT_COLLECTBOX, Select, nameof(CollectBoxHandler));
-        commands.Register(CmdPacketType.ADD_COLLECTBOX_ITEM, Add, nameof(CollectBoxHandler));
-        commands.Register(CmdPacketType.REMOVE_COLLECTBOX_ITEM, Remove, nameof(CollectBoxHandler));
-        commands.Register(CmdPacketType.EXTEND_COLLECTBOX_EXPIRY_DATE, Extend, nameof(CollectBoxHandler));
+        commands.Register(CmdPacketType.SELECT_COLLECTBOX,
+            boxes.HasEpicDisplayBoxes ? BrowseEpic : retired ? RejectRetired : Select, nameof(CollectBoxHandler));
+        commands.Register(CmdPacketType.ADD_COLLECTBOX_ITEM, retired ? RejectRetired : Add, nameof(CollectBoxHandler));
+        commands.Register(CmdPacketType.REMOVE_COLLECTBOX_ITEM, retired ? RejectRetired : Remove, nameof(CollectBoxHandler));
+        commands.Register(CmdPacketType.EXTEND_COLLECTBOX_EXPIRY_DATE, retired ? RejectRetired : Extend, nameof(CollectBoxHandler));
     }
 
     async Task<CommandResult> BrowseEpic(GameConnectionContext context, Packet packet)
     {
-        if (packet.Body is not [> 0 and var index]) return await RejectRetired(context, packet);
-        await boxes.BrowseEpicAsync(context, index);
+        if (packet.Body.Length != 1 || packet.Body[0] == 0)
+            return await RejectRetired(context, packet);
+        await boxes.BrowseEpicAsync(context, packet.Body[0]);
         return CommandResult.Handled;
     }
 
     static async Task<CommandResult> RejectRetired(GameConnectionContext context, Packet packet)
     {
-        await context.Reply((CmdPacketType)packet.Opcode, CollectBoxPackets.Mutation(CollectBoxResult.Reject(95)), "legacy_collectbox_retired");
+        var rejection = CollectBoxResult.Reject(CollectBoxService.ErrorUnavailable);
+        await context.Reply((CmdPacketType)packet.Opcode, CollectBoxPackets.Mutation(rejection), "legacy_collectbox_retired");
         return CommandResult.Handled;
     }
 
@@ -68,7 +63,6 @@ internal sealed class CollectBoxHandler(CollectBoxService service, CollectBoxPro
         try
         {
             request = CollectBoxRequests.Add(packet.Body);
-            if (boxes.NativeBoxIndex != 0 && request.Box == boxes.NativeBoxIndex) return await RejectRetired(context, packet);
             result = context.Session.PlanAndCommitCollectBox(
                 character => service.Add(character, request, timer.GetUtcNow()), CollectBoxService.ErrorUnavailable);
         }
@@ -89,7 +83,6 @@ internal sealed class CollectBoxHandler(CollectBoxService service, CollectBoxPro
         try
         {
             request = CollectBoxRequests.Remove(packet.Body);
-            if (boxes.NativeBoxIndex != 0 && request.Box == boxes.NativeBoxIndex) return await RejectRetired(context, packet);
             result = context.Session.PlanAndCommitCollectBox(
                 character => service.Remove(character, request, timer.GetUtcNow()), CollectBoxService.ErrorMissing);
         }
@@ -110,7 +103,6 @@ internal sealed class CollectBoxHandler(CollectBoxService service, CollectBoxPro
         try
         {
             request = CollectBoxRequests.Extend(packet.Body);
-            if (boxes.NativeBoxIndex != 0 && request.Box == boxes.NativeBoxIndex) return await RejectRetired(context, packet);
             result = context.Session.PlanAndCommitCollectBox(
                 character => service.Extend(character, request, timer.GetUtcNow()), CollectBoxService.ErrorUnavailable);
         }

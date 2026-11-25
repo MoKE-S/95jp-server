@@ -62,7 +62,6 @@ internal sealed record InventorySnapshot(ImmutableArray<InventoryItem> Items, us
     public SkinStorageState Skins { get; init; } = SkinStorageState.Empty;
     // 账号皮肤仓只保存账号归属的所有权，选中项始终跟随角色，此副本不写选中字段。
     public SkinStorageState AccountSkins { get; init; } = SkinStorageState.Empty;
-    public ImmutableSortedSet<int> EpicCollection { get; init; } = ImmutableSortedSet<int>.Empty;
     public AvatarPresetState AvatarPresets { get; init; } = AvatarPresetState.Empty;
     public ItemMakingSkillState ItemMakingSkills { get; init; } = ItemMakingSkillState.Empty;
     public ushort AvatarExpansion { get; init; } = 105;
@@ -79,6 +78,7 @@ internal sealed record InventorySnapshot(ImmutableArray<InventoryItem> Items, us
     public AccountCargoState AccountCargo { get; init; } = new();
     public ImmutableArray<ShopPurchaseCount> ShopPurchases { get; init; } = [];
     public EpicPieceBook EpicPieces { get; init; } = EpicPieceBook.Empty;
+    public ImmutableSortedSet<int> EpicCollection { get; init; } = ImmutableSortedSet<int>.Empty;
     public InventoryItem? Find(InventorySlot slot) => Items.SingleOrDefault(item => item.Position == slot);
     public void Validate(bool allocating = false)
     {

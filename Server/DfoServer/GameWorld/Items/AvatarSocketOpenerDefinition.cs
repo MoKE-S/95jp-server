@@ -47,7 +47,7 @@ internal sealed record AvatarSocketOpenerDefinition(ItemTemplate Item, int Mode)
     }
 
     public bool Allows(ItemTemplate target) => target.Kind == ItemKind.Avatar &&
-        (target.Grade == Item.Grade || Item is { Id: 7421, Grade: 3 } && target.Grade == 4) &&
+        (target.Grade == Item.Grade || Item.Id == 7421 && Item.Grade == 3 && target.Grade == 4) &&
         (Mode == 3 || target.EquipmentSlot != 8) &&
         (Mode != 0 || !target.CloneAvatar) && (Mode != 1 || target.CloneAvatar) &&
         (AllowedTargets.IsEmpty || AllowedTargets.Contains(target.Id));

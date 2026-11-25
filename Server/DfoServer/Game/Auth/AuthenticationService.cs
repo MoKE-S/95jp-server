@@ -60,9 +60,6 @@ public sealed partial class AuthenticationService : ILoginAuthenticator
             ? AuthenticationFailure.None : AuthenticationFailure.InvalidCredentials;
     }
 
-    public bool StillValid(AuthenticatedIdentity identity) =>
-        store.Find(identity.AccountId) is { Disabled: false } stored && stored.Revision == identity.AuthGeneration;
-
     public AuthenticationResult VerifyOrCreateLogin(string accountId, string digest, IPAddress peer, string protocol, TimeSpan ttl)
     {
         if (!LoginCredentials.IsAccount(accountId) || !LoginCredentials.IsDigest(digest) || ttl <= TimeSpan.Zero)
@@ -86,6 +83,9 @@ public sealed partial class AuthenticationService : ILoginAuthenticator
         string account = Normalize(accountId);
         return Verify(account, password, store.Find(account), clientAddress, protocolVersion, ttl);
     }
+
+    public bool StillValid(AuthenticatedIdentity identity) =>
+        store.Find(identity.AccountId) is { Disabled: false } stored && stored.Revision == identity.AuthGeneration;
 
     static AuthenticationResult Verify(string account, string password, AccountCredential? stored, IPAddress peer, string protocol, TimeSpan ttl)
     {

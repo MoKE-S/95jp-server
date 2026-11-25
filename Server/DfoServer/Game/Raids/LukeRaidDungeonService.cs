@@ -15,10 +15,12 @@ internal sealed class LukeRaidDungeonService(RaidRegistry registry, PartyService
         (policy.CardRoute is { } cards && !cards.MatchesObjects(objects) ? "luke-card-route-object-catalog-changed" : null) ??
         (policy.FixedRoute is { } route && !route.MatchesObjects(objects) ? "luke-fixed-route-object-catalog-changed" : null);
 
-    public PartyDungeonNotice[] Select(GameSession leader, int dungeon, PartySnapshot? party) =>
-        SelectWithReason(leader, dungeon, party).Notices;
+    public PartyDungeonNotice[] Select(GameSession leader, int dungeon, PartySnapshot? party) => SelectCore(leader, dungeon, party).Notices;
 
-    public (PartyDungeonNotice[] Notices, string? Reason) SelectWithReason(GameSession leader, int? dungeon, PartySnapshot? party)
+    public (PartyDungeonNotice[] Notices, string? Rejection) OpenSelection(GameSession leader, PartySnapshot party) =>
+        SelectCore(leader, null, party);
+
+    (PartyDungeonNotice[] Notices, string? Rejection) SelectCore(GameSession leader, int? dungeon, PartySnapshot? party)
     {
         var raid = registry.FindCurrent(leader, leader.SelectionEpoch);
         if (party is null || !parties.IsCurrent(party)) return ([], "luke-party-stale");
@@ -31,10 +33,8 @@ internal sealed class LukeRaidDungeonService(RaidRegistry registry, PartyService
         var members = raid.Members.Where(member => member.Squad == anchor.Squad).OrderBy(member => member.Slot).ToArray();
         if (members.Length is < 1 or > 4 || members.Length != party.Members.Length ||
             members.Any(member => !party.Members.Any(other => ReferenceEquals(member.Actor.Session, other.Actor.Session) &&
-                ReferenceEquals(member.Actor.Owner, other.Actor.Owner) && member.Actor.Character == other.Actor.Character.Id)))
-            return ([], "luke-squad-party-mismatch");
-        return AccountOwners.Lease.ExecuteGroup<(PartyDungeonNotice[] Notices, string? Reason)>(
-            members.Select(member => (member.Actor.Owner, member.Actor.Character)).ToArray(), () =>
+                ReferenceEquals(member.Actor.Owner, other.Actor.Owner) && member.Actor.Character == other.Actor.Character.Id))) return ([], "luke-squad-party-mismatch");
+        return AccountOwners.Lease.ExecuteGroup<(PartyDungeonNotice[], string?)>(members.Select(member => (member.Actor.Owner, member.Actor.Character)).ToArray(), () =>
         {
             if (!parties.IsCurrent(party) || members.Any(member => !MemberCurrent(member))) return ([], "luke-member-stale");
             var battle = leader.CurrentRaidBattle(anchor.Actor);

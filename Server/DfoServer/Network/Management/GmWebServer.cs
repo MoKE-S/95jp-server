@@ -13,9 +13,10 @@ using Microsoft.Extensions.Logging;
 namespace DfoServer.Network.Management;
 
 internal sealed record GmWebStatus(int Pid, DateTimeOffset StartedAt, int ChannelPort, int GamePort, int GmPort, int GmWebPort,
-    string PvfPath, string DataDirectory, int Online);
+    string PvfPath, string DataDirectory, int Online, long? MemoryBytes = null);
 internal sealed record GmWebAccount(string Account, bool Disabled, long Revision, int Characters);
 internal sealed record GmWebCharacter(int Id, int Slot, string Name, int Job, int GrowType, int Level, long Gold, long Revision);
+
 internal sealed record GmWebCharacterIdentity(int Id, string Account, string Name);
 
 // GM 站点读取服务进程内数据的窄接口；由 ServerRuntime 用同一份已加载资源与存档实现。
@@ -28,6 +29,8 @@ internal interface IGmWebData
     GmWebCharacterIdentity? ResolveCharacter(ushort? id, string? account, string? name) => null;
     // 经服务进程内的开发 GM 执行器运行一行命令（与 --gm-port 同一入口，在线角色走原 owner 的在线提交路径）。
     string Command(string line);
+    Task<object> ManageInventoryAsync(Infrastructure.GmInventoryChange change) =>
+        throw new InvalidOperationException("此服务未开放邮箱与背包管理动作");
     object ManageAccount(string operation, string account, string? password, long revision, bool? disabled) =>
         throw new InvalidOperationException("此服务未开放账号管理接口");
     object ReadCharacterProgress(string account, string name) => throw new InvalidOperationException("此服务未开放荣誉与决斗管理");
@@ -168,22 +171,6 @@ internal static partial class GmWebServer
         if (managementPort == 0) return;
         app.MapGet("/api/status", () => Results.Json(data.Status()));
         app.MapGet("/api/online", () => Results.Json(data.Online()));
-        app.MapGet("/api/accounts", () => Results.Json(data.Accounts()));
-        MapAccounts(app, data);
-        app.MapGet("/api/accounts/{account}/characters", (string account) =>
-            data.Characters(account) is { } rows ? Results.Json(rows) : Results.NotFound(new { error = "账号不存在" }));
-        MapReads(app, data);
-        MapWrites(app, data);
-        MapOperations(app, data);
-        MapCharacterOperations(app, data);
-        MapAvatar(app, data);
-        MapConfigurations(app, data);
-    }
-
-    // 只读详情与物品库：全部是已有 GM 查询命令的 JSON 结果，不改库。
-    static void MapReads(WebApplication app, IGmWebData data)
-    {
-        app.MapGet("/api/professions", () => Reply(data.Command("profession-options")));
         app.MapGet("/api/characters/resolve", (string? id, string? account, string? name) =>
         {
             ushort? numeric = null;
@@ -199,6 +186,23 @@ internal static partial class GmWebServer
             return resolved is null ? Results.NotFound(new { ok = false, error = "角色不存在或无法唯一确认" }) :
                 Results.Json(new { ok = true, data = resolved });
         });
+        app.MapGet("/api/accounts", () => Results.Json(data.Accounts()));
+        MapAccounts(app, data);
+        app.MapGet("/api/accounts/{account}/characters", (string account) =>
+            data.Characters(account) is { } rows ? Results.Json(rows) : Results.NotFound(new { error = "账号不存在" }));
+        MapReads(app, data);
+        MapWrites(app, data);
+        MapOperations(app, data);
+        MapInventoryActions(app, data);
+        MapCharacterOperations(app, data);
+        MapAvatar(app, data);
+        MapConfigurations(app, data);
+    }
+
+    // 只读详情与物品库：全部是已有 GM 查询命令的 JSON 结果，不改库。
+    static void MapReads(WebApplication app, IGmWebData data)
+    {
+        app.MapGet("/api/professions", () => Reply(data.Command("profession-options")));
         app.MapGet("/api/characters/{account}/{name}/identity", (string account, string name) =>
         {
             if (!Token.IsMatch(account) || !Token.IsMatch(name)) return Bad("账号或角色名无效");
@@ -215,12 +219,12 @@ internal static partial class GmWebServer
                 "mails" => $"account {account} mails {name}",
                 "wallet" => $"account {account} wallet {name}",
                 "summary" => $"account {account} show {name}",
-                "appearance" => $"account {account} appearance {name}",
                 "quests" => $"account {account} quests {name}",
                 "skills" => $"account {account} skills {name}",
                 "stats" => $"account {account} stats {name}",
                 "skill-list" => $"account {account} skill-list {name}",
                 "equip-slots" => $"account {account} equip-slots {name}",
+                "appearance" => $"account {account} appearance {name}",
                 "expert-job" => $"account {account} expert-job {name}",
                 "growth" => $"account {account} grow-options {name}",
                 "guild-create-info" => $"account {account} guild-create-info {name}",
@@ -254,7 +258,7 @@ internal static partial class GmWebServer
         });
         app.MapPost("/api/disconnect", (HttpContext http, KickBody b) =>
         {
-            if (!Token.IsMatch(b.Account)) return Bad("账号无效");
+            if (string.IsNullOrEmpty(b.Account) || !Token.IsMatch(b.Account)) return Bad("账号无效");
             if (b.Confirm != true) return Bad("需要二次确认");
             bool ok = data.Disconnect(b.Account);
             string result = ok ? "OK 已断开该账号的连接" : "ERR 账号不在线";
@@ -321,7 +325,7 @@ internal static partial class GmWebServer
         });
         app.MapPost("/api/kick", async (HttpContext http, KickBody b) =>
         {
-            if (!Token.IsMatch(b.Account) || b.Name is not null && !Token.IsMatch(b.Name)) return Bad("账号或角色名无效");
+            if (string.IsNullOrEmpty(b.Account) || !Token.IsMatch(b.Account) || b.Name is not null && !Token.IsMatch(b.Name)) return Bad("账号或角色名无效");
             if (b.Confirm != true) return Bad("需要二次确认");
             bool ok = await data.ForceReturnAsync(b.Account, b.Name);
             string result = ok ? "OK 已让角色回到选角" : "ERR 账号不在线，或指定角色不在游戏中";
@@ -338,7 +342,7 @@ internal static partial class GmWebServer
         app.MapPost("/api/currency", (HttpContext http, CurrencyBody b) =>
         {
             if (Invalid(b.Account, b.Name, b.Confirm) is { } bad) return bad;
-            if (!Token.IsMatch(b.Key) || b.Op is not ("set" or "add" or "sub") || b.Amount is < 0 or > int.MaxValue) return Bad("货币参数无效");
+            if (string.IsNullOrEmpty(b.Key) || !Token.IsMatch(b.Key) || b.Op is not ("set" or "add" or "sub") || b.Amount is < 0 or > int.MaxValue) return Bad("货币参数无效");
             return Run(http, data, "currency", b.Account, b.Name, $"account {b.Account} currency {b.Name} {b.Key} {b.Op} {b.Amount}", $"account {b.Account} wallet {b.Name}");
         });
         app.MapPost("/api/level", (HttpContext http, LevelBody b) =>
@@ -392,10 +396,20 @@ internal static partial class GmWebServer
             return Run(http, data, "expert-job", b.Account, b.Name,
                 $"account {b.Account} expert-job {b.Name} {b.Type} {b.Level}", $"account {b.Account} expert-job {b.Name}");
         });
-        app.MapGet("/api/characters/{account}/{name}/set/{index:int}", (string account, string name, int index) =>
+        app.MapGet("/api/characters/{account}/{name}/set/{index:int}", (string account, string name, int index, string? members) =>
         {
             if (!Token.IsMatch(account) || !Token.IsMatch(name) || index <= 0) return Bad("账号、角色或套装编号无效");
-            return Reply(data.Command($"account {account} set-members {name} {index}"));
+            if (string.IsNullOrWhiteSpace(members)) return Bad("套装成员清单无效");
+            var parsed = new List<int>();
+            foreach (string part in members.Split(','))
+            {
+                if (!int.TryParse(part, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int id) || id <= 0)
+                    return Bad("套装成员清单无效");
+                parsed.Add(id);
+            }
+            int[] ids = [.. parsed];
+            if (!ValidSetMembers(ids)) return Bad("套装成员清单无效");
+            return Reply(data.Command($"account {account} set-members {name} {index} members:{string.Join(',', ids)}"));
         });
         app.MapGet("/api/characters/{account}/{name}/growth", (string account, string name) =>
             !Token.IsMatch(account) || !Token.IsMatch(name) ? Bad("账号或角色名无效") : Reply(data.Command($"account {account} grow-options {name}")));
@@ -461,12 +475,12 @@ internal static partial class GmWebServer
                     unavailableCompanions = unavailable.Clone();
                 if (document.RootElement.TryGetProperty("supportCompanions", out var values) && values.ValueKind == JsonValueKind.Array &&
                     values.EnumerateArray().All(value => value.ValueKind == JsonValueKind.String &&
-                        value.GetString() is "wangfugui" or "guangbing" or "female-crusader" or "enchantress"))
+                        value.GetString() is "wangfugui" or "guangbing" or "female-crusader" or "enchantress" or "nen-emperor"))
                 {
                     selections = values.EnumerateArray().Select(value => value.GetString()!).ToArray();
                 }
                 else if (document.RootElement.TryGetProperty("supportCompanion", out var value) && value.ValueKind == JsonValueKind.String &&
-                    value.GetString() is "off" or "wangfugui" or "guangbing" or "female-crusader" or "enchantress")
+                    value.GetString() is "off" or "wangfugui" or "guangbing" or "female-crusader" or "enchantress" or "nen-emperor")
                     selections = value.GetString() == "off" ? [] : [value.GetString()!];
             }
             catch (JsonException) { }
@@ -477,20 +491,21 @@ internal static partial class GmWebServer
             ["ignoreAbsoluteExpiration"] = Flag("cash-shop-expiration", "ignoreAbsoluteExpiration"),
             ["ignoreUsablePeriod"] = Flag("cash-shop-usable-period", "ignoreUsablePeriod"),
             ["premiumPcRoom"] = Flag("pc-room", "premiumPcRoom"),
-            ["supportCompanion"] = selections is null ? null : selections.FirstOrDefault(name => name != "guangbing") ?? selections.FirstOrDefault() ?? "off",
+            ["supportCompanion"] = selections is null ? null : selections.FirstOrDefault(name => name is not ("guangbing" or "nen-emperor")) ?? selections.FirstOrDefault() ?? "off",
             ["supportCompanions"] = selections,
             ["supportedCompanions"] = supportedCompanions,
             ["unavailableCompanions"] = unavailableCompanions,
             ["supportCompanionTiers"] = companionTiers,
             ["profiles"] = companionProfiles,
-            ["supportAuxiliary"] = selections is null ? null : selections.FirstOrDefault(name => name != "guangbing") ?? "off",
-            ["supportSynergies"] = selections?.Where(name => name == "guangbing").ToArray(),
+            ["supportAuxiliary"] = selections is null ? null : selections.FirstOrDefault(name => name is not ("guangbing" or "nen-emperor")) ?? "off",
+            ["supportSynergies"] = selections?.Where(name => name is "guangbing" or "nen-emperor").ToArray(),
             ["supportAuxiliaryLimit"] = 1,
             ["supportSynergyLimit"] = 2,
             ["summonWangFugui"] = selections?.Contains("wangfugui"),
             ["summonGuangbing"] = selections?.Contains("guangbing"),
             ["summonFemaleCrusader"] = selections?.Contains("female-crusader"),
-            ["summonEnchantress"] = selections?.Contains("enchantress")
+            ["summonEnchantress"] = selections?.Contains("enchantress"),
+            ["summonNenEmperor"] = selections?.Contains("nen-emperor")
         };
     }
 

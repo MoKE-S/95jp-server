@@ -32,7 +32,7 @@ internal sealed record DungeonStaticTopology(
                 maze.DummyStages.Count != 0 || maze.StoryStages.Count != 0 || maze.WarpMaps.Count != 0 ||
                 maze.BossEntrance is not null || maze.HellParty is not null || maze.IsLostLand || maze.IsTrainingRoom ||
                 maze.IsClassExperience || maze.IsGriefTower || maze.IsBossRush || maze.IsDespairTower || maze.IsUltimateAltar ||
-                maze.IsTournament || maze.WeddingCoupleRoom is not null || maze.MockBattleRoom is not null)
+                maze.IsTournament || maze.IsDazzlementTowerRoom || maze.WeddingCoupleRoom is not null || maze.MockBattleRoom is not null)
                 return Unsupported("任务回放单房资源身份或零出口合同不匹配");
             return new([new(replayDeclared,0)],[],null);
         }
@@ -56,7 +56,7 @@ internal sealed record DungeonStaticTopology(
             maze.Starts[0] == maze.Bosses[0] || maze.QuestConnectionTokens.Count != 0 || maze.MapAlternatives.Count != 0 ||
             maze.LayeredMaps.Count != 0 || maze.ConditionalMaps.Count != 0 || maze.DummyStages.Count != 0 ||
             maze.StoryStages.Count != 0 || maze.BossEntrance is not null || maze.HellParty is not null ||
-            maze.IsTrainingRoom || maze.IsClassExperience || maze.IsGriefTower || maze.IsDespairTower || maze.IsUltimateAltar || maze.IsTournament))
+            maze.IsTrainingRoom || maze.IsClassExperience || maze.IsGriefTower || maze.IsDespairTower || maze.IsUltimateAltar || maze.IsTournament || maze.IsDazzlementTowerRoom))
             return Unsupported("遗忘之地专用地图结构不匹配");
         // 该标记只由严格资源池设置；仍核对唯一实际地图，不能借它放行普通BB。
         if (maze.IsGriefTower && maze.ResourceError is null && maze.Width == 1 && maze.Height == 1 &&

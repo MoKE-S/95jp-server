@@ -155,6 +155,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
     public bool CanRetryCosmoDungeon() => Execute(current => current.All(m =>
         m.Actor.Session.FormalDungeonResultFocus() is { } scene && m.Actor.Session.CanRetryCosmoDungeon(scene,partyAdmission:true)));
     public Guid Id { get; } = id;
+    public SemaphoreSlim Commands => party.Commands;
     public bool IsExecuting => ReferenceEquals(executing, this);
     public PartyMember[] Members => Volatile.Read(ref members);
     public byte Leader => Members.Any(m => m.Slot == party.Leader) ? party.Leader : Members.Select(m => m.Slot).DefaultIfEmpty((byte)0).Min();
@@ -279,7 +280,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         return GameSession.ObserveRaidPartyRun(current, Id, completed.ToArray(), observeMap: true);
     }
 
-    public PartyDungeonNotice[] Move(GameSession reporter, byte x, byte y, byte kind) => Execute(current =>
+    public PartyDungeonNotice[] Move(GameSession reporter, byte x, byte y, byte kind, bool helperForced = false) => Execute(current =>
     {
         if (!current.Any(m => ReferenceEquals(m.Actor.Session, reporter)) || kind > 1 || pendingDeath is not null || pendingScene is not null ||
             reporter.CurrentDungeonDeathReturn() is not null ||
@@ -290,11 +291,13 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
             scene.Snapshot.CurrentMap != leaderScene.Snapshot.CurrentMap ||
             !scene.Snapshot.LivingMonsters.SequenceEqual(leaderScene.Snapshot.LivingMonsters)) ||
             current.Any(member => !member.Actor.Session.CanMoveEvildomWarChallengeWithParty(x, y, kind))) return [];
-        if (reporter.MoveFormalDungeon(x, y, kind) is not { } first) return [];
+        helperForced &= kind == 0 && current.Any(member => member.Slot == Leader && ReferenceEquals(member.Actor.Session, reporter));
+        if (reporter.MoveFormalDungeon(x, y, kind, helperForced) is not { } first) return [];
         var notices = current.Select(m => new PartyDungeonNotice(PartyDungeonNoticeKind.Move, m, current,
-            ReferenceEquals(m.Actor.Session, reporter) ? first : m.Actor.Session.MoveFormalDungeon(x, y, kind) ??
+            ReferenceEquals(m.Actor.Session, reporter) ? first : m.Actor.Session.MoveFormalDungeon(x, y, kind, helperForced) ??
                 throw new InvalidOperationException("共享房间推进的角色投影不一致"))).ToArray();
         loaded.Clear();
+        if (!first.NavigationReplay) SetStoryRoom(null);
         return notices;
     });
 
@@ -493,21 +496,25 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
             reporter.CurrentFormalDungeonScene(), Pickup: result, Peer: member.Actor.Character.Id)];
     });
 
-    internal PartyDungeonNotice[] FinishRevisedBeastDefeat() => Execute(current =>
+    public PartyDungeonNotice[] FinishRevisedBeastDefeat() => Execute<PartyDungeonNotice[]>(current =>
     {
-        var rows = current.Select(member => (Member: member, Death: member.Actor.Session.CurrentDungeonDeathReturn())).ToArray();
-        if (rows.Any(row => row.Death is not { } death || death.InstanceId != Id ||
-            !row.Member.Actor.Session.CanFinishRevisedBeastDeathTimeout(death))) return [];
-        return rows.Select(row => new PartyDungeonNotice(PartyDungeonNoticeKind.RevisedBeastDefeat, row.Member, current,
-            row.Member.Actor.Session.FinishRevisedBeastDeathTimeout(row.Death!) ??
-                throw new InvalidOperationException("魔兽队伍失败时原死亡回执失效"))).ToArray();
+        var deaths = current.Select(member => (Member: member, Receipt: member.Actor.Session.CurrentDungeonDeathReturn())).ToArray();
+        if (deaths.Any(row => row.Receipt is null ||
+            !row.Member.Actor.Session.CanFinishRevisedBeastDeathTimeout(row.Receipt))) return [];
+
+        return deaths.Select(row =>
+        {
+            var scene = row.Member.Actor.Session.FinishRevisedBeastDeathTimeout(row.Receipt!) ??
+                throw new InvalidOperationException("魔兽队伍失败结算前的死亡回执已失效");
+            return new PartyDungeonNotice(PartyDungeonNoticeKind.RevisedBeastDefeat, row.Member, current, scene);
+        }).ToArray();
     });
 
     public PartyDungeonNotice[] ResultSelection(GameSession leader) => Execute(current =>
     {
         if (!current.Any(m => m.Slot == Leader && ReferenceEquals(m.Actor.Session, leader)) ||
-            current.Any(m => m.Actor.Session.FormalDungeonResultFocus() is null &&
-                m.Actor.Session.CurrentRevisedBeastSettlement() is null) || pendingDeath is not null || pendingScene is not null) return [];
+            current.Any(m => m.Actor.Session.FormalDungeonResultFocus() is null && m.Actor.Session.CurrentRevisedBeastSettlement() is null) ||
+            pendingDeath is not null || pendingScene is not null) return [];
         var result = PartyDungeonService.Exit(store, current, PartyDungeonExitKind.ResultSelection);
         if (result.Length == 0) return [];
         foreach (var member in current) member.Actor.Session.RemovePartyDungeon(this);
@@ -532,8 +539,8 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
     public PartyDungeonNotice[] ResultReturn(GameSession leader) => Execute(current =>
     {
         if (!current.Any(m => m.Slot == Leader && ReferenceEquals(m.Actor.Session, leader)) ||
-            current.Any(m => m.Actor.Session.FormalDungeonResultFocus() is null &&
-                m.Actor.Session.CurrentRevisedBeastSettlement() is null) || pendingDeath is not null || pendingScene is not null) return [];
+            current.Any(m => m.Actor.Session.FormalDungeonResultFocus() is null && m.Actor.Session.CurrentRevisedBeastSettlement() is null) ||
+            pendingDeath is not null || pendingScene is not null) return [];
         var result = PartyDungeonService.Exit(store, current, PartyDungeonExitKind.ResultReturn);
         if (result.Length == 0) return [];
         foreach (var member in current) member.Actor.Session.RemovePartyDungeon(this);
@@ -575,7 +582,14 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         {
             session.SetMarriageDungeonWitness(this, null);
             marriagePartyInvalid = true;
-            removed = members.FirstOrDefault(m => ReferenceEquals(m.Actor.Session, session))?.Actor.Character.Id ?? 0;
+            var leaving = members.FirstOrDefault(m => ReferenceEquals(m.Actor.Session, session));
+            removed = leaving?.Actor.Character.Id ?? 0;
+            if (leaving is not null)
+            {
+                storyResumes[leaving.Slot] |= storyPaused[leaving.Slot];
+                storyPaused[leaving.Slot] = 0;
+                settlementReports[leaving.Slot] = null;
+            }
             members = members.Where(m => !ReferenceEquals(m.Actor.Session, session)).ToArray();
             session.RemovePartyDungeon(this);
             if (members.Length == 0) ClearCards();
@@ -583,7 +597,8 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         if (removed == 0 || !Members.Any(m => m.IsCurrent() && ReferenceEquals(m.Actor.Session.PartyDungeon, this))) return [];
         return Execute(current =>
         {
-            var notices = current.Select(m => new PartyDungeonNotice(PartyDungeonNoticeKind.MemberLeft, m, current, Peer: removed)).ToList();
+            var notices = ReleaseStoryResumes(current).ToList();
+            notices.AddRange(current.Select(m => new PartyDungeonNotice(PartyDungeonNoticeKind.MemberLeft, m, current, Peer: removed)));
             if (current.All(m => m.Actor.Session.Phase == SessionPhase.Loading)) notices.AddRange(ReleaseLoading(current));
             return notices.ToArray();
         });

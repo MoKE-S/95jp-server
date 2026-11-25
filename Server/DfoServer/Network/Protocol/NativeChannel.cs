@@ -13,7 +13,7 @@ namespace DfoServer.Network.Protocol;
 
 // 只索引原游戏连接的传输引用；owner、角色和副本状态仍归原 GameSession。
 internal sealed partial class NativeChannel(ServerOptions options, OnlineSessionDirectory online, ServerLog log,
-    NpcFavorAppearanceService? favorNpcs = null) : IConnectionProtocol
+    NpcFavorAppearanceService? favorNpcs = null, TimeProvider? timeProvider = null) : IConnectionProtocol
 {
     readonly ConcurrentDictionary<uint, Registration> registrations = new();
     TcpListener? listener;
@@ -55,16 +55,21 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
     bool IsRegistered(Registration entry) => registrations.TryGetValue(entry.Token, out var current) &&
         ReferenceEquals(current, entry) && IsOnline(entry.Context);
 
+    static IPAddress NormalizeAddress(IPAddress address) => address.IsIPv4MappedToIPv6 ? address.MapToIPv4() : address;
+
     NativeLease Bind(uint token, ConnectionContext connection)
     {
         if (!registrations.TryGetValue(token, out var entry))
             throw new InvalidDataException("Unknown native association");
+        if (!NormalizeAddress(connection.Peer).Equals(NormalizeAddress(entry.Context.Peer)))
+        {
+            log.Write("native_peer_mismatch", new { Connection = connection.Id, GameConnection = entry.Context.Id });
+            throw new InvalidDataException("Native peer address mismatch");
+        }
         NativeLease? previous = null;
         var next = entry.Context.Owner.Execute(() =>
         {
             if (!IsRegistered(entry)) throw new InvalidDataException("Expired native association");
-            if (!NormalizePeer(connection.Peer).Equals(NormalizePeer(entry.Context.Peer)))
-                throw new InvalidDataException("Native association peer does not match game connection");
             var value = new NativeLease(entry, connection, () => Disconnect(connection));
             previous = Interlocked.Exchange(ref entry.Current, value);
             return value;
@@ -73,8 +78,6 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
         try { previous?.Disconnect(); return next; }
         catch { next.Dispose(); throw; }
     }
-
-    static IPAddress NormalizePeer(IPAddress peer) => peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer;
 
     void Disconnect(ConnectionContext connection)
     {
@@ -89,12 +92,8 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
 
     public async Task RunAsync(ConnectionContext connection)
     {
-        NativePacket packet;
-        using (var firstFrame = CancellationTokenSource.CreateLinkedTokenSource(connection.Stop))
-        {
-            firstFrame.CancelAfter(TimeSpan.FromSeconds(15));
-            packet = await NativeFrame.ReadAsync(connection.Stream, firstFrame.Token);
-        }
+        var packet = await NativeFrame.ReadAsync(connection.Stream, connection.Stop,
+            timeProvider: timeProvider, readTimeout: TimeSpan.FromSeconds(15));
         await using var lease = Bind(packet.Association, connection);
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection.Stop, lease.Context.Stop);
         log.Write("native_associated", new { Connection = connection.Id, GameConnection = lease.Context.Id,
@@ -112,30 +111,29 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
                     GameConnection = lease.Context.Id, Length = packet.Body.Length });
                 fragmentRecoveryLogged = true;
             }
-            if (await RelayAsync(packet, lease))
+            if (!await RelayAsync(packet, lease))
             {
-                packet = await NativeFrame.ReadAsync(connection.Stream, lifetime.Token, lease.Entry.Token);
-                continue;
-            }
-            await lease.Context.CommandGate.WaitAsync(lifetime.Token);
-            try
-            {
-                lease.Context.Owner.Execute(() =>
+                await lease.Context.CommandGate.WaitAsync(lifetime.Token);
+                try
                 {
-                    if (!IsRegistered(lease.Entry) || !ReferenceEquals(Volatile.Read(ref lease.Entry.Current), lease))
-                        throw new InvalidDataException("Expired native connection");
-                    return true;
-                });
-                // 未接入真实实例来源的载荷只记录边界，不向任务领域伪造观察或成功应答。
-                if (!unimplementedLogged)
-                {
-                    log.Write("native_unimplemented", new { Connection = connection.Id, GameConnection = lease.Context.Id,
-                        Length = packet.Body.Length });
-                    unimplementedLogged = true;
+                    lease.Context.Owner.Execute(() =>
+                    {
+                        if (!IsRegistered(lease.Entry) || !ReferenceEquals(Volatile.Read(ref lease.Entry.Current), lease))
+                            throw new InvalidDataException("Expired native connection");
+                        return true;
+                    });
+                    // 未接入真实实例来源的载荷只记录边界，不向任务领域伪造观察或成功应答。
+                    if (!unimplementedLogged)
+                    {
+                        log.Write("native_unimplemented", new { Connection = connection.Id, GameConnection = lease.Context.Id,
+                            Length = packet.Body.Length });
+                        unimplementedLogged = true;
+                    }
                 }
+                finally { lease.Context.CommandGate.Release(); }
             }
-            finally { lease.Context.CommandGate.Release(); }
-            packet = await NativeFrame.ReadAsync(connection.Stream, lifetime.Token, lease.Entry.Token);
+            packet = await NativeFrame.ReadAsync(connection.Stream, lifetime.Token, allowIdleBeforeFrame: true, timeProvider: timeProvider,
+                establishedSource: lease.Entry.Token);
         }
     }
 

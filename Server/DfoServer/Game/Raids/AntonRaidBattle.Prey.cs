@@ -267,7 +267,8 @@ internal sealed partial class AntonRaidBattle
     AntonRaidBattleView SpawnPreyDefence(AntonRaidBattleView state, int tower)
     {
         if (state.Phase != 0 || state.Dungeons.GetValueOrDefault(tower) != RaidDungeonState.Open) return state;
-        int slot = state.Symbols[$"[{PreyGuideTowerSymbolPrefix(tower)} magic tower spawn position]"] - 300;
+        string prefix = PreyGuideTowerSymbolPrefix(tower);
+        int slot = state.Symbols[$"[{prefix} magic tower spawn position]"] - 300;
         if (slot is < 1 or > 16 || state.Symbols[$"[area_{slot}]"] != 0)
             slot = FindPreyGuideSpawnSlot(state);
         if (slot == 0) return state;

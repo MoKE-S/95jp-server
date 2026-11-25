@@ -49,7 +49,7 @@ internal sealed record GuildManagementCommit(ushort Error, uint GuildId = 0, lon
 internal interface IGuildManagementStore
 {
     GuildManagementState? ReadGuildManagement(AccountOwners.Lease owner, ushort characterId);
-    uint ReadGuildAttendanceCount(uint guildId, long now);
+    uint ReadGuildAttendanceCount(uint guildId, long now) => 0;
     GuildManagementTarget? FindGuildManagementTarget(string name);
     GuildManagementCommit ChangeGuildManagement(GuildManagementIdentity actor, GuildManagementChange change, long now);
     GuildManagementCommit JoinGuildInvitation(GuildManagementIdentity inviter, GuildManagementIdentity target,
@@ -93,8 +93,8 @@ internal sealed class GuildManagementService(IGuildManagementStore store, Online
         int limit = Capacity(actor);
         if (state.Members.Length >= limit) return 38;
         uint attendance = store.ReadGuildAttendanceCount(state.Guild.Id, Now);
-        uint rank = ranking?.OfficialRank(state.Guild.Id) ?? 0;
-        var invite = new GuildInvitation(actor, peer, state, NowMillis + 15_000, limit, attendance, rank);
+        uint officialRank = ranking?.OfficialRank(state.Guild.Id) ?? 0;
+        var invite = new GuildInvitation(actor, peer, state, NowMillis + 15_000, limit, attendance, officialRank);
         lock (invitations.SyncRoot)
         {
             if (permits.HasParticipant(actor.CharacterId, Now) || permits.HasParticipant(peer.CharacterId, Now)) return 103;

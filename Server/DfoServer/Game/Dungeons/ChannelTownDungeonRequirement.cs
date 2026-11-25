@@ -22,7 +22,8 @@ internal static class ChannelTownDungeonRequirement
             var rows = definition.RequiredItemRows;
             if (rows.IsEmpty || rows.Any(row => row.Third != 1)) return "channel-town-required-item-format";
             if (pieces is null) return "channel-town-required-item-unverifiable";
-            if (DungeonFreePassEntryCost.Ancient(inventory, pieces, utcNow, passes) is not null) return null;
+            if (DungeonFreePassEntryCost.SelectAncientInfinite(inventory, pieces, utcNow, passes) is not null)
+                return null;
             return InventoryMaterialConsumptionService.Plan(inventory,
                 rows.Select(row => new ItemMaterialCost(row.ItemId, row.Count)).ToArray(), pieces, utcNow).Accepted
                 ? null : "ancient-required-items-insufficient";

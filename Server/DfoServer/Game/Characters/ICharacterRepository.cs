@@ -4,7 +4,6 @@ using DfoServer.GameWorld.Towns;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Dungeons;
 using DfoServer.GameWorld.Characters;
-using DfoServer.GameWorld.Dungeons;
 using DfoServer.Game.Quests;
 using DfoServer.Game.Skills;
 namespace DfoServer.Game.Characters;
@@ -40,13 +39,11 @@ internal interface ICharacterRepository
     DfoServer.Game.Adventure.AdventureSnapshot CommitAdventureRepresentative(AccountOwners.Lease owner,
         DfoServer.Game.Adventure.AdventureRepresentativePlan plan, DfoServer.GameWorld.Adventure.AdventureCatalog catalog, DateTimeOffset now);
     DfoServer.Game.Adventure.AdventureSnapshot ReadAdventure(AccountOwners.Lease owner, DfoServer.GameWorld.Adventure.AdventureCatalog catalog, DateTimeOffset now);
-    // 每周地下城信息页：718名册含等级/职业/成长与本周各列已用次数，791保存客户端提交的5槽位排列。
+    // 每周地下城信息页：718名册含等级/职业/成长，719从各玩法权威账本按各自重置周期读出周/日已用次数，791保存客户端提交的5槽位排列。
     System.Collections.Immutable.ImmutableArray<DfoServer.Game.Adventure.AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(
-        AccountOwners.Lease owner, int week);
-    System.Collections.Immutable.ImmutableArray<DfoServer.Game.Adventure.AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(
-        AccountOwners.Lease owner, DateTimeOffset now, DfoServer.GameWorld.Dungeons.DungeonIncountCatalog? incounts,
-        DfoServer.Game.Raids.RaidWeeklyCycle? lukeCycle) =>
-        ReadAdventureWeeklyRoster(owner, DfoServer.Game.Dungeons.WeeklyDungeonPolicy.WeekKey(now));
+        AccountOwners.Lease owner, DateTimeOffset now,
+        DfoServer.GameWorld.Dungeons.DungeonIncountCatalog? incounts = null,
+        DfoServer.Game.Raids.RaidWeeklyCycle? lukeCycle = null);
     System.Collections.Immutable.ImmutableArray<byte> ReadAdventureWeeklyConfig(AccountOwners.Lease owner);
     void WriteAdventureWeeklyConfig(AccountOwners.Lease owner, System.Collections.Immutable.ImmutableArray<byte> slots);
     // 结算加成只读取账号等级，不装载商店、代表与远征；未初始化账号按初始等级1处理。
@@ -135,12 +132,13 @@ internal interface ICharacterRepository
     PreyNormalProgress LoadPreyNormalProgress(AccountOwners.Lease owner, ushort characterId);
     AntonNormalProgress LoadAntonNormalProgress(AccountOwners.Lease owner, ushort characterId);
     DazzlementTowerState LoadDazzlementTower(AccountOwners.Lease owner);
-    (DazzlementTowerState State, DazzlementWeeklyProgress Progress) LoadDazzlementTowerSnapshot(AccountOwners.Lease owner, ushort characterId) =>
-        (LoadDazzlementTower(owner), DazzlementWeeklyProgress.Initial(0));
-    DazzlementClaimResult ClaimDazzlementRewards(AccountOwners.Lease owner, Character expected, DazzlementTowerAdmission period,
-        DazzlementTowerCatalog catalog, IReadOnlyList<DazzlementRewardSelection> selections, GameWorld.Items.ItemCatalog items,
-        GameWorld.Items.GoldLimitCatalog gold, GameWorld.Items.EpicPieceCatalog pieces, DateTimeOffset now) =>
-        throw new NotSupportedException("Repository does not implement Dazzlement reward claims");
+    DazzlementTowerProgress LoadDazzlementTowerProgress(AccountOwners.Lease owner, ushort characterId);
+    (DazzlementTowerState State, DazzlementTowerProgress Progress) LoadDazzlementTowerSnapshot(AccountOwners.Lease owner, ushort characterId);
+    DazzlementClaimResult ClaimDazzlementTowerRewards(AccountOwners.Lease owner, Character expected,
+        DazzlementTowerAdmission period, DfoServer.GameWorld.Dungeons.DazzlementTowerCatalog catalog,
+        IReadOnlyList<DazzlementRewardSelection> selections, DfoServer.GameWorld.Items.ItemCatalog items,
+        DfoServer.GameWorld.Items.GoldLimitCatalog goldLimits, DfoServer.GameWorld.Items.EpicPieceCatalog pieces,
+        DateTimeOffset utcNow);
     GriefTowerProgress ReadGriefTower(AccountOwners.Lease owner, ushort characterId);
     DungeonSpecialEntryUsage LoadSpecialEntryUsage(AccountOwners.Lease owner, Character expected, int day, DungeonSpecialEntryKind kind);
     DungeonDespairProgress LoadDespairProgress(AccountOwners.Lease owner, Character expected);
@@ -194,6 +192,6 @@ internal interface ICharacterRepository
     DfoServer.Game.Dungeons.CrackDailyCommit CommitCrackClear(DfoServer.Game.Accounts.AccountOwners.Lease owner, Character expected, int day, DfoServer.Game.Dungeons.CrackDailyState state, DfoServer.Game.Inventory.Models.InventoryPlan? reward);
     Character ClaimGrowthCapsule(AccountOwners.Lease owner, Character expected, uint requiredExperience = 10_000_000) =>
         throw new NotSupportedException("仓库不支持角色成长胶囊");
-    Character ConvertPvpPrivateToNormal(AccountOwners.Lease owner, Character expected) =>
+    Character ConvertPvpPrivateToNormal(AccountOwners.Lease owner, Character expected, InventoryPlan? stripInventory = null, long? utcSeconds = null) =>
         throw new NotSupportedException("仓库不支持决斗专用角色转普通角色");
 }

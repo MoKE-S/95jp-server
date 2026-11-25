@@ -32,6 +32,7 @@ internal sealed partial class ItemCatalog
     readonly ConcurrentDictionary<int, Lazy<LegacyStatusConsumableDefinition?>> legacyStatusConsumables = new();
     readonly ConcurrentDictionary<int, Lazy<FatigueConsumableDefinition?>> fatigueConsumables = new();
     readonly ConcurrentDictionary<int, Lazy<ActionConsumableDefinition?>> actionConsumables = new();
+    readonly ConcurrentDictionary<int, Lazy<ItemChangeDefinition?>> itemChanges = new();
     readonly ConcurrentDictionary<int, Lazy<InventoryExpansionDefinition?>> inventoryExpansions = new();
     readonly ConcurrentDictionary<int, Lazy<EquipmentPeriodChangeDefinition?>> periodChanges = new();
     readonly ConcurrentDictionary<int, Lazy<StackableFile>> stackableDefinitions = new();
@@ -112,8 +113,7 @@ internal sealed partial class ItemCatalog
         cosmoPasses = new(() => CosmoPassCost.Load(archive));
         legendHellPasses = new(() => LegendHellPassCost.Load(archive));
         ordinaryHellPasses = new(() => OrdinaryHellPassCost.Load(archive));
-        dungeonFreePasses = new(() => DungeonFreePassCost.Load(archive).Where(row =>
-            stackable.ContainsKey(row.ItemId) && Get(row.ItemId).Kind is ItemKind.Material or ItemKind.Quest).ToImmutableArray());
+        dungeonFreePasses = new(() => DungeonFreePassCost.Load(archive));
         runeSystem = new(() => RuneSystemFile.Parse(
             archive.ReadTokens("etc/runesystem.etc"), archive.ResolveString));
         talismanRefineCost = new(() => TalismanRefineCost.Parse(runeSystem.Value));
@@ -399,7 +399,8 @@ internal sealed partial class ItemCatalog
         .Where(row => stackable.ContainsKey(row.ItemId) && Get(row.ItemId).Kind == ItemKind.Material).ToImmutableArray();
     public ImmutableArray<OrdinaryHellPassCost> OrdinaryHellPasses() => ordinaryHellPasses.Value
         .Where(row => stackable.ContainsKey(row.ItemId) && Get(row.ItemId).Kind is ItemKind.Material or ItemKind.Quest).ToImmutableArray();
-    public ImmutableArray<DungeonFreePassCost> DungeonFreePasses() => dungeonFreePasses.Value;
+    public ImmutableArray<DungeonFreePassCost> DungeonFreePasses() => dungeonFreePasses.Value
+        .Where(row => stackable.ContainsKey(row.ItemId) && Get(row.ItemId).Kind is ItemKind.Material or ItemKind.Quest).ToImmutableArray();
 
     public IReadOnlyList<(int ItemId, int Count)>? NeededMaterials(int id)
     {
@@ -480,15 +481,6 @@ internal sealed partial class ItemCatalog
 
     public StackableActionIdentity? StackableAction(int id) => StackableDefinition(id) is { } raw ? StackableActionCatalog.Read(raw) : null;
 
-    readonly System.Collections.Concurrent.ConcurrentDictionary<int, Lazy<ItemChangeDefinition>> itemChanges = new();
-    public ItemChangeDefinition? ItemChange(int id)
-    {
-        if (!stackable.TryGetValue(id, out var path) || StackableDefinition(id) is not { } raw ||
-            StackableActionCatalog.Arguments(raw) is not { Label: ItemChangeDefinition.Label, Parameters.Count: 0 }) return null;
-        return itemChanges.GetOrAdd(id, _ => new(() => ItemChangeDefinition.Parse(
-            pvf.ReadTokens("stackable/" + path), pvf.ResolveString))).Value;
-    }
-
     // [coupon]首参数是商品映射表索引，不是折扣百分比或库存槽位。
     public int? CashShopCouponKey(int id) => StackableDefinition(id)?.TypeDeclaration is
         { Label: "[coupon]", Parameters.Count: 2 } coupon && coupon.Parameters[0] > 0 ? coupon.Parameters[0] : null;
@@ -530,6 +522,15 @@ internal sealed partial class ItemCatalog
         if (!stackable.TryGetValue(id, out var path)) return null;
         return actionConsumables.GetOrAdd(id, key => new(() => ActionConsumableDefinition.Parse(
             RecoveryConsumableFile.Parse(key, "stackable/" + path, pvf.ReadTokens("stackable/" + path), pvf.ResolveString), Get(key)))).Value;
+    }
+
+    public ItemChangeDefinition? ItemChange(int id)
+    {
+        if (!stackable.TryGetValue(id, out var path)) return null;
+        return itemChanges.GetOrAdd(id, key => new(() =>
+            StackableDefinition(key) is { } raw &&
+            StackableActionCatalog.Arguments(raw) is { Label: ItemChangeDefinition.Label, Parameters.Count: 0 }
+                ? ItemChangeDefinition.Parse(pvf.ReadTokens("stackable/" + path), pvf.ResolveString) : null)).Value;
     }
 
     public SharedEffectConsumableDefinition? SharedEffect(int id)
@@ -732,10 +733,6 @@ internal sealed partial class ItemCatalog
             AcquisitionContract = acquisitionContracts.GetValueOrDefault(id),
             AcquisitionAccountCargo = acquisitionCargo.GetValueOrDefault(id),
             OpensCreatureSkinSlot = !isEquipment && ReadCreatureSkinTicket(text),
-            IsEquipmentSocketOpener = !isEquipment && kind == ItemKind.Consumable && normalizedStackableType == "[etc] 0" &&
-                !text.Has("action type") && !text.Has("booster info") &&
-                (name is "镶嵌栏开启装置" or "[活动]镶嵌栏开启装置" ||
-                 Path.GetFileNameWithoutExtension(path ?? "").Contains("makesocket", StringComparison.OrdinalIgnoreCase)),
             OpensAuraSkinSlot = !isEquipment && kind == ItemKind.Consumable && ReadAuraSkinAction(text),
             WeaponSubType = kind == ItemKind.Equipment && slot == 12 &&
                 text.TryGetInt32("sub type", out int weaponSubType) && weaponSubType >= 0 ? weaponSubType : -1,
@@ -782,6 +779,10 @@ internal sealed partial class ItemCatalog
             CannotBeHiddenByCloneTitle = isEquipment && text.ContainsString("item category", "cannot be hidden by clone title"),
             AvatarGiftType = isEquipment ? null : AvatarTypeSelectionFile.GiftType(text),
             EmblemTargetSockets = kind == ItemKind.Emblem ? ReadEmblemTargetSockets(text) : (ushort)0,
+            IsEquipmentSocketOpener = !isEquipment && kind == ItemKind.Consumable &&
+                normalizedStackableType == "[etc] 0" && !text.Has("action type") && !text.Has("booster info") &&
+                (name is "镶嵌栏开启装置" or "[活动]镶嵌栏开启装置" ||
+                 Path.GetFileNameWithoutExtension(path ?? "").Contains("makesocket", StringComparison.OrdinalIgnoreCase)),
             GuardianGemEffects = kind == ItemKind.GuardianGem ? ReadGuardianGemEffects(text) : [],
             ExperiencePercent = isEquipment ? ReadExperiencePercent(text) : 0,
             QuickSlotEquipment = isEquipment && slot == QuickSlotEquipmentDefinition.EquipmentType

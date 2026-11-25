@@ -36,13 +36,6 @@ internal sealed partial class SinglePlayerDungeonRun
             entry.Maze.WarpMaps.Any(warp => warp.Source == current.Plan.Room.Map.Position && warp.Destination == target) &&
             current.Plan.Room.LostLandWarps.Any(warp => warp.Destination == target && CanUseLostLandWarp(warp));
 
-    bool CanUseLostLandWarp(DungeonLostLandWarp warp)
-    {
-        if (warp.RequiredDeadMonsterId is not { } id) return true;
-        var matches = current.Plan.Monsters.Where(monster => monster.MonsterId == id && monster.CanReportDeath).ToArray();
-        return matches.Length > 0 && matches.All(monster => current.Dead.Contains(monster.ObjectKey));
-    }
-
     private bool IsHopeTerminalRoom() => HopeCatalog is { } catalog && HopeBinding is { } binding &&
         OperationHopePlan.IsDeclaredTerminal(catalog,binding.MazeOrdinal,current.Plan.Room.Map.Id) &&
         current.Plan.Monsters.Any(monster => monster.IsBoss && monster.AiCharacter is null && monster.CanReportDeath);

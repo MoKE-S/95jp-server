@@ -74,7 +74,8 @@ internal sealed partial class CharacterRepository
         if(command.ExecuteNonQuery()!=1) throw new InvalidOperationException("专用角色创建资格已经变化");
     }
 
-    public Character ConvertPvpPrivateToNormal(AccountOwners.Lease owner, Character expected) => owner.Execute(() =>
+    public Character ConvertPvpPrivateToNormal(AccountOwners.Lease owner, Character expected,
+        DfoServer.Game.Inventory.Models.InventoryPlan? stripInventory = null, long? utcSeconds = null) => owner.Execute(() =>
     {
         if (!expected.IsPvpPrivate)
             throw new InvalidOperationException("非决斗专用角色不可转换");
@@ -82,29 +83,48 @@ internal sealed partial class CharacterRepository
         using var write = database.BeginWrite(db, "CharacterRepository.ConvertPvpPrivateToNormal");
         using var tx = write.Transaction;
 
-        var result = ConvertPvpPrivateToNormalInTransaction(db, tx, out bool commit, owner, expected);
+        var result = ConvertPvpPrivateToNormalInTransaction(db, tx, out bool commit, owner, expected, stripInventory, utcSeconds);
         if (commit) tx.Commit();
         return result;
     });
 
     // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
-    internal Character ConvertPvpPrivateToNormalInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected)
+    internal Character ConvertPvpPrivateToNormalInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, out bool commit, AccountOwners.Lease owner, Character expected,
+        DfoServer.Game.Inventory.Models.InventoryPlan? stripInventory = null, long? utcSeconds = null)
     {
         commit = false;
         if (!expected.IsPvpPrivate)
             throw new InvalidOperationException("非决斗专用角色不可转换");
+        if (stripInventory is not null && (!ReferenceEquals(stripInventory.Before, expected.Inventory) ||
+            stripInventory.Reason != "pvp_private_convert_strip" || stripInventory.ChangedCurrencies.Length != 0 ||
+            !stripInventory.OverflowItems.IsEmpty ||
+            stripInventory.After with { Items = expected.Inventory.Items } != expected.Inventory ||
+            !stripInventory.After.Items.All(expected.Inventory.Items.Contains)))
+            throw new InvalidDataException("决斗专用角色转普通清理规划无效");
+        long now = utcSeconds ?? DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         using var cmd = db.CreateCommand();
         cmd.Transaction = tx;
         GuildBind(cmd, "@account", owner.Account);
         GuildBind(cmd, "@id", expected.Id);
         GuildBind(cmd, "@rev", expected.Revision);
-        cmd.CommandText = "UPDATE account_pvp_private_characters SET character_id=NULL WHERE account=@account AND character_id=@id";
+        GuildBind(cmd, "@now", now);
+        cmd.CommandText = "UPDATE account_pvp_private_characters SET blocked_until=@now+recreate_days*86400,character_id=NULL WHERE account=@account AND character_id=@id";
         if (cmd.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("决斗专用角色身份不存在或已转换");
-        cmd.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@rev";
-        if (cmd.ExecuteNonQuery() != 1)
-            throw new InvalidOperationException("角色版本不匹配");
+        cmd.Parameters.RemoveAt("@now");
+        Character converted;
+        if (stripInventory is { Changed: true })
+        {
+            converted = CommitInventoryInTransaction(db, tx, owner, expected, stripInventory) with { PvpPrivate = null };
+        }
+        else
+        {
+            cmd.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@rev";
+            if (cmd.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException("角色版本不匹配");
+            converted = expected with { PvpPrivate = null, Revision = checked(expected.Revision + 1) };
+        }
         commit = true;
-        return expected with { PvpPrivate = null, Revision = checked(expected.Revision + 1) };
+        return converted;
     }
 }

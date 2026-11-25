@@ -24,7 +24,8 @@ internal static class TradeSettlement
         return new(firstPlan!, secondPlan!, firstReceived, secondReceived);
     }
 
-    internal static uint GoldFee(uint offeredGold) => (uint)((long)offeredGold * 3 / 100);
+    // ARAD 成交窗口按收到的金币报价计算 3% 并舍去小数，不按双方差额收费。
+    internal static uint GoldFee(uint offeredGold) => (uint)(offeredGold * 3UL / 100);
 
     static bool PlanSide(InventorySnapshot before, TradeOffer outgoing, TradeOffer incoming, ItemCatalog? catalog,
         out InventoryPlan? plan, out ImmutableArray<(ushort TradeSlot, InventorySlot Destination)> received)

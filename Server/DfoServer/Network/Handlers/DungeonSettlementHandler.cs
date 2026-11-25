@@ -35,20 +35,19 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
     {
         context.Session.PartyResultPreparing = async report =>
         {
-            long epoch = context.Session.SelectionEpoch;
-            using var publication = context.Sender.QueuePublication(() => IsCurrent(epoch));
+            var epoch = context.Session.SelectionEpoch;
+            using var publication = context.Sender.QueuePublication(() =>
+                context.Owner.IsCurrent && !context.Stop.IsCancellationRequested && context.Session.SelectionEpoch == epoch);
             return await CommitResultAsync(context, report);
         };
-        context.Session.PartyResultPublishing = async (result, initialCards, records) =>
+        context.Session.PartyResultPublishing = async (result, initialCards, partyRecords) =>
         {
             var receipt = result.Receipt!;
-            using var publication = context.Sender.QueuePublication(() => IsCurrent(receipt.SelectionEpoch));
-            await PublishResultAsync(context, result, initialCards, records);
+            using var publication = context.Sender.QueuePublication(() =>
+                context.Owner.IsCurrent && !context.Stop.IsCancellationRequested && context.Session.SelectionEpoch == receipt.SelectionEpoch);
+            await PublishResultAsync(context, result, initialCards, partyRecords);
             return () => PublishGuildSettlement(context, result, receipt);
         };
-
-        bool IsCurrent(long epoch) => context.Owner.IsCurrent && !context.Stop.IsCancellationRequested &&
-            context.Session.SelectionEpoch == epoch;
     }
 
     public void Register(GameCommandRegistry commands)
@@ -148,15 +147,15 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         if (context.Session.PartyDungeon is { } instance && context.Session.UsesPartyResult())
         {
             using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, instance.Members);
-            if (!ReferenceEquals(context.Session.PartyDungeon, instance) ||
-                !instance.RecordSettlementReport(context.Session, report)) return CommandResult.Unhandled;
+            if (!ReferenceEquals(context.Session.PartyDungeon, instance) || !context.Session.UsesPartyResult())
+                return CommandResult.Unhandled;
+            if (!instance.RecordSettlementReport(context.Session, report)) return CommandResult.Unhandled;
             await PartyDungeonProjection.TryReleaseSettlementAsync(instance);
             return CommandResult.Handled;
         }
         var result = await CommitResultAsync(context, report);
         if (result is null) return CommandResult.Unhandled;
         await PublishResultAsync(context, result);
-        PublishGuildSettlement(context, result, result.Receipt!);
         return CommandResult.Handled;
     }
 
@@ -181,9 +180,9 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
     }
 
     async Task PublishResultAsync(GameConnectionContext context, FormalDungeonSettlementResult result,
-        DungeonCardView?[]? initialCards = null, IReadOnlyDictionary<ushort, DungeonBestClearTime>? records = null)
+        DungeonCardView?[]? initialCards = null, IReadOnlyDictionary<ushort, DungeonPlayResultMember>? partyRecords = null)
     {
-        var receipt = result.Receipt!;
+        var receipt = result.Receipt ?? throw new InvalidOperationException("结果投影缺少结算回执");
         var state = receipt.Character.DungeonState ?? throw new InvalidOperationException("结算角色缺成长附属owner");
         var reward = result.Reward ?? throw new InvalidOperationException("已提交结算缺少经验奖励");
         var auxiliary = new CharacterGrowthAuxiliaryState(checked((uint)receipt.Character.Inventory.WinPoints),
@@ -205,7 +204,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         // 超星空保留真实通关经验提交，但不发布普通结果页或翻牌奖励。
         bool cosmo = receipt.Entry.IsCosmo;
         bool grief = receipt.Entry.Maze.IsGriefTower;
-        bool dazzlement = result.DazzlementClear is not null;
+        bool dazzlement = receipt.Entry.IsDazzlementTower;
         // 魔界大战小图只发结果页（34）：没有普通白图的翻牌会员刷新与 35 通关奖励，否则翻牌层压住结算阶段。
         bool war = result.EvildomWarClear;
         bool bossRush = receipt.Entry.IsBossRush;
@@ -214,9 +213,15 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         if (receipt.Entry.DungeonId == 530)
             await RiftDailyProjection.RefreshAsync(context, Guard, force: true);
         if (!tournament && !cosmo && !grief && !dazzlement && !bossRush)
-            await context.Notify(NotiPacketType.PLAY_RESULT,
-                DungeonSettlementPackets.PlayResult(receipt.Character.Id, result.Presentation!, receipt.PartyActors, records),
-                "formal_play_result", Guard);
+        {
+            byte[] playResult = partyRecords is { Count: > 0 } && !receipt.PartyActors.IsDefaultOrEmpty
+                ? DungeonSettlementPackets.PlayResult(result.Presentation!,
+                    receipt.PartyActors.Select(actorId => partyRecords.TryGetValue(actorId, out var memberRecord)
+                        ? memberRecord
+                        : new DungeonPlayResultMember(actorId, result.Presentation!.ClearTimeMilliseconds, false)).ToArray())
+                : DungeonSettlementPackets.PlayResult(receipt.Character.Id, result.Presentation!, receipt.PartyActors);
+            await context.Notify(NotiPacketType.PLAY_RESULT, playResult, "formal_play_result", Guard);
+        }
         var previous = result.PreviousCharacter ?? throw new InvalidOperationException("通关结算缺少真实提交前角色");
         if (CharacterExperienceNotice.ShouldPublish(previous.Level))
             await context.Notify(NotiPacketType.EXP, GrowthPackets.Experience(receipt.Character.Level, receipt.Character.Learning, auxiliary, display), "formal_clear_experience", Guard);
@@ -245,11 +250,15 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         }
         else if (grief)
             await context.Notify(NotiPacketType.TOG_CLEAR_REWARD,GriefTowerPackets.ClearReward(receipt.ClearTimeMilliseconds,
-                receipt.Entry.GriefLayer ?? throw new InvalidOperationException("悲叹通关缺少已冻结楼层"),
+                result.Receipt.Entry.GriefLayer ?? throw new InvalidOperationException("悲叹通关缺少已冻结楼层"),
                 result.GriefReward ?? throw new InvalidOperationException("悲叹通关缺少已提交奖励")),"formal_grief_clear_reward",Guard);
-        else if (result.DazzlementClear is { } towerClear)
+        else if (dazzlement)
+        {
+            var dazzlementClear = result.DazzlementClear ?? throw new InvalidOperationException("眩惑通关缺少已提交奖励");
             await context.Notify(NotiPacketType.TOWER_OF_DAZZLEMENT_CLEAR_REWARD,
-                DazzlementTowerPackets.ClearReward(receipt.ClearTimeMilliseconds, towerClear), "formal_dazzlement_clear_reward", Guard);
+                DazzlementTowerPackets.ClearReward(receipt.ClearTimeMilliseconds, dazzlementClear.ClearedFloor, dazzlementClear.DisplayItems),
+                "formal_dazzlement_clear_reward", Guard);
+        }
         else if (bossRush)
         {
             var rush = result.BossRushReward ?? throw new InvalidOperationException("BossRush 通关缺少已提交奖励");
@@ -267,8 +276,9 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             if (context.Session.PartyDungeon is { } instance)
             {
                 instance.StartCards(context.Session);
-                context.PartyCardTemplate = new(instance, receipt, cardBody);
-                cardBody = DungeonSettlementPackets.PartyCardReward(cardBody, receipt.PartySlot, initialCards ?? instance.CardSnapshot());
+                context.PartyCardScene = new(instance, receipt);
+                if (initialCards is not null)
+                    cardBody = DungeonSettlementPackets.PartyCardReward(cardBody, receipt.PartySlot, initialCards);
             }
             await context.Notify(NotiPacketType.CLEAR_DUNGEON_REWARD, cardBody, "formal_clear_reward", Guard);
             if (result.ClearPartyBuffId > 0)
@@ -284,7 +294,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         // 安徒恩等团本使用独立的 Raid DungeonId（例如 210），不一定存在于普通 dungeon.lst。
         // 眩惑之塔资格在入场回执中已冻结，结算阶段不能再把团本编号当普通副本索引解析。
         if (receipt.Dazzlement is not null)
-            await DazzlementTowerProjection.StateAsync(context, Guard);
+            await DazzlementTowerProjection.StateAsync(context, Guard, catalog: dungeons.DazzlementTower);
         if (result.Outcome == DungeonRunOutcome.Accepted && result.LuckyStarEligible)
             await context.Reply(CmdPacketType.CHARGE_RENTPOINT,
                 RentalPackets.ChargeSuccess(1, result.LuckyStarTotal),
@@ -317,6 +327,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         if (result.MailId is not null) context.Session.NotifyMailbox(receipt.Character.Id);
         if (context.MonsterMockBattle is { } mockBattle) await mockBattle.BattleInfoAsync(receipt, spawn: false);
         if (cosmo) await DungeonSettlementProjection.RefreshCosmoRetryAsync(context);
+        if (initialCards is null) PublishGuildSettlement(context, result, receipt);
         if (result.BattlePassMissionClock is { } battlePassClock)
             await BattlePassMissionProjection.RefreshAsync(context, battlePassClock.GetUtcNow());
     }
@@ -649,11 +660,12 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             return CommandResult.Handled;
         }
         // 客户端若在4秒自动翻牌前直接点结果，先按已选牌补交希望任务，避免离场后留下不可完成任务。
-        if (hopeCompletion is not null)
-            await hopeCompletion.CompleteHopeAfterCardAsync(context);
-        bool hopeRetry = option == (byte)DungeonResultOption.Retry && current.Entry.Hope is not null;
-        if (hopeRetry && context.Session.FormalDungeonResultFocus() is { } refreshed &&
-            refreshed.Snapshot.Identity == current.Snapshot.Identity) current = refreshed;
+        if (hopeCompletion is not null && await hopeCompletion.CompleteHopeAfterCardAsync(context))
+        {
+            if (context.Session.FormalDungeonResultFocus() is not { } refreshed)
+                return CommandResult.Unhandled;
+            current = refreshed;
+        }
         bool ordinaryRetry = current.Entry.IsOrdinary && !current.Entry.IsPractice && !current.Entry.IsTrainingRoom &&
             !current.Entry.IsClassExperience && !current.Entry.IsAltar && !current.Entry.IsDespair &&
             !current.Entry.IsCosmo && !current.Entry.IsInfernoParty && !current.Entry.IsBossRush &&
@@ -661,8 +673,10 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         // 普通普雷终末没有后继选图；沿既有单人/组队回城提交释放实例与结算占用。
         if (option == 1 && current.Entry.IsOrdinaryPrey && current.Entry.DungeonId == 400000046)
             option = (byte)DungeonResultOption.ReturnTown;
+        // 希望的1598抽签许可已被上次入场消费，但再次挑战仍应原地重进：session按原准入重新抽取新任务与迷宫，
+        // 走同一入场事务提交；准入失败（次数、疲劳或任务残留）沿下方既有回城兜底，绝不能静默不回ACK。
         // 异界再次挑战从当前档位五张图中重新等概率抽取；随机池包含当前图。
-        uint? retryTarget = option == 0 && !hopeRetry
+        uint? retryTarget = option == 0
             ? current.Entry.Dimension is { } dimension
                 ? checked((uint)dimension.Catalog.RetryTarget(dimension.DungeonId, RandomNumberGenerator.GetInt32))
                 : OrdinaryDungeonContinuation.Target(current.Entry, dungeons)
@@ -690,7 +704,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             if (option == 0 && notices.Length == 0 && current.Entry.IsCosmo)
                 await PartyDungeonProjection.PublishAsync(party.Members.Select(m =>
                     new PartyDungeonNotice(PartyDungeonNoticeKind.RetryEligibility,m,party.Members,m.Actor.Session.CurrentFormalDungeonScene())));
-            bool retryReturned = option == 0 && notices.Length == 0 && (ordinaryRetry || hopeRetry);
+            bool retryReturned = option == 0 && notices.Length == 0 && (ordinaryRetry || current.Entry.Hope is not null);
             if (retryReturned) notices = party.ResultReturn(context.Session);
             log.Write("formal_dungeon_return", new { Connection = context.Id, Reason = "party-result-command", option,
                 Accepted = notices.Length > 0, Party = party.Id, RetryReturned = retryReturned && notices.Length > 0,
@@ -728,11 +742,12 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
                     await town.ReturnFromFormalDungeonAsync(context, returning, "formal_altar_retry_town");
                     return CommandResult.Handled;
                 }
-                if (ordinaryRetry || hopeRetry || current.Entry.IsPractice)
+                if (ordinaryRetry || current.Entry.IsPractice || current.Entry.Hope is not null)
                 {
                     // 练习额度耗尽沿已证的结果页回城ACK释放等待，不向CMD72塞入CMD16错误布局。
                     log.Write("formal_dungeon_return", new { Connection = context.Id,
-                        Reason = current.Entry.IsPractice ? "practice-retry-rejected" : "ordinary-retry-rejected",
+                        Reason = current.Entry.IsPractice ? "practice-retry-rejected" :
+                            current.Entry.Hope is not null ? "hope-retry-rejected" : "ordinary-retry-rejected",
                         current.Snapshot.Identity, RejectReason = context.Session.LastFormalDungeonRejection });
                     var returning = context.Session.ReturnFromFormalDungeon();
                     if (returning is null) return CommandResult.Unhandled;
@@ -741,7 +756,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
                         "formal_ordinary_retry_return", RejectedGuard);
                     await town.ReturnFromFormalDungeonAsync(context, returning, "formal_result_town");
                     // F10 用尽时客户端仍可能亮着（上次成功没收到 550）；回城前补发当前剩余，含 0。
-                    if (!current.Entry.IsPractice && !hopeRetry)
+                    if (!current.Entry.IsPractice)
                         await PublishRetryEnterCountsAsync(context, current.Entry.DungeonId, null, RejectedGuard);
                     return CommandResult.Handled;
                 }
@@ -770,11 +785,12 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             if (current.Entry.IsAltar && context.Altar is { } retryAltar) await retryAltar.StopAsync();
             bool RetryGuard() => context.Session.CanPublishDungeonSettlement(retry);
             await context.Reply(CmdPacketType.EPLP_COMMAND, DungeonSettlementPackets.ResultCommand(state, option), "formal_result_retry", RetryGuard);
-            if (retry.Entry.Hope is { } assignment)
-                await context.Reply(CmdPacketType.ACCEPT_QUEST, QuestPackets.Accepted(assignment.Acceptance.QuestId, 1, []),
-                    "formal_retry_hope_quest_assigned", RetryGuard);
             // 261只更新结算页的再挑战资格，不能结束旧Scene；27沿已核验入口切换场景并清理旧结算层。
+            // 希望再次挑战的任务31必须晚于27送达：27切场景会调用OperationHopeManager::Clear([esi+4]=-1并移除旧任务)，先发31会被清空。
             await context.Notify(NotiPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionNotice(0, despairLayer: context.Session.DespairSelectionLayer()), "formal_retry_scene_transition", RetryGuard);
+            if (retry.Entry.Hope is { } retryHope)
+                await context.Reply(CmdPacketType.ACCEPT_QUEST, QuestPackets.Accepted(retryHope.Acceptance.QuestId,1,[]),
+                    "operation_hope_retry_quest_assigned", RetryGuard);
             if (retry.Monsters.Altar is not null)
             {
                 await context.Notify(NotiPacketType.BLOOD_INFO, DungeonAltarPackets.Information(retry.Entry), "formal_altar_retry_information", RetryGuard);
@@ -964,7 +980,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         if (counts.Length == 0) return;
         try
         {
-            var rows = context.Session.ReadAdventureWeeklyRoster();
+            var rows = context.Session.ReadAdventureWeeklyRoster(town.RaidClearLukeCycle);
             await context.Notify(NotiPacketType.WEEKLY_DUNGEON_INFO,
                 AdventurePackets.WeeklyDungeonInfo(context.Channel.ServerIndex, rows),
                 retry is null ? "adventure_weekly_info_after_retry_rejected" : "adventure_weekly_info_after_retry", guard);

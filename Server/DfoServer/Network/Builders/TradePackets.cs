@@ -38,6 +38,7 @@ internal static class TradePackets
     {
         if (!core.IsStackable)
             return ChangedRow(tradeSlot, checked((uint)core.ItemId), TradeOfferMarker, core.Durability);
+        // ARAD NOTI15把堆叠行的+6读作当前报价数量，+120仍是实例交易状态。
         using var stream = new MemoryStream(ItemListProtocolWriter.EntrySize);
         using var writer = new BinaryWriter(stream);
         ItemListProtocolWriter.Write(writer, checked((short)tradeSlot), core with { Value = count });

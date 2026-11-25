@@ -9,7 +9,7 @@ using DfoServer.Network.Protocol;
 namespace DfoServer.Network.Handlers;
 
 internal sealed class GuildTeleportHandler(GuildTeleportService service, TownProjection town, ServerLog log,
-    InventoryProjection inventory) : IGameCommandModule
+    InventoryProjection? inventory = null) : IGameCommandModule
 {
     public void Register(GameCommandRegistry commands) =>
         commands.Register(CmdPacketType.PARTY_TELEPORT_CONFIRM, ConfirmAsync, nameof(GuildTeleportHandler));
@@ -22,14 +22,14 @@ internal sealed class GuildTeleportHandler(GuildTeleportService service, TownPro
             context.Sender.Post(0, (ushort)NotiPacketType.PARTY_TELEPORT_STATUS, GuildTeleportPackets.Status(notice),
                 "guild_teleport_status", peer.Identity.IsCurrent);
         };
-        context.Session.GuildTeleportTravelArrived = async (receipt, consumed) =>
+        context.Session.GuildTeleportTravelArrived = async (receipt, consumedInventory) =>
         {
             long epoch = receipt.SelectionEpoch;
             bool Current() => context.Owner.IsCurrent && context.Session.Ready && context.Session.SelectionEpoch == epoch &&
                 context.Session.Selected?.Id == receipt.Character.Id;
             using var publication = context.Sender.QueuePublication(Current);
-            if (consumed is not null)
-                await inventory.RefreshAsync(context, consumed, refreshEquipment: false, suppressMainNotice: true);
+            if (consumedInventory is not null && inventory is not null)
+                await inventory.RefreshAsync(context, consumedInventory, refreshEquipment: false, suppressMainNotice: true);
             await town.TravelAsync(context, receipt, auraTeleport: true);
         };
     }

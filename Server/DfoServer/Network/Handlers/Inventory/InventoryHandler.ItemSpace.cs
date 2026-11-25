@@ -11,7 +11,8 @@ internal sealed partial class InventoryHandler
     {
         if (packet.Body.AsSpan().StartsWith("EPIC_BOX/1 "u8))
         {
-            if (collectBoxes is not null) await collectBoxes.SubscribeAsync(context, packet.Body);
+            if (collectBox is not null)
+                await collectBox.SubscribeAsync(context, packet.Body);
             return CommandResult.Handled;
         }
         // 保留的精确扩展只向主动探测的助手回能力；旧服对此长度静默拒绝，不产生聊天。

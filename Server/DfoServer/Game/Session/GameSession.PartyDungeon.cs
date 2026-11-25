@@ -15,6 +15,8 @@ internal sealed partial class GameSession
     public PartyDungeonInstance? PartyDungeon { get; private set; }
     Guid? partyDungeonRun;
     public Func<PartyDungeonNotice, Task>? PartyDungeonNoticeArrived { get; set; }
+    internal Func<DungeonPlayReport, Task<FormalDungeonSettlementResult?>>? PartyResultPreparing { get; set; }
+    internal Func<FormalDungeonSettlementResult, DungeonCardView?[], IReadOnlyDictionary<ushort, DungeonPlayResultMember>?, Task<Action>>? PartyResultPublishing { get; set; }
     bool CanMutatePartyDungeon => (PartyDungeon is null || PartyDungeon.IsExecuting) && !AntonRejoinPresentationPending &&
         formalDungeon?.Run.FiendwarObjectKeys?.RecoveryRequired != true;
 
@@ -110,10 +112,12 @@ internal sealed partial class GameSession
             {
                 if (retry is null)
                 {
-                    if (!BeginOperationHope(hope.Catalog, catalog, requiredMaze: hope.MazeOrdinal)) return null;
+                    if (!BeginOperationHope(hope.Catalog,catalog,requiredMaze:hope.MazeOrdinal)) return null;
                 }
-                else if ((hopeRetry = DrawOperationHopeAdmission(retry.Character, hope.Catalog, catalog,
-                    owner.Execute(() => formalDungeon?.Draw), hope.MazeOrdinal, replaceAcceptance: true)) is null)
+                // 结算页再次挑战不走1598的hopeSelection；本人按队长新抽迷宫重抽个人任务，未完成的旧希望任务原地替换。
+                else if ((hopeRetry = owner.Execute(() => Selected is { } memberCharacter
+                        ? DrawOperationHopeAdmission(memberCharacter, hope.Catalog, catalog, formalDungeon?.Draw, hope.MazeOrdinal, replaceAcceptance: true)
+                        : null)) is null)
                 {
                     LastFormalDungeonRejection = "operation-hope-retry-admission";
                     return null;
@@ -124,10 +128,12 @@ internal sealed partial class GameSession
                 ? source.QuestId : 0u);
         }
         else if (retry?.Entry.Hope is { } ownHope &&
-            (hopeRetry = DrawOperationHopeAdmission(retry.Character, ownHope.Catalog, catalog,
-                owner.Execute(() => formalDungeon?.Draw), null, replaceAcceptance: true)) is null)
+            (hopeRetry = owner.Execute(() => Selected is { } character
+                ? DrawOperationHopeAdmission(character, ownHope.Catalog, catalog, formalDungeon?.Draw, null, replaceAcceptance: true)
+                : null)) is null)
         {
-            LastFormalDungeonRejection = "operation-hope-retry-admission";
+            // 队长再次挑战在此一次抽定全队共享迷宫与本人任务；拒绝原因保留给入场回复。
+            LastFormalDungeonRejection ??= "operation-hope-retry-admission";
             return null;
         }
         var prepared = PrepareFormalDungeon(dungeonId, questId, difficulty, catalog, rooms, drops, items, null, pieces, null, retry,
@@ -152,7 +158,8 @@ internal sealed partial class GameSession
         var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
         return (entry.OrdinaryLukeDay is not { } day || day == QuestCycle.Day(now)) &&
             (entry.PreyNormal is not { } prey || prey.Day == QuestCycle.Day(now)) &&
-            (entry.AntonNormal is not { } anton || anton.Day == QuestCycle.Day(now));
+            (entry.AntonNormal is not { } anton || anton.Day == QuestCycle.Day(now)) &&
+            (!entry.IsRevisedBeast || RevisedBeastSelection.IsDaily(checked((int)entry.DungeonId), now));
     }
 
     public PartyDungeonReservation? ReservePartyDungeon(PartyDungeonPreparation token) => owner.Execute(() =>
@@ -194,6 +201,8 @@ internal sealed partial class GameSession
             costs.Add(new(cost.ItemId, cost.Count));
         }
         if (dungeon.ChannelCost is { } channelCost) costs.AddRange(channelCost.Materials);
+        if (dungeon.Entry.IsRevisedBeast && dungeon.ChannelCost is { } beastCost &&
+            beastCost.Period != IncountPeriod(beastCost.Incount?.CountKey ?? beastCost.DungeonId)) return null;
         if (costs.Count > 0)
         {
             if (costPieces is null) return null;
@@ -254,8 +263,7 @@ internal sealed partial class GameSession
         {
             PartyActors = instance.Members.OrderBy(member => member.Slot).Select(member => member.Actor.Character.Id).ToImmutableArray(),
             GuildMemberships = result.GuildMemberships,
-            PartySlot = instance.Members.Single(member => ReferenceEquals(member.Actor.Session, this)).Slot,
-            SkillSwitchInput = CaptureDungeonSkillSwitchInput(committed, plan.Dungeon, result.EnteredAt)
+            PartySlot = instance.Members.Single(member => ReferenceEquals(member.Actor.Session, this)).Slot
         };
         if (committed.Revision != installing.Entry.CharacterRevision)
         {
@@ -272,6 +280,7 @@ internal sealed partial class GameSession
         installing.Run.FreezeFatigueAcceleration(PremiumPcRoom ? reservation.Charge.FatigueAccelerationPercent : 0);
         installing.Ground.PublishPassiveEntry();
         Selected = committed;
+        installing = installing with { SkillSwitchInput = CaptureDungeonSkillSwitchInput(committed, installing, result.EnteredAt) };
         if (installing.EvildomWarEntry is { } war)
             war.Charged = true;
         formalDungeon = installing;
@@ -405,7 +414,12 @@ internal sealed partial class GameSession
                     ConsumableCooldowns = consumableStates.Cooldowns, ConsumableEffects = consumableStates.Effects, EnterCounts = exitCounts }),
             _ => new PartyDungeonNotice(prepared.Kind == PartyDungeonExitKind.SelectionReturn ? PartyDungeonNoticeKind.SelectionReturn :
                 prepared.Kind == PartyDungeonExitKind.ResultSelection ? PartyDungeonNoticeKind.ResultSelection : PartyDungeonNoticeKind.Selection,
-                member, members, Selection: new(committed, owner.Generation, SelectionEpoch, dungeonSelectionId) { EnterCounts = exitCounts }, RaidBattleChange: raidChange)
+                member, members, Selection: new(committed, owner.Generation, SelectionEpoch, dungeonSelectionId)
+                {
+                    EnterCounts = exitCounts,
+                    ConsumableCooldowns = consumableStates.Cooldowns,
+                    ConsumableEffects = consumableStates.Effects
+                }, RaidBattleChange: raidChange)
         };
     });
 

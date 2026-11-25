@@ -21,8 +21,10 @@ internal static partial class ShopTcpTests
         var owners = new AccountOwners();
         int weaponId = characters.Get(0).Equipment.Single(item => item.Slot == 12).Template.Id;
         int weaponSale = itemResources.Items.Get(weaponId).ShopPrice.SellGold;
-        var cubeTemplate = itemResources.Items.Get(3037);
-        int cubeSale = cubeTemplate.ShopPrice.GetSellGold(0, cubeTemplate.Durability);
+        int cubeSale = itemResources.Items.Get(3037).ShopPrice.SellGold;
+        int capacityUnitPrice = itemResources.Items.Get(3175).ShopPrice.Gold;
+        That(cubeSale > 0 && capacityUnitPrice > 0 && cubeSale % capacityUnitPrice == 0,
+            "候选资源的无色卖价可由实际商店商品购买准确腾出同额金币容量");
         var cubeShop = itemResources.Shops.Shops.First(pair => pair.Value.Items.Contains(3033));
         var limitedShop = itemResources.Shops.Shops.First(pair => pair.Value.Items.Contains(10099885));
         var starter = InventoryRewardGrantService.CreateStarter(characters.Get(0));
@@ -229,7 +231,7 @@ internal static partial class ShopTcpTests
             peer.Barrier();
             That(Snapshot() == rejectedCubeSale, "rejected wallet sales preserve gold, cubes, revisions and audit");
             Sell(peer, 0, 358, 2);
-            gold += 2 * cubeSale;
+            gold += checked(cubeSale * 2);
             peer.Expect(1, 22, Build(w => { w.Write((byte)1); w.Write(gold); w.Write((byte)0); w.Write((short)358); w.Write(2); }));
             delta = peer.Expect(0, 14).Body;
             Entry(delta, 0, 0, gold);
@@ -408,20 +410,17 @@ internal static partial class ShopTcpTests
             peer.Barrier();
             That(Snapshot() == before, "满金币时的非法钱包数量不是容量拒绝，不额外误报金币提示");
 
-            int potions = (cubeSale + 9) / 10;
-            int released = checked(potions * 10);
-            Buy(peer, 3175, potions, 2, 1);
+            Buy(peer, 3175, cubeSale / capacityUnitPrice, 2, 1);
             var bought = peer.Expect(1, 21).Body;
-            That(U32(bought, 1) == carryLimit - released, "超限拒绝后连接仍可购买并释放足够的金币容量");
+            That(U32(bought, 1) == carryLimit - cubeSale, "超限拒绝后连接继续正常购买，按当前资源腾出一份无色卖价的金币容量");
             peer.Expect(0, 14);
             Sell(peer, 0, 358, 1);
-            int balanceAfterSale = checked(carryLimit - released + cubeSale);
-            peer.Expect(1, 22, Build(w => { w.Write((byte)1); w.Write(balanceAfterSale); w.Write((byte)0); w.Write((short)358); w.Write(1); }));
+            peer.Expect(1, 22, Build(w => { w.Write((byte)1); w.Write(carryLimit); w.Write((byte)0); w.Write((short)358); w.Write(1); }));
             var delta = peer.Expect(0, 14).Body;
-            Entry(delta, 0, 0, balanceAfterSale);
+            Entry(delta, 0, 0, carryLimit);
             peer.Barrier();
-            That(fixture.Query("SELECT gold FROM characters WHERE id=$p0", peer.Id) is [[long savedGold]] && savedGold == balanceAfterSale,
-                "腾出容量后按实际售价入账，余额不超过上限");
+            That(fixture.Query("SELECT gold FROM characters WHERE id=$p0", peer.Id) is [[long savedGold]] && savedGold == carryLimit,
+                "腾出容量后钱包出售刚好达到上限成功，不多发拒绝信息窗");
         }
         await fixture.StopAsync();
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] && fixture.Query("PRAGMA foreign_key_check").Length == 0, "shop TCP database integrity");

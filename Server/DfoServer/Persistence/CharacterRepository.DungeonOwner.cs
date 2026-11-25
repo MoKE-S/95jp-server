@@ -179,16 +179,16 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         var energy = DfoServer.Game.Inventory.Services.QuickSlotEquipmentEnergy.Plan(expected, payment?.After ?? expected.Inventory,
             charge.QuickSlotEnergySource, fatigueBefore is not null && fatigueAfter is not null ? fatigueBefore.Remaining - fatigueAfter.Remaining : 0);
         if (energy is not null) payment = payment is null ? energy : payment.WithAfter(energy.After);
-        var admitted = expected;
+        var admissionExpected = expected;
         if (payment is { } items)
         {
             ValidateInventoryPlan(expected, items);
-            var current = RequireDungeonEntryCharacter(db, tx, owner, expected, expected.Revision, state, fatigueBefore,
-                reuseInventory: true);
-            admitted = CommitInventoryInTransaction(db, tx, owner, current, expected, items);
+            var current = RequireDungeonEntryCharacter(db, tx, owner, expected, expected.Revision, state, fatigueBefore, reuseInventory: true);
+            // 扣票会合法刷新任务条件；先核对原抽样，再保留同事务提交后的完整事实。
+            admissionExpected = CommitInventoryInTransaction(db, tx, owner, current, expected, items);
         }
-        long revision = admitted.Revision;
-        ReserveInTransaction(db, tx, owner, admitted, revision, state, nextObjectKey, fatigueBefore, charge.Weekly);
+        long revision = admissionExpected.Revision;
+        ReserveInTransaction(db, tx, owner, admissionExpected, revision, state, nextObjectKey, fatigueBefore, charge.Weekly);
         var practice = charge.Practice is { } admission ? CommitPracticeEntry(db, tx, owner, expected, admission) : null;
         CommitTagEvildomAdmission(db, tx, owner, expected, charge, checked(revision + 1));
         CommitImperialArenaAdmission(db, tx, owner, expected, charge, checked(revision + 1));
@@ -375,8 +375,8 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         return state;
     }
 
-    Character RequireDungeonEntryCharacter(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected,
-        long revision, CharacterDungeonState state, CharacterFatigueState? fatigue, bool reuseInventory = false)
+    Character RequireDungeonEntryCharacter(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
+        Character expected, long revision, CharacterDungeonState state, CharacterFatigueState? fatigue, bool reuseInventory = false)
     {
         var current = Require(db, tx, owner.Account, expected.Name, reuseInventory ? expected.Inventory : null);
         if (fatigue is not null && current.Fatigue != fatigue)
@@ -389,7 +389,8 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         return current;
     }
 
-    // 扣费前核原资格，扣费后核本事务的实际提交快照，推进尝试号和周计数，任一步失败整笔回滚。
+    // 只参与调用方事务：复核准入前提，推进 revision 与尝试号，并累加每周地下城列。
+    // 有扣票时使用已校验原抽样后的本事务提交事实；任一步失败仍整笔回滚。
     void ReserveInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected, long revision,
         CharacterDungeonState state, uint nextObjectKey, CharacterFatigueState? fatigue = null, WeeklyDungeonEntry? weekly = null)
     {

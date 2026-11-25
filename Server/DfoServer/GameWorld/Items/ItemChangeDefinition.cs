@@ -1,66 +1,80 @@
 using System.Collections.Frozen;
+using System.Collections.Immutable;
 using PvfLib;
+using PvfLib.Scripting;
 
 namespace DfoServer.GameWorld.Items;
 
-internal sealed class ItemChangeDefinition(FrozenDictionary<int, ItemChangePool> inputs)
+internal readonly record struct ItemChangeCandidate(int ItemId, int Weight);
+
+internal sealed record ItemChangePool(ImmutableArray<ItemChangeCandidate> Candidates, long TotalWeight)
 {
-    internal const string Label = "[item change]";
-    internal ItemChangePool? Resolve(int itemId) => inputs.GetValueOrDefault(itemId);
-
-    internal static ItemChangeDefinition Parse(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve)
+    public int Select(long roll)
     {
-        var doc = new PvfTokenDocument(tokens, resolve);
-        var inputs = new Dictionary<int, int>();
-        var outputs = new Dictionary<int, List<(int Id, int Weight)>>();
-        foreach (var section in doc.Sections.Where(section => section.Name is "transformation input" or "transformation output"))
+        if (roll < 0 || roll >= TotalWeight)
+            throw new ArgumentOutOfRangeException(nameof(roll));
+        foreach (var candidate in Candidates)
         {
-            var values = section.Values;
-            if (!section.IsBlock || !section.Children.IsEmpty || values.Length < 2 ||
-                values[0].Value < 0 || values.Any(token => token.Type > 1))
-                throw Invalid();
-            int group = values[0].Value;
-            if (section.Name == "transformation input")
-            {
-                foreach (var token in values.Skip(1))
-                    if (token.Value <= 0 || !inputs.TryAdd(token.Value, group) && inputs[token.Value] != group)
-                        throw Invalid();
-                continue;
-            }
-            if (values.Length % 2 != 1) throw Invalid();
-            if (!outputs.TryGetValue(group, out var pool)) outputs.Add(group, pool = []);
-            for (int i = 1; i < values.Length; i += 2)
-            {
-                int id = values[i].Value, weight = values[i + 1].Value;
-                if (id <= 0 || weight < 0) throw Invalid();
-                if (weight > 0) pool.Add((id, weight));
-            }
+            if (roll < candidate.Weight) return candidate.ItemId;
+            roll -= candidate.Weight;
         }
-        if (inputs.Count == 0 || !inputs.Values.ToHashSet().SetEquals(outputs.Keys) ||
-            outputs.Values.Any(rows => rows.Count == 0) || doc.Diagnostics.Any(message =>
-                message.EndsWith("transformation input", StringComparison.Ordinal) ||
-                message.EndsWith("transformation output", StringComparison.Ordinal)))
-            throw Invalid();
-        var pools = outputs.ToDictionary(pair => pair.Key, pair => new ItemChangePool(pair.Value));
-        return new(inputs.ToFrozenDictionary(pair => pair.Key, pair => pools[pair.Value]));
-
-        static InvalidDataException Invalid() => new("无效的道具转换输入或输出组");
+        throw new InvalidOperationException("道具转换权重与奖池不一致");
     }
 }
 
-internal sealed class ItemChangePool(List<(int Id, int Weight)> rows)
+internal sealed class ItemChangeDefinition(FrozenDictionary<int, ItemChangePool> inputs)
 {
-    public IEnumerable<int> Items => rows.Select(row => row.Id);
-    public long TotalWeight { get; } = rows.Sum(row => (long)row.Weight);
+    public const string Label = "[item change]";
+    public const uint Action = 161;
 
-    public int Select(long roll)
+    public ItemChangePool? Resolve(int itemId) => inputs.GetValueOrDefault(itemId);
+
+    public static ItemChangeDefinition Parse(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve)
     {
-        if (roll < 0 || roll >= TotalWeight) throw new ArgumentOutOfRangeException(nameof(roll));
-        foreach (var (id, weight) in rows)
+        var document = new PvfTokenDocument(tokens, resolve);
+        var inputGroups = new Dictionary<int, int>();
+        var outputs = new Dictionary<int, ImmutableArray<ItemChangeCandidate>.Builder>();
+        foreach (var section in document.Sections)
         {
-            if (roll < weight) return id;
-            roll -= weight;
+            if (section.Name is not ("transformation input" or "transformation output")) continue;
+            var values = section.Values;
+            // ARAD 0415024C / 041502F8 各读一个组号；同名根块重复出现并非重复字段。
+            if (!section.IsBlock || !section.Children.IsEmpty || values.Length < 2 ||
+                values[0].Value < 0 || values.Any(token => token.Type is not (0 or 1)))
+                throw InvalidGroup();
+
+            int group = values[0].Value;
+            if (section.Name == "transformation input")
+            {
+                for (int i = 1; i < values.Length; i++)
+                {
+                    int item = values[i].Value;
+                    if (item <= 0 || !inputGroups.TryAdd(item, group) && inputGroups[item] != group)
+                        throw InvalidGroup();
+                }
+            }
+            else
+            {
+                if ((values.Length - 1) % 2 != 0) throw InvalidGroup();
+                if (!outputs.TryGetValue(group, out var rows))
+                    outputs.Add(group, rows = ImmutableArray.CreateBuilder<ItemChangeCandidate>());
+                for (int i = 1; i < values.Length; i += 2)
+                {
+                    int item = values[i].Value, weight = values[i + 1].Value;
+                    if (item <= 0 || weight < 0) throw InvalidGroup();
+                    if (weight > 0) rows.Add(new(item, weight));
+                }
+            }
         }
-        throw new InvalidOperationException("道具转换权重与奖池不一致");
+        var groups = inputGroups.Values.ToHashSet();
+        if (groups.Count == 0 || !groups.SetEquals(outputs.Keys) || outputs.Values.Any(rows => rows.Count == 0) ||
+            document.Diagnostics.Any(message => message.EndsWith("transformation input", StringComparison.Ordinal) ||
+                message.EndsWith("transformation output", StringComparison.Ordinal)))
+            throw InvalidGroup();
+        var pools = outputs.ToDictionary(row => row.Key,
+            row => new ItemChangePool(row.Value.ToImmutable(), row.Value.Sum(candidate => (long)candidate.Weight)));
+        return new(inputGroups.ToFrozenDictionary(row => row.Key, row => pools[row.Value]));
+
+        static InvalidDataException InvalidGroup() => new("无效的道具转换输入或输出组");
     }
 }

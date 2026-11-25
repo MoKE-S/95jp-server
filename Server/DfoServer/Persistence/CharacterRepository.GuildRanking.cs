@@ -105,7 +105,6 @@ internal sealed partial class CharacterRepository : IGuildRankingStore
         using (var query = GuildCommand(db, tx, """
             SELECT guild_id,COUNT(*) FROM (
               SELECT guild_id,type FROM guild_benefits WHERE value>0 AND (type=7 OR expires_unix=0 OR expires_unix>@now)
-              UNION ALL SELECT guild_id,4 FROM guild_cargo_state WHERE capacity>8
               UNION ALL SELECT guild_id,6 FROM guild_economy WHERE member_limit>300
             ) AS owned_contents GROUP BY guild_id
             """, ("@now", now)))

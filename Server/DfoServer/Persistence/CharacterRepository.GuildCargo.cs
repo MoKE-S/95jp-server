@@ -7,22 +7,39 @@ using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
 
+internal sealed record GuildCargoCapacityRaise(uint GuildId, int PreviousCapacity, int Capacity);
+
 internal sealed partial class CharacterRepository : IGuildCargoStore
 {
-    public int RaiseGuildCargoCapacity(int capacity)
+    public GuildCargoCapacityRaise[] RaiseGuildCargoCapacity(int capacity)
     {
         if (capacity is < 8 or > 56) throw new ArgumentOutOfRangeException(nameof(capacity));
         using var db = database.Open();
+        var pending = new List<(uint Guild, int Capacity, long Revision)>();
+        using (var query = db.CreateCommand())
+        {
+            query.CommandText = "SELECT guild_id,capacity,revision FROM guild_cargo_state WHERE capacity<@capacity ORDER BY guild_id";
+            DirectoryBind(query, "@capacity", capacity);
+            using var reader = query.ExecuteReader();
+            while (reader.Read()) pending.Add((checked((uint)reader.GetInt64(0)), reader.GetInt32(1), reader.GetInt64(2)));
+        }
+        if (pending.Count == 0) return [];
         using var write = database.BeginWrite(db, "CharacterRepository.RaiseGuildCargoCapacity");
-        using var command = GuildCommand(db, write.Transaction,
-            "UPDATE guild_cargo_state SET capacity=@capacity,revision=revision+1 WHERE capacity<@capacity",
-            ("@capacity", capacity));
-        int raised = command.ExecuteNonQuery();
-        write.Transaction.Commit();
-        return raised;
+        using var tx = write.Transaction;
+        var raised = new List<GuildCargoCapacityRaise>();
+        foreach (var row in pending)
+        {
+            using var update = GuildCommand(db, tx, """
+                UPDATE guild_cargo_state SET capacity=@capacity,revision=revision+1
+                WHERE guild_id=@guild AND capacity=@previous AND revision=@revision
+                """, ("@capacity", capacity), ("@guild", row.Guild), ("@previous", row.Capacity), ("@revision", row.Revision));
+            if (update.ExecuteNonQuery() == 1) raised.Add(new(row.Guild, row.Capacity, capacity));
+        }
+        tx.Commit();
+        return raised.ToArray();
     }
 
-    public GuildCargoRead ReadGuildCargo(GuildCargoActor actor, bool initialize) => actor.Owner.Execute(() =>
+    public GuildCargoRead ReadGuildCargo(GuildCargoActor actor, bool initialize, int capacity) => actor.Owner.Execute(() =>
     {
         if (!actor.IsCurrent()) return new GuildCargoRead(8);
         using var db = database.Open();
@@ -31,15 +48,16 @@ internal sealed partial class CharacterRepository : IGuildCargoStore
         using var read = initialize ? null : AccountDatabase.ReadSnapshot(db);
         var transaction = write?.Transaction ?? read!;
 
-        var result = ReadGuildCargoInTransaction(db, transaction, out bool commit, actor, initialize);
+        var result = ReadGuildCargoInTransaction(db, transaction, out bool commit, actor, initialize, capacity);
         if (commit) transaction.Commit();
         return result;
     });
 
     // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
-    internal GuildCargoRead ReadGuildCargoInTransaction(DbConnection db, DbTransaction transaction, out bool commit, GuildCargoActor actor, bool initialize)
+    internal GuildCargoRead ReadGuildCargoInTransaction(DbConnection db, DbTransaction transaction, out bool commit, GuildCargoActor actor, bool initialize, int capacity = 56)
     {
         commit = false;
+        if (capacity is < 8 or > 56) throw new ArgumentOutOfRangeException(nameof(capacity));
         if (!actor.IsCurrent()) return new GuildCargoRead(8);
         var membership = ReadManagement(db, transaction, actor.Owner.Account, actor.Character.Id);
         if (membership is null) return new(100);
@@ -47,7 +65,7 @@ internal sealed partial class CharacterRepository : IGuildCargoStore
         if (initialize)
         {
             using var command = GuildCommand(db, transaction,
-                (db is SqliteConnection ? "INSERT INTO guild_cargo_state(guild_id) VALUES(@guild) ON CONFLICT(guild_id) DO NOTHING" : "INSERT INTO guild_cargo_state(guild_id) SELECT @guild WHERE NOT EXISTS(SELECT 1 FROM guild_cargo_state WHERE guild_id=@guild)"), ("@guild", membership.Guild.Id));
+                (db is SqliteConnection ? "INSERT INTO guild_cargo_state(guild_id,capacity) VALUES(@guild,@capacity) ON CONFLICT(guild_id) DO NOTHING" : "INSERT INTO guild_cargo_state(guild_id,capacity) SELECT @guild,@capacity WHERE NOT EXISTS(SELECT 1 FROM guild_cargo_state WHERE guild_id=@guild)"), ("@guild", membership.Guild.Id), ("@capacity", capacity));
             command.ExecuteNonQuery();
         }
         var view = ReadCargo(db, transaction, membership.Guild.Id);

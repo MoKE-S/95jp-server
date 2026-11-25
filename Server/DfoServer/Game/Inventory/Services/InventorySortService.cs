@@ -36,11 +36,12 @@ internal static class InventorySortService
         foreach (var item in movable)
             planned.Remove(item.Position);
         // 仓库页码不是物品类型；先分组，再复用各物品栏页面的排序规则。
-        IEnumerable<InventoryItem> ordered = cargo
+        // 放置前合并可移动（未排序锁、未安全锁）且属性/期限完全一致的兼容堆叠，不越过 StackLimit。
+        IEnumerable<InventoryItem> ordered = Coalesce(cargo
             ? movable.GroupBy(item => item.Core.Kind).OrderBy(group => group.Key).SelectMany(group => Order(group, group.Key))
-            : Order(movable, kind);
+            : Order(movable, kind), catalog);
         short slot = range.Start;
-        foreach (var item in Coalesce(ordered, catalog))
+        foreach (var item in ordered)
         {
             while (planned.ContainsKey(new(list, slot)))
                 slot++;
@@ -51,6 +52,47 @@ internal static class InventorySortService
         var after = before with { Items = planned.Values.OrderBy(item => item.Position.List).ThenBy(item => item.Position.Index).ToImmutableArray() };
         after.Validate();
         return new(true, 0, new(before, after, "sort_item"));
+
+        static List<InventoryItem> Coalesce(IEnumerable<InventoryItem> items, ItemCatalog catalog)
+        {
+            var merged = new List<InventoryItem>();
+            var stackIndices = new Dictionary<int, List<int>>();
+            foreach (var current in items)
+            {
+                if (!current.Core.IsStackable || current.Core.EquipmentLockId != 0)
+                {
+                    merged.Add(current);
+                    continue;
+                }
+                int remaining = current.Core.Count;
+                if (stackIndices.TryGetValue(current.Core.ItemId, out var indices))
+                {
+                    int stackLimit = catalog.TryGet(current.Core.ItemId, out var template) ? template.StackLimit : 1;
+                    foreach (int i in indices)
+                    {
+                        if (remaining == 0)
+                            break;
+                        var target = merged[i];
+                        if (!InventoryStackRuleService.CanShareStack(current.Core, target.Core))
+                            continue;
+                        int space = stackLimit - target.Core.Count;
+                        if (space <= 0)
+                            continue;
+                        int moved = Math.Min(space, remaining);
+                        merged[i] = target with { Core = target.Core with { Value = checked(target.Core.Value + moved) } };
+                        remaining -= moved;
+                    }
+                }
+                if (remaining > 0)
+                {
+                    if (!stackIndices.TryGetValue(current.Core.ItemId, out var bucket))
+                        stackIndices.Add(current.Core.ItemId, bucket = []);
+                    bucket.Add(merged.Count);
+                    merged.Add(remaining == current.Core.Count ? current : current with { Core = current.Core with { Value = remaining } });
+                }
+            }
+            return merged;
+        }
 
         IOrderedEnumerable<InventoryItem> Order(IEnumerable<InventoryItem> input, ItemKind groupKind)
         {
@@ -91,40 +133,6 @@ internal static class InventorySortService
 
         bool InPage(InventoryItem item) => item.Position.List == list &&
             item.Position.Index >= range.Start && item.Position.Index <= range.End;
-    }
-
-    static List<InventoryItem> Coalesce(IEnumerable<InventoryItem> ordered, ItemCatalog catalog)
-    {
-        var result = new List<InventoryItem>();
-        var stacks = new Dictionary<int, List<int>>();
-        foreach (var item in ordered)
-        {
-            if (!item.Core.IsStackable || item.Core.EquipmentLockId != 0)
-            {
-                result.Add(item);
-                continue;
-            }
-            int remaining = item.Core.Count;
-            if (stacks.TryGetValue(item.Core.ItemId, out var destinations))
-            {
-                int limit = catalog.TryGet(item.Core.ItemId, out var template) ? template.StackLimit : 1;
-                foreach (int index in destinations)
-                {
-                    if (remaining == 0) break;
-                    var destination = result[index];
-                    if (!InventoryStackRuleService.CanShareStack(item.Core, destination.Core)) continue;
-                    int moved = Math.Min(remaining, Math.Max(0, limit - destination.Core.Count));
-                    result[index] = destination with { Core = destination.Core with { Value = checked(destination.Core.Value + moved) } };
-                    remaining -= moved;
-                }
-            }
-            if (remaining == 0) continue;
-            if (!stacks.TryGetValue(item.Core.ItemId, out destinations))
-                stacks.Add(item.Core.ItemId, destinations = []);
-            destinations.Add(result.Count);
-            result.Add(remaining == item.Core.Count ? item : item with { Core = item.Core with { Value = remaining } });
-        }
-        return result;
     }
 
     internal static int RarityRank(int rarity) => rarity switch

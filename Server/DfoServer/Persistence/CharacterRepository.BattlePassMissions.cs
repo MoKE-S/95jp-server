@@ -18,6 +18,12 @@ internal sealed partial class CharacterRepository : IBattlePassMissionStore
     {
         battlePassAvailable = available; battlePassDefaultEnabled = defaultEnabled; battlePassClock = clock ?? TimeProvider.System;
     }
+    internal void ResetBattlePass()
+    {
+        battlePassMissionPolicy = null;
+        battlePassAvailable = null;
+        battlePassDefaultEnabled = false;
+    }
     static ImmutableArray<BattlePassMissionInstance> ActiveBattlePassMissions(DbConnection db, DbTransaction? tx,
         BattlePassMissionPolicy policy, DateTimeOffset now)
     {

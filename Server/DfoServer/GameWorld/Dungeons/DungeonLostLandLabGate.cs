@@ -1,145 +1,228 @@
 using PvfLib;
+using static DfoServer.GameWorld.Dungeons.DungeonLostLandWarpRules;
 
 namespace DfoServer.GameWorld.Dungeons;
 
+// 消失的村庄实验室密码门(37066)与Boss房密室门(37250)：转轮、密码开关和隐身切换由客户端ACT执行，
+// 服务端冻结完整来源链；37250额外要求目标Boss(69660)在本房已确认死亡后才允许进入隐藏房。
 internal static class DungeonLostLandLabGate
 {
-    const int SecretGuardian = 69660;
+    const string LabDoorClose = "lab_door_close";
+    const string HitPasswordTrap = "hit password trap";
+    const int DrMoreauMonsterId = 69660;
 
-    public static DungeonLostLandWarp? Read(int ordinal, DungeonRoomDefinition room, IReadOnlyDictionary<int, string> objects,
-        Func<string, IReadOnlyList<PvfToken>> read, Func<int, string> resolve)
+    public static DungeonLostLandWarp? Read(int ordinal, DungeonRoomDefinition room,
+        IReadOnlyDictionary<int, string> objects, Func<string, IReadOnlyList<PvfToken>> read, Func<int, string> resolve)
     {
         if ((uint)ordinal >= room.PassiveObjects.Count) return null;
-        int id = room.PassiveObjects[ordinal].ObjectId;
-        if (id is not (37066 or 37250) || Unique(id) is not { } root) return null;
-        var files = new List<string>();
-        var action = Basic(root, Load(root));
-        if (action is null || action == root) return null;
-        if (id == 37250)
+        var source = room.PassiveObjects[ordinal];
+        if (source.RawValues.Count != 4 || source.Path is not { Length: > 0 } root ||
+            objects.GetValueOrDefault(source.ObjectId) != root ||
+            room.PassiveObjects.Count(candidate => candidate.ObjectId == source.ObjectId) != 1)
+            return null;
+        return source.ObjectId switch
         {
-            var tokens = Load(action);
-            if (Coordinates(tokens, 87, 32) is not { } target ||
-                !SecretMove(tokens, resolve, target.Point.X, target.Point.Y, target.X, target.Y, SecretGuardian) ||
-                !room.Monsters.Any(monster => monster.MonsterId == SecretGuardian))
-                return null;
-            return new(ordinal, id, root, action, target.Point, target.X, target.Y)
-            {
-                RequiredDeadMonsterId = SecretGuardian, SourceChain = files.AsReadOnly()
-            };
-        }
+            37066 => ReadPasswordGate(ordinal, source, root, room, objects, read, resolve),
+            37250 => ReadBossSecretGate(ordinal, source, root, room, read, resolve),
+            _ => null
+        };
+    }
 
-        var travel = Load(action);
-        if (Coordinates(travel, 66, 27) is not { } destination ||
-            !DoorMove(travel, resolve, destination.Point.X, destination.Point.Y, destination.X, destination.Y) ||
-            Unique(37207) is not { } door || Unique(37208) is not { } first ||
-            Unique(37209) is not { } second || Unique(37210) is not { } third ||
-            new[] { root, door, first, second, third }.Distinct(StringComparer.Ordinal).Count() != 5 ||
-            Load(first).Count == 0 || Load(second).Count == 0 || Load(third).Count == 0)
+    static DungeonLostLandWarp? ReadPasswordGate(int ordinal, DungeonRoomPassiveObject source, string root,
+        DungeonRoomDefinition room, IReadOnlyDictionary<int, string> objects,
+        Func<string, IReadOnlyList<PvfToken>> read, Func<int, string> resolve)
+    {
+        if (!TryUniqueObject(37207, out var gatePath) ||
+            !TryUniqueObject(37208, out var dial1Path) ||
+            !TryUniqueObject(37209, out var dial2Path) ||
+            !TryUniqueObject(37210, out var dial3Path))
             return null;
-        var doorTokens = Load(door);
-        if (Basic(door, doorTokens) is not { } basic ||
-            DungeonScriptedLayerReturnRules.OtherActions(doorTokens, resolve) is not [var openName, var closeName, var openedName] ||
-            DungeonLostLandWarpRules.Action(door, openName) is not { } open ||
-            DungeonLostLandWarpRules.Action(door, closeName) is not { } close ||
-            DungeonLostLandWarpRules.Action(door, openedName) is not { } opened ||
-            new[] { action, basic, open, close, opened }.Distinct(StringComparer.Ordinal).Count() != 5 ||
-            !GateBasic(Load(basic), resolve) || !GateOpen(Load(open), resolve) ||
-            !GateClose(Load(close), resolve) || !GateOpened(Load(opened), resolve))
+        string?[] objPaths = [root, gatePath, dial1Path, dial2Path, dial3Path];
+        if (objPaths.Distinct(StringComparer.Ordinal).Count() != objPaths.Length) return null;
+
+        var chain = new List<string>();
+        var doorObject = Load(root);
+        string? basicPath = Action(root, DungeonCinematicLayerReturnRules.BasicAction(doorObject, resolve));
+        if (basicPath is null || LabDoorMove(Load(basicPath), resolve) is not { } move) return null;
+        if (Load(dial1Path!).Count == 0 || Load(dial2Path!).Count == 0 || Load(dial3Path!).Count == 0) return null;
+
+        var gateObject = Load(gatePath!);
+        string? gateBasic = Action(gatePath!, DungeonCinematicLayerReturnRules.BasicAction(gateObject, resolve));
+        if (DungeonScriptedLayerReturnRules.OtherActions(gateObject, resolve) is not [var openAction, var closeAction, var openedAction])
             return null;
-        return new(ordinal, id, root, action, destination.Point, destination.X, destination.Y)
+        string? gateOpen = Action(gatePath!, openAction);
+        string? gateClose = Action(gatePath!, closeAction);
+        string? gateOpened = Action(gatePath!, openedAction);
+        string?[] actPaths = [basicPath, gateBasic, gateOpen, gateClose, gateOpened];
+        if (actPaths.Any(path => string.IsNullOrWhiteSpace(path)) ||
+            actPaths.Distinct(StringComparer.Ordinal).Count() != actPaths.Length)
+            return null;
+
+        if (!MatchGateBasic(Load(gateBasic!), resolve) ||
+            !MatchGateOpen(Load(gateOpen!), resolve) ||
+            !MatchGateClose(Load(gateClose!), resolve) ||
+            !MatchGateOpened(Load(gateOpened!), resolve))
+            return null;
+
+        return new(ordinal, source.ObjectId, root, basicPath, move.Destination, move.PlayerX, move.PlayerY)
         {
-            SourceChain = files.Distinct(StringComparer.Ordinal).ToArray()
+            MoveParameter = 0,
+            SourceChain = Array.AsReadOnly(chain.Distinct(StringComparer.Ordinal).ToArray())
         };
 
-        string? Basic(string path, IReadOnlyList<PvfToken> tokens) => DungeonLostLandWarpRules.Action(path,
-            DungeonCinematicLayerReturnRules.BasicAction(tokens, resolve));
-        IReadOnlyList<PvfToken> Load(string path) { files.Add(path); return read(path); }
-        string? Unique(int objectId)
+        bool TryUniqueObject(int id, out string? path)
         {
-            var matches = room.PassiveObjects.Where(item => item.ObjectId == objectId).ToArray();
-            return matches is [{ RawValues.Count: 4, Path: { Length: > 0 } path }] &&
-                path == objects.GetValueOrDefault(objectId) ? path : null;
+            path = null;
+            var matches = room.PassiveObjects.Where(candidate => candidate.ObjectId == id).ToArray();
+            if (matches is not [var candidate] || candidate.RawValues.Count != 4 ||
+                candidate.Path is not { Length: > 0 } candidatePath ||
+                objects.GetValueOrDefault(id) != candidatePath)
+                return false;
+            path = candidatePath;
+            return true;
+        }
+
+        IReadOnlyList<PvfToken> Load(string path)
+        {
+            chain.Add(path);
+            return read(path);
         }
     }
 
-    static (DungeonPoint Point, int X, int Y)? Coordinates(IReadOnlyList<PvfToken> tokens, int count, int start) =>
-        tokens.Count == count &&
-        tokens[start] is { Type: 0, Value: >= 0 and <= byte.MaxValue } x &&
-        tokens[start + 1] is { Type: 0, Value: >= 0 and <= byte.MaxValue } y &&
-        tokens[start + 2] is { Type: 0, Value: >= 0 and <= ushort.MaxValue } playerX &&
-        tokens[start + 3] is { Type: 0, Value: >= 0 and <= ushort.MaxValue } playerY ?
-            (new(x.Value, y.Value), playerX.Value, playerY.Value) : null;
+    static DungeonLostLandWarp? ReadBossSecretGate(int ordinal, DungeonRoomPassiveObject source, string root,
+        DungeonRoomDefinition room, Func<string, IReadOnlyList<PvfToken>> read, Func<int, string> resolve)
+    {
+        var chain = new List<string>();
+        var gateObject = Load(root);
+        string? basicPath = Action(root, DungeonCinematicLayerReturnRules.BasicAction(gateObject, resolve));
+        if (basicPath is null || basicPath == root ||
+            LabSecretMove(Load(basicPath), resolve) is not { } move ||
+            !room.Monsters.Any(monster => monster.MonsterId == move.MonsterId))
+            return null;
+        return new(ordinal, source.ObjectId, root, basicPath, move.Destination, move.PlayerX, move.PlayerY)
+        {
+            MoveParameter = 0,
+            RequiredDeadMonsterId = move.MonsterId,
+            SourceChain = Array.AsReadOnly(chain.Distinct(StringComparer.Ordinal).ToArray())
+        };
 
-    static bool DoorMove(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve, int value2, int value3, int value4, int value5) =>
-        DungeonLostLandWarpRules.Match(tokens, resolve,
-            "[motion]", "[base ani]", null, "[/motion]", "[trigger]", "[which]", "[player]", "[checkup]",
-            "[is in area]", "[pos]", 0, 0, 0, "[range]", 40, 40, 0, "[coordinate]", "RELATIVE",
-            "[/is in area]", "[/checkup]", "[do behavior]", "[me]", 0, "[/trigger]", "[behavior]",
-            "[move map]", value2, value3, value4, value5, 0, "[/move map]", "[/behavior]", "[trigger]",
-            "[check time]", 500, "[dungeon symbol compare]", "lab_door_close", "[=]", 0, "[do behavior]",
-            "[me]", 1, "[/trigger]", "[behavior]", "[trigger]", 0, "[on]", "[/behavior]", "[trigger]",
-            "[check time]", 500, "[dungeon symbol compare]", "lab_door_close", "[=]", 1, "[do behavior]",
-            "[me]", 2, "[/trigger]", "[behavior]", "[trigger]", 0, "[off]", "[/behavior]");
+        IReadOnlyList<PvfToken> Load(string path)
+        {
+            chain.Add(path);
+            return read(path);
+        }
+    }
 
-    static bool SecretMove(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve, int value2, int value3, int value4, int value5, int value6) =>
-        DungeonLostLandWarpRules.Match(tokens, resolve,
-            "[motion]", "[base ani]", null, "[sub ani]", null, 0, 1, "[/sub ani]", "[/motion]", "[trigger]",
-            "[which]", "[player]", "[checkup]", "[is in area]", "[pos]", 0, 0, 0, "[range]", 40, 40, 0,
-            "[coordinate]", "RELATIVE", "[/is in area]", "[/checkup]", "[do behavior]", "[me]", 0,
-            "[/trigger]", "[behavior]", "[move map]", value2, value3, value4, value5, 0, "[/move map]",
-            "[/behavior]", "[trigger]", "[check time]", 100, "[which]", "[monster]", "[checkup]",
-            "[is index]", value6, "[/is index]", "[checked no]", "[>]", 0, "[/checkup]", "[do behavior]",
-            "[me]", 1, "[/trigger]", "[behavior]", "[set visiblity]", 0, "[trigger]", 0, "[off]",
-            "[/behavior]", "[trigger]", "[check time]", 100, "[which]", "[monster]", "[checkup]",
-            "[is index]", value6, "[/is index]", "[checked no]", "[=]", 0, "[/checkup]", "[do behavior]",
-            "[me]", 2, "[/trigger]", "[behavior]", "[set visiblity]", 1, "[trigger]", 0, "[on]",
-            "[/behavior]");
+    internal static (DungeonPoint Destination, int PlayerX, int PlayerY)? LabDoorMove(
+        IReadOnlyList<PvfToken> tokens, Func<int, string> resolve)
+    {
+        if (tokens.Count != 66 ||
+            tokens[27] is not { Type: 0, Value: >= 0 and <= byte.MaxValue } ||
+            tokens[28] is not { Type: 0, Value: >= 0 and <= byte.MaxValue } ||
+            tokens[29] is not { Type: 0, Value: >= 0 and <= ushort.MaxValue } ||
+            tokens[30] is not { Type: 0, Value: >= 0 and <= ushort.MaxValue })
+            return null;
+        int mapX = tokens[27].Value, mapY = tokens[28].Value, playerX = tokens[29].Value, playerY = tokens[30].Value;
+        if (!Match(tokens, resolve,
+            "[motion]", "[base ani]", null, "[/motion]",
+            "[trigger]", "[which]", "[player]", "[checkup]", "[is in area]", "[pos]", 0, 0, 0,
+            "[range]", 40, 40, 0, "[coordinate]", "RELATIVE", "[/is in area]", "[/checkup]",
+            "[do behavior]", "[me]", 0, "[/trigger]",
+            "[behavior]", "[move map]", mapX, mapY, playerX, playerY, 0, "[/move map]", "[/behavior]",
+            "[trigger]", "[check time]", 500, "[dungeon symbol compare]", LabDoorClose, "[=]", 0,
+            "[do behavior]", "[me]", 1, "[/trigger]",
+            "[behavior]", "[trigger]", 0, "[on]", "[/behavior]",
+            "[trigger]", "[check time]", 500, "[dungeon symbol compare]", LabDoorClose, "[=]", 1,
+            "[do behavior]", "[me]", 2, "[/trigger]",
+            "[behavior]", "[trigger]", 0, "[off]", "[/behavior]"))
+            return null;
+        return (new(mapX, mapY), playerX, playerY);
+    }
 
-    static bool GateBasic(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve) =>
-        DungeonLostLandWarpRules.Match(tokens, resolve,
-            "[motion]", "[base ani]", null, "[/motion]", "[trigger]", "[check time]", 100,
-            "[dungeon symbol compare]", "password trap1", "[=]", "password1", "[dungeon symbol compare]",
-            "password trap2", "[=]", "password2", "[dungeon symbol compare]", "password trap3", "[=]",
-            "password3", "[do behavior]", "[me]", 0, "[/trigger]", "[behavior]", "[set action]", "[custom]",
-            0, "[now]", "[notice]", null, 255, 255, 255, "None", 1000, 0, "[/notice]", "[/behavior]",
-            "[trigger]", "[on set action]", "[which]", "[passive]", "[checkup]", "[is index]", 37066,
-            "[/is index]", "[/checkup]", "[do behavior]", "[checkup object]", 1, "[/trigger]", "[trigger]",
-            "[check time]", 100, "[which]", "[passive]", "[checkup]", "[is index]", 37066, "[/is index]",
-            "[/checkup]", "[do behavior]", "[checkup object]", 1, "[/trigger]", "[behavior]",
-            "[dungeon symbol set]", "lab_door_close", 1, "[set visiblity]", 0, "[/behavior]", "[trigger]",
-            "[check time]", 100, "[dungeon symbol compare]", "password trap1", "[!=]", "password1",
-            "[dungeon symbol compare]", "hit password trap", "[=]", 1, "[do behavior]", "[me]", 2,
-            "[/trigger]", "[behavior]", "[dungeon symbol set]", "hit password trap", 0, "[notice]", null,
-            255, 255, 255, "None", 1000, 0, "[/notice]", "[/behavior]", "[trigger]", "[check time]", 100,
-            "[dungeon symbol compare]", "password trap2", "[!=]", "password2", "[dungeon symbol compare]",
-            "hit password trap", "[=]", 1, "[do behavior]", "[me]", 3, "[/trigger]", "[behavior]",
-            "[dungeon symbol set]", "hit password trap", 0, "[notice]", null, 255, 255, 255, "None", 1000, 0,
-            "[/notice]", "[/behavior]", "[trigger]", "[check time]", 100, "[dungeon symbol compare]",
-            "password trap3", "[!=]", "password3", "[dungeon symbol compare]", "hit password trap", "[=]", 1,
-            "[do behavior]", "[me]", 4, "[/trigger]", "[behavior]", "[dungeon symbol set]",
-            "hit password trap", 0, "[notice]", null, 255, 255, 255, "None", 1000, 0, "[/notice]",
-            "[/behavior]");
+    internal static (DungeonPoint Destination, int PlayerX, int PlayerY, int MonsterId)? LabSecretMove(
+        IReadOnlyList<PvfToken> tokens, Func<int, string> resolve)
+    {
+        if (tokens.Count != 87 ||
+            tokens[32] is not { Type: 0, Value: >= 0 and <= byte.MaxValue } ||
+            tokens[33] is not { Type: 0, Value: >= 0 and <= byte.MaxValue } ||
+            tokens[34] is not { Type: 0, Value: >= 0 and <= ushort.MaxValue } ||
+            tokens[35] is not { Type: 0, Value: >= 0 and <= ushort.MaxValue } ||
+            tokens[46] is not { Type: 0, Value: DrMoreauMonsterId } ||
+            tokens[70] is not { Type: 0 } secondMonster || secondMonster.Value != tokens[46].Value)
+            return null;
+        int mapX = tokens[32].Value, mapY = tokens[33].Value, playerX = tokens[34].Value, playerY = tokens[35].Value;
+        int monsterId = tokens[46].Value;
+        if (!Match(tokens, resolve,
+            "[motion]", "[base ani]", null, "[sub ani]", null, 0, 1, "[/sub ani]", "[/motion]",
+            "[trigger]", "[which]", "[player]", "[checkup]", "[is in area]", "[pos]", 0, 0, 0,
+            "[range]", 40, 40, 0, "[coordinate]", "RELATIVE", "[/is in area]", "[/checkup]",
+            "[do behavior]", "[me]", 0, "[/trigger]",
+            "[behavior]", "[move map]", mapX, mapY, playerX, playerY, 0, "[/move map]", "[/behavior]",
+            "[trigger]", "[check time]", 100, "[which]", "[monster]", "[checkup]", "[is index]", monsterId, "[/is index]",
+            "[checked no]", "[>]", 0, "[/checkup]", "[do behavior]", "[me]", 1, "[/trigger]",
+            "[behavior]", "[set visiblity]", 0, "[trigger]", 0, "[off]", "[/behavior]",
+            "[trigger]", "[check time]", 100, "[which]", "[monster]", "[checkup]", "[is index]", monsterId, "[/is index]",
+            "[checked no]", "[=]", 0, "[/checkup]", "[do behavior]", "[me]", 2, "[/trigger]",
+            "[behavior]", "[set visiblity]", 1, "[trigger]", 0, "[on]", "[/behavior]"))
+            return null;
+        return (new(mapX, mapY), playerX, playerY, monsterId);
+    }
 
-    static bool GateOpen(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve) =>
-        DungeonLostLandWarpRules.Match(tokens, resolve,
-            "[motion]", "[base ani]", null, "[/motion]", "[trigger]", "[frame]", 1, 1, "[do behavior]",
-            "[me]", 0, "[/trigger]", "[behavior]", "[set action]", "[custom]", 2, "[end]", "[/behavior]");
+    static bool MatchGateBasic(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve) => Match(tokens, resolve,
+        "[motion]", "[base ani]", null, "[/motion]",
+        "[trigger]", "[check time]", 100,
+        "[dungeon symbol compare]", "password trap1", "[=]", "password1",
+        "[dungeon symbol compare]", "password trap2", "[=]", "password2",
+        "[dungeon symbol compare]", "password trap3", "[=]", "password3",
+        "[do behavior]", "[me]", 0, "[/trigger]",
+        "[behavior]", "[set action]", "[custom]", 0, "[now]",
+        "[notice]", null, 255, 255, 255, "None", 1000, 0, "[/notice]", "[/behavior]",
+        "[trigger]", "[on set action]", "[which]", "[passive]", "[checkup]", "[is index]", 37066, "[/is index]", "[/checkup]",
+        "[do behavior]", "[checkup object]", 1, "[/trigger]",
+        "[trigger]", "[check time]", 100, "[which]", "[passive]", "[checkup]", "[is index]", 37066, "[/is index]", "[/checkup]",
+        "[do behavior]", "[checkup object]", 1, "[/trigger]",
+        "[behavior]", "[dungeon symbol set]", LabDoorClose, 1, "[set visiblity]", 0, "[/behavior]",
+        "[trigger]", "[check time]", 100,
+        "[dungeon symbol compare]", "password trap1", "[!=]", "password1",
+        "[dungeon symbol compare]", HitPasswordTrap, "[=]", 1,
+        "[do behavior]", "[me]", 2, "[/trigger]",
+        "[behavior]", "[dungeon symbol set]", HitPasswordTrap, 0,
+        "[notice]", null, 255, 255, 255, "None", 1000, 0, "[/notice]", "[/behavior]",
+        "[trigger]", "[check time]", 100,
+        "[dungeon symbol compare]", "password trap2", "[!=]", "password2",
+        "[dungeon symbol compare]", HitPasswordTrap, "[=]", 1,
+        "[do behavior]", "[me]", 3, "[/trigger]",
+        "[behavior]", "[dungeon symbol set]", HitPasswordTrap, 0,
+        "[notice]", null, 255, 255, 255, "None", 1000, 0, "[/notice]", "[/behavior]",
+        "[trigger]", "[check time]", 100,
+        "[dungeon symbol compare]", "password trap3", "[!=]", "password3",
+        "[dungeon symbol compare]", HitPasswordTrap, "[=]", 1,
+        "[do behavior]", "[me]", 4, "[/trigger]",
+        "[behavior]", "[dungeon symbol set]", HitPasswordTrap, 0,
+        "[notice]", null, 255, 255, 255, "None", 1000, 0, "[/notice]", "[/behavior]");
 
-    static bool GateClose(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve) =>
-        DungeonLostLandWarpRules.Match(tokens, resolve,
-            "[motion]", "[base ani]", null, "[/motion]", "[trigger]", "[frame]", 0, 0, "[do behavior]",
-            "[me]", 0, "[/trigger]", "[behavior]", "[set action]", "[stand]", "[end]", "[/behavior]");
+    static bool MatchGateOpen(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve) => Match(tokens, resolve,
+        "[motion]", "[base ani]", null, "[/motion]",
+        "[trigger]", "[frame]", 1, 1, "[do behavior]", "[me]", 0, "[/trigger]",
+        "[behavior]", "[set action]", "[custom]", 2, "[end]", "[/behavior]");
 
-    static bool GateOpened(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve) =>
-        DungeonLostLandWarpRules.Match(tokens, resolve,
-            "[motion]", "[base ani]", null, "[/motion]", "[trigger]", "[dungeon symbol compare]",
-            "password trap1", "[!=]", "password1", "[do behavior]", "[me]", 0, "[/trigger]", "[behavior]",
-            "[set action]", "[custom]", 1, "[now]", "[/behavior]", "[trigger]", "[dungeon symbol compare]",
-            "password trap2", "[!=]", "password2", "[do behavior]", "[me]", 1, "[/trigger]", "[behavior]",
-            "[set action]", "[custom]", 1, "[now]", "[/behavior]", "[trigger]", "[dungeon symbol compare]",
-            "password trap3", "[!=]", "password3", "[do behavior]", "[me]", 2, "[/trigger]", "[behavior]",
-            "[set action]", "[custom]", 1, "[now]", "[/behavior]", "[trigger]", "[on set action]", "[which]",
-            "[passive]", "[checkup]", "[is index]", 37066, "[/is index]", "[/checkup]", "[do behavior]",
-            "[checkup object]", 3, "[/trigger]", "[behavior]", "[dungeon symbol set]", "lab_door_close", 0,
-            "[set visiblity]", 1, "[/behavior]");
+    static bool MatchGateClose(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve) => Match(tokens, resolve,
+        "[motion]", "[base ani]", null, "[/motion]",
+        "[trigger]", "[frame]", 0, 0, "[do behavior]", "[me]", 0, "[/trigger]",
+        "[behavior]", "[set action]", "[stand]", "[end]", "[/behavior]");
+
+    static bool MatchGateOpened(IReadOnlyList<PvfToken> tokens, Func<int, string> resolve) => Match(tokens, resolve,
+        "[motion]", "[base ani]", null, "[/motion]",
+        "[trigger]", "[dungeon symbol compare]", "password trap1", "[!=]", "password1",
+        "[do behavior]", "[me]", 0, "[/trigger]",
+        "[behavior]", "[set action]", "[custom]", 1, "[now]", "[/behavior]",
+        "[trigger]", "[dungeon symbol compare]", "password trap2", "[!=]", "password2",
+        "[do behavior]", "[me]", 1, "[/trigger]",
+        "[behavior]", "[set action]", "[custom]", 1, "[now]", "[/behavior]",
+        "[trigger]", "[dungeon symbol compare]", "password trap3", "[!=]", "password3",
+        "[do behavior]", "[me]", 2, "[/trigger]",
+        "[behavior]", "[set action]", "[custom]", 1, "[now]", "[/behavior]",
+        "[trigger]", "[on set action]", "[which]", "[passive]", "[checkup]", "[is index]", 37066, "[/is index]", "[/checkup]",
+        "[do behavior]", "[checkup object]", 3, "[/trigger]",
+        "[behavior]", "[dungeon symbol set]", LabDoorClose, 0, "[set visiblity]", 1, "[/behavior]");
 }

@@ -35,7 +35,7 @@ internal sealed class GmAccountManagement(AuthenticationRepository repository, A
                 {
                     if (!repository.TryRetire(account, expectedRevision))
                         throw new InvalidOperationException("账号仍有角色、已注销或版本已变化，请重新读取");
-                    return (object)new { account, deleted = true, message = "账号已注销" };
+                    return (object)new { account, deleted = true, message = "账号已删除" };
                 }
                 bool changed = operation == "register" ? repository.TryCreate(account, credential!)
                     : repository.TryUpdate(account, expectedRevision, credential, operation == "status" ? disabled : null) is not null;

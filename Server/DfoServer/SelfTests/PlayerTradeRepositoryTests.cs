@@ -136,7 +136,7 @@ internal static class PlayerTradeRepositoryTests
             loadedFirst.Inventory.Gold == 1485 && loadedFirst.Inventory.Items.Single().Uid == scene.SecondItem.Uid &&
             loadedSecond.Inventory.Gold == 1500 && loadedSecond.Inventory.Items.Single().Uid == scene.FirstItem.Uid &&
             loadedFirst.Revision == first.Revision && loadedSecond.Revision == second.Revision,
-            "writer 排队但尚未跨截止时，双方金币和期限实例一起成交并重读一致");
+            "writer 排队但尚未跨截止时，双方金币（含3%手续费）和期限实例一起成交并重读一致");
         scene.Integrity();
     }
 

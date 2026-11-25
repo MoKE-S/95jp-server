@@ -52,9 +52,9 @@ internal static class NativeFragmentTests
                 recovered.WireLength == wire.Length, "已绑定原source与重复route精确识别变长确认前缀后的缓存分片");
             Bytes(recovered.Body, fragment, "恢复只保留完整原分片，不制造损坏前缀的ACK");
             using var stream = new MemoryStream([.. wire, .. NativeFrame.Build(source, target, [0, 0, 3, 0, 0, 0, 0, 0])]);
-            Bytes((await NativeFrame.ReadAsync(stream, CancellationToken.None, source)).Body, fragment,
+            Bytes((await NativeFrame.ReadAsync(stream, CancellationToken.None, establishedSource: source)).Body, fragment,
                 "缓存重传与后续正常帧连读边界准确");
-            That(!(await NativeFrame.ReadAsync(stream, CancellationToken.None, source)).CachedFragmentRecovered,
+            That(!(await NativeFrame.ReadAsync(stream, CancellationToken.None, establishedSource: source)).CachedFragmentRecovered,
                 "后续正常帧仍按原头读取");
         }
         byte[] example = Cached(source, target, Fragment());

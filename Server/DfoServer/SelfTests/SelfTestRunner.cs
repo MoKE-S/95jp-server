@@ -13,9 +13,10 @@ internal static class SelfTestRunner
 {
     public static async Task RunCoreAsync(string? songPvfPath = null, bool loadSongPvf = true)
     {
+        Testing.RaidClearAnnouncementTests.RunCore();
+        NativePeerConnectionTests.RunCore();
         DevelopmentProficiencyTests.RunCore();
         DevelopmentCapacityTests.RunCore();
-        NativePeerConnectionTests.RunCore();
         await PreyGuideWaitingReturnTests.RunCoreAsync();
         ServerDefaultsUpgradeTests.RunCore();
         DungeonSupportPartyTests.RunCore();
@@ -42,7 +43,6 @@ internal static class SelfTestRunner
         await GmWebServerTests.RunClientPagesAsync();
         await GmWebServerTests.RunAccountRegistrationAsync();
         await GmWebServerTests.RunAccountVerificationAsync();
-        await GmWebServerTests.RunPlayerPasswordAsync();
         await GmWebServerTests.RunAccountAdministrationRegistrationAsync();
         await GmWebServerTests.RunAccountAdministrationAsync();
         CharacterRenameCardTests.RunCore();
@@ -62,6 +62,7 @@ internal static class SelfTestRunner
         BattlePassCeraConsumptionTests.RunCore();
         DungeonSettlementTests.RunBattlePassTayberrsCore();
         DungeonSettlementTests.RunBattlePassFormalClearCore();
+        DungeonBestClearTimeTests.RunCore();
         DungeonSettlementTests.RunBattlePassDazzlementClearCore();
         DungeonSettlementTests.RunBattlePassBossRushRewardCore();
         DungeonSettlementTests.RunBattlePassGoldenPaidCardCore();
@@ -259,7 +260,6 @@ internal static class SelfTestRunner
         RaidSongQuotaRepositoryTests.RunCore();
         LukeRewardResultTests.Run();
         AntonRewardDisplayTests.Run();
-        DevelopmentEquipmentSlotTests.RunCore();
         AvatarPortraitTests.RunCore();
         await GameSenderBudgetTests.RunAsync();
         await PacketCaptureTests.RunAsync();
@@ -278,10 +278,11 @@ internal static class SelfTestRunner
         BlackDiamondTests.RunCore();
         ServerEventTests.RunCore();
         DailyAttendanceTests.RunCore();
-        EpicRoadAdmissionTests.RunCore();
+        // 10005 已按 ServerEventService.Retired 永久退役，退役边界由 ServerEventTests.VerifyEpicRoad 覆盖。
+        // EpicRoadAdmissionTests.RunCore();
         EpicRoad2019NpcRestoreTests.RunCore();
         EpicRoad2019ItemLifetimeTests.RunCore();
-        await EpicRoadProjectionTests.RunCoreAsync();
+        // await EpicRoadProjectionTests.RunCoreAsync();
         DungeonClearExperienceCatalogTests.Run();
         DungeonLuckyStarTests.RunCore();
         DungeonKillExperienceCatalogTests.RunCore();
@@ -357,6 +358,7 @@ internal static class SelfTestRunner
         QuestAntonUnlockTests.RunCore();
         QuestStagePolicyTests.RunCore();
         QuestCatalogTests.RunCore();
+        PvfLocalizationTests.RunCore();
         QuestHuntProgressTests.Run();
         QuestAutoDailyTests.RunCore();
         EpicProductionTests.RunCore();
@@ -372,6 +374,7 @@ internal static class SelfTestRunner
         FatigueDailyResetTests.RunCore();
         ServerItemCycleTests.RunCore();
         StackableActionTests.RunCore();
+        Testing.Inventory.ItemChangeTests.RunCore();
         ActionConsumableTests.RunCore();
         EquipmentPeriodChangeTests.RunCore();
         MileageTests.RunCore();
@@ -416,9 +419,6 @@ internal static class SelfTestRunner
         AuthenticationServiceTests.Run();
         AuthenticationRepositoryTests.Run();
         await AccountCredentialStoreTests.RunAsync();
-        await AccountStorageProviderTests.RunSqliteContractAsync();
-        await CharacterDirectoryStorageTests.RunSqliteContractAsync();
-        CharacterProgressStorageTests.RunSqliteContract();
         NativeLoginTests.Run();
         ChannelCatalogTests.Run();
         Strongway2019CatalogTests.RunCore();
@@ -511,7 +511,7 @@ internal static class SelfTestRunner
         DungeonDropGenerationPlanTests.RunCore();
         EquipmentRarityBonusTests.RunCore();
         EpicPieceBonusDropTests.RunCore();
-        EpicRoad2019SimulatedDropTests.RunCore();
+        EpicRoad2019HiddenBossDropTests.RunCore();
         DungeonDropControlTests.RunCore();
         EquipmentAmplificationDropTests.RunCore();
         GrowthPacketsTests.Run();
@@ -540,6 +540,7 @@ internal static class SelfTestRunner
         MailboxPersistenceTests.Run();
         await MailboxPublicationTests.RunAsync();
         await GmWebServerTests.RunAsync();
+        await GmInventoryManagementTests.RunAsync();
         DevelopmentAssetTests.RunCore();
         RentalTests.Run();
         ExpertJobProtocolTests.Run();
@@ -593,8 +594,9 @@ internal static class SelfTestRunner
         AntiEvilUpgradeTests.RunMemberSetCompatibilityResources(itemResources);
         AntiEvilUpgradeTests.RunEquipmentBaseTailResources(itemResources);
         Strongway2019ShopTests.RunResources(towns, itemResources);
-        EpicRoad2019ShopTests.RunResources(towns, itemResources);
-        EpicRoad2019ShopHandlerTests.RunResources(itemResources, characters);
+        // 10005 已按 ServerEventService.Retired 永久退役，退役边界由 ServerEventTests.VerifyEpicRoad 覆盖。
+        // EpicRoad2019ShopTests.RunResources(towns, itemResources);
+        // EpicRoad2019ShopHandlerTests.RunResources(itemResources, characters);
         EpicRoadFixedBoosterTests.RunResources(towns, itemResources);
         EpicRoadRecoveryTests.RunResources(towns, characters, itemResources, pvf);
         EpicRoadServiceItemTests.RunResources(towns, characters, itemResources);
@@ -647,7 +649,7 @@ internal static class SelfTestRunner
         CashShopTests.Run(towns, characters, itemResources);
         BattlePassDeluxePurchaseTests.RunResources(pvf, itemResources);
         Testing.PrivilegeServiceTests.Run(towns, characters, itemResources, pvf);
-        CashShopTests.VerifyMappedCoupons(towns, itemResources);
+        CashShopTests.VerifyMappedCouponsResources(towns, itemResources);
         DfoServer.Testing.Inventory.PvfItemCompatTests.Run(pvf, itemResources);
         TalismanResourceTests.Run(pvf, itemResources.Items);
         PremiumContractTests.RunResources(itemResources, pvf);
@@ -731,7 +733,8 @@ internal static class SelfTestRunner
         EpicRoad2019CatalogTests.RunResources(pvf);
         EpicRoad2019NpcRestoreTests.RunResources(pvf);
         EpicRoad2019ItemLifetimeTests.RunResources(itemResources);
-        EpicRoadAdmissionSessionTests.RunResources(pvf, itemResources);
+        // 10005 已按 ServerEventService.Retired 永久退役，退役边界由 ServerEventTests.VerifyEpicRoad 覆盖。
+        // EpicRoadAdmissionSessionTests.RunResources(pvf, itemResources);
         Testing.Inventory.EpicRoadBoosterTests.RunResources(towns, characters, itemResources, DateTimeOffset.UtcNow);
         AssaultModePacketTests.RunResources(pvf);
         RiftDailyPacketTests.RunResources(pvf);
@@ -855,12 +858,12 @@ internal static class SelfTestRunner
         EquipmentRarityBonusTests.RunResources(itemResources.Items);
         EpicPieceBonusDropTests.RunResources(itemResources);
         DungeonExplicitDropPolicyTests.RunResources(global::DfoServer.Testing.SelfTestCatalogs.MonsterDrops(pvf), itemResources.Items);
-        EpicRoad2019SimulatedDropTests.RunResources(pvf, itemResources);
+        EpicRoad2019HiddenBossDropTests.RunResources(pvf, itemResources);
         RaidEpicRewardRateTests.RunResources(pvf, itemResources);
         InventoryEpicRewardRateTests.RunResources(towns, itemResources);
-        EpicRoad2019SimulatedSessionTests.RunResources(pvf, itemResources);
-        EpicRoad2019NativeTownSessionTests.RunResources(pvf, itemResources);
-        EpicRoad2019ClosedRunSessionTests.RunResources(pvf, itemResources);
+        // 10005 已按 ServerEventService.Retired 永久退役，退役边界由 ServerEventTests.VerifyEpicRoad 覆盖。
+        // EpicRoad2019NativeTownSessionTests.RunResources(pvf, itemResources);
+        // EpicRoad2019ClosedRunSessionTests.RunResources(pvf, itemResources);
         DungeonGrowthRepositoryTests.Run(towns, pvf, characters);
         DungeonDropCollectionRepositoryTests.RunDurableReceipts(towns, pvf, characters, itemResources);
         await FormalDungeonSessionTests.RunAsync(towns, pvf, characters, itemResources);

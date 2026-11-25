@@ -38,8 +38,8 @@ internal sealed partial class GameSession
         int key = dayKey ?? AssaultModeEntryPolicy.DayKey(DateTimeOffset.Now);
         var counts = repository.LoadAssaultDaily(owner, character.Id, key);
         var decision = AssaultModeEntryPolicy.Select(catalog, character, parent, day, pieces,
-            (timeProvider ?? TimeProvider.System).GetUtcNow(), draw ?? RandomNumberGenerator.GetInt32,
-            counts, key, (rewards?.Items ?? SessionItems)?.DungeonFreePasses() ?? default);
+            (timeProvider ?? TimeProvider.System).GetUtcNow(),
+            draw ?? RandomNumberGenerator.GetInt32, counts, key, rewards?.Items.DungeonFreePasses() ?? default);
         if (decision.Selection is { } selection)
             assaultAuthorization = new(character.Id, selection, pieces, Stopwatch.GetTimestamp()) { Rewards = rewards };
         return decision;

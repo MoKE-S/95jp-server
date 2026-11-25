@@ -2,7 +2,6 @@ using System.Buffers.Binary;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Services;
-using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Items;
 using DfoServer.Persistence;
 using static DfoServer.Testing.TcpPeer;
@@ -15,9 +14,9 @@ internal static partial class CollectBoxTcpTests
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         var itemResources = resources.ItemResources;
-        if (itemResources.EpicCollection is not null)
+        if (itemResources.EpicCollection is not null && itemResources.EpicCollectionNativeBox is null)
         {
-            await RunEpicAsync(source, root, resources);
+            await CollectBoxTests.RunEpicAsync(source, root, resources);
             return;
         }
         var box = itemResources.CollectBoxes.Entries.FirstOrDefault(entry =>
@@ -220,95 +219,6 @@ internal static partial class CollectBoxTcpTests
             fixture.Snapshot("SELECT item_uid,item_core FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", created.Id) +
             fixture.Snapshot("SELECT list_type,slot_index,item_uid FROM character_inventory_slots WHERE character_id=$p0 ORDER BY list_type,slot_index", created.Id) +
             fixture.Snapshot("SELECT action_name,list_type,slot_index,count_before,count_after FROM inventory_audit_log WHERE character_id=$p0 ORDER BY audit_id", created.Id);
-    }
-
-    static async Task RunEpicAsync(ServerOptions source, string root, TcpTestResources resources)
-    {
-        var items = resources.ItemResources;
-        var box = items.CollectBoxes.Get(3);
-        var templates = box.Slots.Where(slot => slot.ItemId > 0).Take(3).Select(slot => items.Items.Get(slot.ItemId)).ToArray();
-        var now = DateTimeOffset.UtcNow;
-        await using var fixture = new TcpTestFixture(source, Path.Combine(root, "epic-collection"), resources: resources);
-        var old = new CharacterRepository(fixture.Database);
-        var updated = new CharacterRepository(fixture.Database, epicCollection: items.EpicCollection);
-        ushort slot;
-        var owners = new AccountOwners();
-        using (var owner = owners.Acquire(fixture.Options.DevelopmentAccount, () => { }))
-        {
-            var character = old.Create(owner, new("EpicCollect", resources.Towns.Room, resources.Towns.InitialReturn) { AcceptedStoryLevel = 1 });
-            slot = character.Slot;
-            var alt = old.Create(owner, new("EpicOther", resources.Towns.Room, resources.Towns.InitialReturn));
-            var stock = alt.Inventory with
-            {
-                AccountCargo = alt.Inventory.AccountCargo with { Capacity = 8 },
-                Items = alt.Inventory.Items.AddRange(new InventoryItem[]
-                {
-                    new(0, new(InventoryListType.PersonalCargo, 0), InventoryRewardGrantService.Create(templates[0], 1, now, 0, 0)),
-                    new(0, new(InventoryListType.AccountCargo, 0), InventoryRewardGrantService.Create(templates[1], 1, now, 0, 0))
-                })
-            };
-            old.CommitInventory(owner, alt, new(alt.Inventory, stock, "legacy_warehouse_fixture"));
-            character = Award(old, owner, old.LoadCharacter(owner, slot), templates[0]);
-            That(updated.BackfillEpicCollection() == 1 && updated.BackfillEpicCollection() == 0,
-                "首次补录实际取得史诗，重复启动不再写");
-            fixture.Sql("""
-                CREATE TRIGGER epic_warehouse_marker_failure BEFORE INSERT ON schema_metadata
-                WHEN NEW.key LIKE 'epic_collection_owned_opening_v2:%'
-                BEGIN SELECT RAISE(ABORT,'warehouse rollback'); END
-                """);
-            Reject<Microsoft.Data.Sqlite.SqliteException>(() => updated.BackfillEpicWarehouseCollection(),
-                "仓库完成标记失败时回滚当次史诗收录");
-            That(updated.LoadCharacter(owner, slot).Inventory.EpicCollection.SetEquals([templates[0].Id]),
-                "仓库补录失败保留旧收录，未留下部分补录");
-            fixture.Sql("DROP TRIGGER epic_warehouse_marker_failure");
-            That(updated.BackfillEpicWarehouseCollection() == 1 && updated.BackfillEpicWarehouseCollection() == 0,
-                "两类仓库按账号补录并去重，重复启动不再写");
-            character = updated.LoadCharacter(owner, slot);
-            character = Award(updated, owner, character, templates[1]);
-            int[] expected = [templates[0].Id, templates[1].Id];
-            That(character.Inventory.EpicCollection.SetEquals(expected) &&
-                updated.LoadCharacter(owner, alt.Slot).Inventory.EpicCollection.SetEquals(expected), "收录即时生效且账号内跨角色共享");
-            fixture.Sql("CREATE TRIGGER epic_history_test BEFORE INSERT ON account_epic_collection BEGIN SELECT RAISE(ABORT, 'test rollback'); END");
-            Reject<Microsoft.Data.Sqlite.SqliteException>(() => Award(updated, owner, character, templates[2]), "收录失败回滚原背包写入");
-            fixture.Sql("DROP TRIGGER epic_history_test");
-            That(updated.LoadCharacter(owner, slot).Inventory.Items.All(item => item.Core.ItemId != templates[2].Id),
-                "回滚没有留下未收录的装备");
-        }
-        using (var other = owners.Acquire("epic-unrelated", () => { }))
-        {
-            var character = old.Create(other, new("EpicStranger", resources.Towns.Room, resources.Towns.InitialReturn));
-            That(updated.LoadCharacter(other, character.Slot).Inventory.EpicCollection.IsEmpty, "其它账号未获收录");
-            const int oldBead = 490705309;
-            fixture.Sql("INSERT INTO character_collectbox_slots(character_id,account,box_index,slot_index,item_id) VALUES($p0,$p1,8,0,$p2)",
-                character.Id, other.Account, oldBead);
-            That(updated.ReturnLegacyCollectBoxes(items.Items, now) == 1 &&
-                updated.ReturnLegacyCollectBoxes(items.Items, now) == 0, "旧宝珠返还仅执行一次");
-            That(fixture.Query("""
-                SELECT json_extract(i.item_core,'$.ItemId') FROM mailbox_messages m
-                JOIN mailbox_attachments a ON a.mail_id=m.mail_id JOIN character_inventory_items i ON i.item_uid=a.item_uid
-                WHERE m.recipient_id=$p0 AND m.recipient_account=$p1
-                """, character.Id, other.Account) is [[long itemId]] && itemId == oldBead &&
-                fixture.Query("SELECT count(*) FROM character_collectbox_slots") is [[0L]], "旧槽与返还邮件在同一事务提交");
-        }
-        await fixture.StartAsync();
-        using var peer = Open(fixture);
-        peer.Select(slot);
-        var displayed = Box(peer, box.Index).Body;
-        That(displayed[7] == 2 && U32(displayed, 8) == templates[0].Id && U32(displayed, 12) == templates[1].Id,
-            "选择角色时原生收集箱显示两件史诗");
-        peer.Send(1023, [box.Index]);
-        peer.Expect(1, 1023, [box.Index, box.Index]);
-        That(peer.Expect(0, 1030).Body[7] == 2, "选择史诗箱展示已收录装备");
-        peer.Send(1024, Add(box.Index, 0, templates[0].Id));
-        peer.Expect(1, 1024, [0, 95, 0]);
-        peer.Barrier();
-
-        Character Award(CharacterRepository repository, AccountOwners.Lease owner, Character before, ItemTemplate template)
-        {
-            var result = InventoryRewardGrantService.TryGrantBatch(before, [new(template.Id, 1)], items.Items,
-                items.GoldLimits, items.EpicPieces, now);
-            return repository.CommitInventory(owner, before, result.Plan ?? throw new InvalidDataException("史诗收集测试发奖失败"));
-        }
     }
 
     static WirePacket Box(TcpPeer peer, byte box) => peer.CollectBoxes.Single(packet => packet.Body[0] == box);

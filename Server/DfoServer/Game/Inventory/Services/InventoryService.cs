@@ -46,7 +46,6 @@ internal sealed class InventoryService(ItemCatalog catalog, GoldLimitCatalog gol
     public InventoryResult Move(Character character, InventoryMoveRequest request, bool loginWearRestatement = false,
         bool allowQuickSlotEquipmentChange = true, bool saveAvatarPreset = true)
     {
-        // 已选中装扮预设时，穿戴/卸下在同一事务内实时回写该预设。
         var result = InventoryMoveService.Plan(character, request, catalog,
             DateTimeOffset.UtcNow.ToUnixTimeSeconds(), contracts, loginWearRestatement, allowQuickSlotEquipmentChange);
         return saveAvatarPreset ? AvatarPresetService.SyncActive(result) : result;

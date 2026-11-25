@@ -1,11 +1,10 @@
 using System.Collections.Immutable;
-using System.Text;
+using System.Diagnostics;
 using System.Text.Json;
 using DfoServer.Game.Mailbox;
 using DfoServer.Game.Raids;
 using DfoServer.GameWorld.Items;
 using DfoServer.Game.Session;
-using DfoServer.Game.Settings;
 using DfoServer.Network.Management;
 using DfoServer.Persistence;
 
@@ -19,12 +18,24 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
     Func<CashShopPromotionCatalog>? promotions = null, CashShopPromotionConfiguration? promotionConfiguration = null,
     MonsterAiConfiguration? monsterAi = null, DungeonDropConfiguration? dropControl = null,
     GmAccountManagement? accountManagement = null, GmProgressManagement? progressManagement = null, GmSocialManagement? socialManagement = null,
-    RaidStartConfiguration? raidStartConfiguration = null, GmAppearanceManagement? appearanceManagement = null) : IGmWebData
+    RaidStartConfiguration? raidStartConfiguration = null, GmAppearanceManagement? appearanceManagement = null,
+    GmInventoryManagement? inventoryManagement = null) : IGmWebData
 {
     public GmAudit Audit => audit;
 
     public GmWebStatus Status() => new(Environment.ProcessId, startedAt, options.ChannelPort, options.GamePort, options.GmPort, options.GmWebPort,
-        options.PvfPath, options.DataDirectory, Online().Length);
+        options.PvfPath, options.DataDirectory, Online().Length, ReadMemoryBytes());
+
+    static long? ReadMemoryBytes()
+    {
+        try
+        {
+            using var process = Process.GetCurrentProcess();
+            return process.WorkingSet64;
+        }
+        // 可选诊断读取失败不应使管理接口失去服务状态。
+        catch (Exception) { return null; }
+    }
 
     public OnlineCharacterView[] Online() => online.Snapshot().Select(character => new OnlineCharacterView(character.Account, character.CharacterId,
         character.Name, character.Ready, character.Phase.ToString(), character.State.ToString())).ToArray();
@@ -38,6 +49,8 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
         accounts.ResolveCharacter(id, account, name) is { } row ? new(row.Id, row.Account, row.Name) : null;
 
     public string Command(string line) => command(line);
+    public Task<object> ManageInventoryAsync(GmInventoryChange change) =>
+        (inventoryManagement ?? throw new InvalidOperationException("邮箱与背包管理动作尚未装配")).WriteAsync(change);
     public object ReadCharacterAppearance(string account, string name) =>
         (appearanceManagement ?? throw new InvalidOperationException("外观管理尚未装配")).Read(account, name);
     public object ManageCharacterAppearance(GmAppearanceChange change) =>
@@ -85,19 +98,21 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
             try
             {
                 string text = File.ReadAllText(QuickPath);
-                using var document = JsonDocument.Parse(text);
-                if (document.RootElement.ValueKind == JsonValueKind.Array) return text;
-                Console.Error.WriteLine("[WARN] [gm_quick_items_invalid] Expected a JSON array");
+                using var document = System.Text.Json.JsonDocument.Parse(text);
+                if (document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    return text;
+                Console.Error.WriteLine("[WARN] [gm_quick_items_invalid] Quick items file is not a JSON array; returning empty list.");
+                return "[]";
             }
-            catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
+            catch (Exception ex) when (ex is IOException or System.Text.Json.JsonException or UnauthorizedAccessException)
             {
-                Console.Error.WriteLine($"[WARN] [gm_quick_items_failed] {error.Message}");
+                Console.Error.WriteLine("[WARN] [gm_quick_items_failed] Failed to read quick items: " + ex.Message);
+                return "[]";
             }
-            return "[]";
         }
     }
 
-    // 先写临时文件再原子替换，避免写到一半断电留下坏文件。
+    // 先写唯一临时文件并刷盘后再原子替换，避免写到一半断电留下坏文件或并发冲突。
     public void WriteQuickItems(string json)
     {
         lock (quickGate)
@@ -106,20 +121,18 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
             string temp = QuickPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {
+                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(json);
                 using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    stream.Write(Encoding.UTF8.GetBytes(json));
-                    stream.Flush(true);
+                    stream.Write(bytes);
+                    stream.Flush(flushToDisk: true);
                 }
-                AtomicFileReplace.Move(temp, QuickPath);
+                DfoServer.Game.Settings.AtomicFileReplace.Move(temp, QuickPath);
             }
             finally
             {
-                try { File.Delete(temp); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-                {
-                    Console.Error.WriteLine($"[WARN] [gm_quick_items_cleanup_failed] {error.Message}");
-                }
+                try { if (File.Exists(temp)) File.Delete(temp); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
             }
         }
     }

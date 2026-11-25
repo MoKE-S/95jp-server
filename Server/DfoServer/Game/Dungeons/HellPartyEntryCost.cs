@@ -57,12 +57,12 @@ internal static class HellPartyEntryCost
     }
 
     public static (HellPartyTicket? Ticket, InventoryPlan? Plan) InfernoPass(InventorySnapshot inventory,
-        ImmutableArray<InfernoFreePassCost> passes, EpicPieceCatalog pieces, DateTimeOffset utcNow)
+        IReadOnlyList<InfernoFreePassCost> passes, EpicPieceCatalog pieces, DateTimeOffset utcNow)
     {
-        foreach (var pass in passes)
+        foreach (var candidate in passes)
         {
-            var payment = Plan(inventory, [pass.ItemId], pass.Count, pieces, utcNow);
-            if (payment.Plan is not null) return payment;
+            var pass = Plan(inventory, [candidate.ItemId], candidate.Count, pieces, utcNow);
+            if (pass.Plan is not null) return pass;
         }
         return (null, null);
     }

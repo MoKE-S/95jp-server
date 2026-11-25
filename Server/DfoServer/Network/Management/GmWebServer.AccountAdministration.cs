@@ -20,22 +20,23 @@ internal static partial class GmWebServer
             {
                 IResult Error(int status, string error) => Results.Json(new { ok = false, error }, statusCode: status);
                 if (!context.Request.HasJsonContentType()) return Error(415, "请求必须是JSON");
-                if (context.Request.ContentLength is <= 0 or > 128 * 1024) return Error(413, "账号管理请求长度无效");
+                if (context.Request.ContentLength is 0 or > AccountWriteMaxBytes) return Error(413, "账号管理请求长度无效");
                 if (!requests.Wait(0)) return Error(429, "账号管理繁忙，请稍后重试");
                 string account = "";
                 long revision = -1;
                 try
                 {
-                    using var doc = await JsonDocument.ParseAsync(context.Request.Body,
-                        new JsonDocumentOptions { MaxDepth = 4 }, context.RequestAborted);
+                    using var doc = await ReadAccountWriteAsync(context);
+                    if (doc is null) return Error(413, "账号管理请求长度无效");
                     var root = doc.RootElement;
                     if (root.ValueKind != JsonValueKind.Object) return Error(400, "账号管理格式无效");
-                    if (!root.TryGetProperty("digest", out _) && (root.TryGetProperty("password", out _) || !password && (update is null || context.Request.ContentLength is null)))
-                        return ManageAccount(context, data, password ? "password" : "status", ReadAccountWriteBody(root));
-                    if (update is null) return Error(503, "账号管理尚未接入，请稍后重试");
-                    if (context.Request.ContentLength is not (> 0 and <= 1024)) return Error(413, "账号管理请求长度无效");
                     string change = password ? "digest" : "disabled";
                     var fields = root.EnumerateObject().ToArray();
+                    if ((password ? fields.Any(x => x.NameEquals("password")) && !fields.Any(x => x.NameEquals("digest"))
+                            : update is null || fields.Any(x => x.NameEquals("password") || x.NameEquals("confirmAccount"))) &&
+                        fields.Select(x => x.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() == fields.Length &&
+                        root.Deserialize<AccountWriteBody>(AccountWriteJson) is { } legacy)
+                        return WriteAccount(context, data, password ? "password" : "status", legacy);
                     if (fields.Length != 4 || fields.Select(x => x.Name).Distinct(StringComparer.Ordinal).Count() != 4 ||
                         fields.Any(x => x.Name is not ("account" or "revision" or "confirm") && x.Name != change) ||
                         !root.TryGetProperty("confirm", out var confirm) || confirm.ValueKind != JsonValueKind.True ||
@@ -49,15 +50,18 @@ internal static partial class GmWebServer
                         ? value.ValueKind != JsonValueKind.String || !LoginCredentials.IsDigest(value.GetString()!)
                         : value.ValueKind is not (JsonValueKind.True or JsonValueKind.False)))
                         return Error(400, "账号或修改项无效");
+                    if (update is null) return Error(503, "账号管理尚未接入，请稍后重试");
                     var result = update(account, revision, password ? value.GetString() : null, password ? null : value.GetBoolean());
                     data.Audit.Append(new(DateTimeOffset.Now, Operator(context), action, account,
                         action + " <credential omitted>", result.Status == AccountAdministrationStatus.Updated,
                         "revision=" + revision, result.State is { } state ? "revision=" + state.Revision : "", result.Status.ToString()));
                     return result.Status switch
                     {
-                        AccountAdministrationStatus.Updated => Results.Json(new { ok = true, revision = result.State!.Revision, disabled = result.State.Disabled,
-                            data = new { account = account.ToLowerInvariant(), revision = result.State.Revision, disabled = result.State.Disabled,
-                                message = password ? "密码已更新，下次登录使用新密码" : result.State.Disabled ? "账号已禁用，角色存档保留" : "账号已启用" } }),
+                        AccountAdministrationStatus.Updated => Results.Json(new
+                        {
+                            ok = true, revision = result.State!.Revision, disabled = result.State.Disabled,
+                            data = new { account, revision = result.State.Revision, disabled = result.State.Disabled }
+                        }),
                         AccountAdministrationStatus.NotFound => Error(404, "账号不存在，本次未修改"),
                         AccountAdministrationStatus.Conflict => Error(409, "账号版本已变化，请刷新后重试"),
                         AccountAdministrationStatus.Online => Error(409, "账号仍有在线会话或其它管理操作，请退出账号后重试"),

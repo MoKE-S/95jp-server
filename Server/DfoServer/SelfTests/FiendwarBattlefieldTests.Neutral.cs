@@ -137,7 +137,7 @@ internal static partial class FiendwarBattlefieldTests
         Console.WriteLine($"PASS {Count - before} 漩涡中立怪与并存区域映射断言");
     }
 
-    internal static void SetFiendwarState(AntonRaidBattle battle, FiendwarFieldState field)
+    static void SetFiendwarState(AntonRaidBattle battle, FiendwarFieldState field)
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var projected = typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!

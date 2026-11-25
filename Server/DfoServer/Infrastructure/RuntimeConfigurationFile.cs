@@ -1,5 +1,4 @@
 using System.Text;
-using DfoServer.Game.Settings;
 
 namespace DfoServer.Infrastructure;
 
@@ -20,7 +19,7 @@ internal static class RuntimeConfigurationFile
                 stream.Write(bytes);
                 stream.Flush(true);
             }
-            AtomicFileReplace.Move(temporary, target);
+            DfoServer.Game.Settings.AtomicFileReplace.Move(temporary, target);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }

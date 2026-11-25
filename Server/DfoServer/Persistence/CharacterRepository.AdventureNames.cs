@@ -45,7 +45,7 @@ internal sealed partial class CharacterRepository
     {
         using var query = db.CreateCommand();
         query.Transaction = tx;
-        query.CommandText = db is SqliteConnection ? "SELECT EXISTS(SELECT 1 FROM account_adventures WHERE name=@name COLLATE NOCASE AND account<>@account)" : "SELECT EXISTS(SELECT 1 FROM account_adventures WHERE __r95_name_key=" + CharacterDirectorySchema.NameKey("@name") + " AND account<>@account)";
+        query.CommandText = db is SqliteConnection ? "SELECT EXISTS(SELECT 1 FROM account_adventures WHERE name_initialized=1 AND name=@name COLLATE NOCASE AND account<>@account)" : "SELECT EXISTS(SELECT 1 FROM account_adventures WHERE name_initialized=1 AND __r95_name_key=" + CharacterDirectorySchema.NameKey("@name") + " AND account<>@account)";
         GuildBind(query, "@name", name);
         GuildBind(query, "@account", account);
         return Convert.ToInt64(query.ExecuteScalar()) != 0;

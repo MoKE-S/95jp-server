@@ -11,6 +11,7 @@ internal static class GuildTeleportTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        GuildTeleportTests.RunCore();
         int before = Count;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "guild-teleport"), resources: resources);
         var repository = new CharacterRepository(fixture.Database); var owners = new AccountOwners();
@@ -24,7 +25,7 @@ internal static class GuildTeleportTcpTests
                 var coin = resources.ItemResources.Items.Get(490011648);
                 inventory = inventory with { Items = inventory.Items.Add(new(0,
                     new(Game.Inventory.Models.InventoryListType.Main, ItemSlotBoundService.Range(coin.Kind, inventory).Start),
-                    new(coin.Id, coin.Kind, 19))) };
+                    new(coin.Id, coin.Kind, 15))) };
             }
             return repository.Create(owner, new(name, resources.Towns.Room, resources.Towns.InitialReturn)
             {
@@ -135,6 +136,26 @@ internal static class GuildTeleportTcpTests
                 SELECT COALESCE(sum(json_extract(item_core,'$.Value')),0) FROM character_inventory_items
                 WHERE character_id=$p0 AND json_extract(item_core,'$.ItemId')=490011648
                 """, master.Id)[0][0]);
+            ushort coinPartySeq = sequences[alpha];
+            Send(alpha, 434, Request(38, 0, 1327, 234, source: 5));
+            Bytes(Ack(Flush(alpha), 434).Body, [1], "source=5个人公会币组队传送确认开启窗口");
+            var coinInvite = Flush(beta).Single(packet => packet is { Kind: 0, Opcode: 377 });
+            That(coinInvite.Body.Length == 30 && coinInvite.Body[1] == 0 && coinInvite.Body[29] == 5,
+                "队友377收到source=5组队传送邀请");
+            Send(beta, 435, [1]);
+            var coinBeta = Flush(beta); var coinAlpha = Flush(alpha);
+            That(new[] { coinAlpha, coinBeta }.All(packets =>
+                packets.Any(packet => packet is { Kind: 0, Opcode: 377 } && packet.Body[1] == 1 && packet.Body[29] == 5) &&
+                packets.Any(packet => packet is { Kind: 0, Opcode: 24 })) &&
+                coinAlpha.Any(packet => packet is { Kind: 0, Opcode: 1681 }) &&
+                Coins() == 10 && Remaining() == 1 &&
+                fixture.Query("SELECT town,area,x,y FROM characters ORDER BY id") is
+                    [[38L, 0L, 1327L, 234L], [38L, 0L, 1327L, 234L]],
+                "source=5同意后扣除队长5枚公会贡献币、发布1681并全员传送，不消耗公共传送次数");
+            alpha.SendAtSequence(434, coinPartySeq, Request(38, 0, 1327, 234, source: 5));
+            Bytes(Ack(Flush(alpha), 434).Body, [1], "source=5同序号重放返回已提交确认");
+            That(Coins() == 10 && Remaining() == 1, "source=5重放不重复扣币");
+            Flush(beta);
             byte[] native = Convert.FromHexString("0000000000000026059E01950103");
             byte[] nativeNext = Convert.FromHexString("000000000000002605AA02580103");
             foreach (int field in new[] { 0, 6, 13 })
@@ -143,12 +164,12 @@ internal static class GuildTeleportTcpTests
                 Send(alpha, 237, otherSource);
                 Bytes(Ack(Flush(alpha), 237).Body, [0, 23, 0], "其他槽位、模式和地图来源不取得公会237资格");
             }
-            That(Coins() == 19, "来源2与伪造槽位、模式不扣公会贡献币");
+            That(Coins() == 10, "来源2与伪造槽位、模式不扣公会贡献币");
             ushort nativeSequence = sequences[alpha];
             Send(alpha, 237, native);
             var nativePackets = Flush(alpha); Flush(beta);
             Bytes(Ack(nativePackets, 237).Body, [1, 0, 0, 0, 0, 0, 0], "实收零槽零物品237回正确7字节成功包");
-            That(Coins() == 14 && Remaining() == 1 &&
+            That(Coins() == 5 && Remaining() == 1 &&
                 fixture.Query("SELECT town,area,x,y,direction FROM characters WHERE id=$p0", master.Id) is [[38L, 5L, 414L, 405L, 5L]] &&
                 nativePackets.Any(packet => packet is { Kind: 0, Opcode: 1681 }) &&
                 nativePackets.Any(packet => packet is { Kind: 0, Opcode: 24 }) &&
@@ -158,42 +179,30 @@ internal static class GuildTeleportTcpTests
             alpha.SendAtSequence(237, nativeSequence, native);
             var replayed = Flush(alpha); Flush(beta);
             Bytes(Ack(replayed, 237).Body, [1, 0, 0, 0, 0, 0, 0], "原237序号重放已提交确认");
-            That(Coins() == 14 && Positions() == committed && !replayed.Any(packet => packet.Opcode == 24),
+            That(Coins() == 5 && Positions() == committed && !replayed.Any(packet => packet.Opcode == 24),
                 "237重放不重复扣币、移动或写角色版本");
             alpha.SendAtSequence(237, nativeSequence, nativeNext);
             Bytes(Ack(Flush(alpha), 237).Body, [0, 0, 0], "相同序号换目的地拒绝且不误报匹配中");
             fixture.Sql("CREATE TRIGGER guild_map_fail BEFORE INSERT ON guild_teleport_receipts BEGIN SELECT RAISE(ABORT,'guild map rollback'); END");
             Send(alpha, 237, nativeNext);
             Bytes(Ack(Flush(alpha), 237).Body, [0, 0, 0], "237末段SQL失败返回中性拒绝而不断线");
-            That(Coins() == 14 && Positions() == committed && Remaining() == 1,
+            That(Coins() == 5 && Positions() == committed && Remaining() == 1,
                 "237扣币、位置、版本与末段回执失败共同回滚");
             fixture.Sql("DROP TRIGGER guild_map_fail");
             nativeSequence = sequences[alpha]; Send(alpha, 237, nativeNext);
-            Bytes(Ack(Flush(alpha), 237).Body, [1, 0, 0, 0, 0, 0, 0], "失败后新237可正常花费5币"); Flush(beta);
+            Bytes(Ack(Flush(alpha), 237).Body, [1, 0, 0, 0, 0, 0, 0], "失败后新237可正常花费最后5币"); Flush(beta);
             committed = Positions();
             alpha.SendAtSequence(237, nativeSequence, nativeNext);
-            Bytes(Ack(Flush(alpha), 237).Body, [1, 0, 0, 0, 0, 0, 0], "原成功237仍重放确认");
-            Send(beta, 237, native);
-            Bytes(Ack(Flush(beta), 237).Body, [0, 0, 0], "非公会成员不能借零槽237免费传送");
-            That(Coins() == 9 && Positions() == committed && Remaining() == 1 &&
-                fixture.Query("SELECT count(*) FROM guild_teleport_receipts") is [[4L]],
-                "两次个人地图传送只扣10币，失败和重放零资产影响且保护公共次数");
-            byte[] paid = Request(39, 3, 783, 205);
-            paid[7] = 5;
-            Send(alpha, 434, paid);
-            Bytes(Ack(Flush(alpha), 434).Body, [1], "来源5打开组队公会传送窗口");
-            Flush(beta);
-            Send(beta, 435, [1]);
-            var paidBeta = Flush(beta);
-            var paidAlpha = Flush(alpha);
-            int cost = new GameWorld.Guilds.GuildParameterCatalog(resources.Archive).TeleportCost;
-            That(Coins() == 9 - cost && Remaining() == 1 &&
-                fixture.Query("SELECT town,area,x,y FROM characters ORDER BY id") is
-                    [[39L, 3L, 783L, 205L], [39L, 3L, 783L, 205L]] &&
-                paidAlpha.Any(packet => packet.Opcode == 1681) && !paidBeta.Any(packet => packet.Opcode == 1681),
-                "来源5只扣队长公会币并刷新他的库存，全员位置同事务提交");
+            Bytes(Ack(Flush(alpha), 237).Body, [1, 0, 0, 0, 0, 0, 0], "余额归零后原成功237仍重放确认");
             Send(alpha, 237, native);
             Bytes(Ack(Flush(alpha), 237).Body, [0, 0, 0], "不足5币的全新237中性拒绝");
+            Send(beta, 237, native);
+            Bytes(Ack(Flush(beta), 237).Body, [0, 0, 0], "非公会成员不能借零槽237免费传送");
+            That(Coins() == 0 && Positions() == committed && Remaining() == 1 &&
+                fixture.Query("SELECT count(*) FROM guild_teleport_receipts") is [[5L]],
+                "source=5组队及两次237个人地图传送只扣15币，失败和重放零资产影响且保护公共次数");
+            Send(alpha, 434, Request(38, 0, 1327, 234, source: 5));
+            Bytes(Ack(Flush(alpha), 434).Body, [0, 7, 0, 38, 0, 0, 0, 0, 0], "余额不足时source=5返回7拒绝而非19");
         }
         await fixture.StopAsync();
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] &&
@@ -201,9 +210,9 @@ internal static class GuildTeleportTcpTests
         Console.WriteLine($"PASS {Count - before} 公会单人及真实双连接确认传送TCP断言");
     }
 
-    static byte[] Request(byte town, byte area, ushort x, ushort y) => Build(writer =>
+    static byte[] Request(byte town, byte area, ushort x, ushort y, byte source = 0) => Build(writer =>
     {
-        writer.Write(town); writer.Write(area); writer.Write(x); writer.Write(y); writer.Write((byte)5); writer.Write((byte)0);
+        writer.Write(town); writer.Write(area); writer.Write(x); writer.Write(y); writer.Write((byte)5); writer.Write(source);
     });
     static bool Allowed(TcpPeer peer, WirePacket packet)
     {

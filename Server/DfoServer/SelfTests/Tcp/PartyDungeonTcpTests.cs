@@ -13,20 +13,6 @@ internal static partial class PartyDungeonTcpTests
         public DateTimeOffset Now = DateTimeOffset.UtcNow;
         public override DateTimeOffset GetUtcNow() => Now;
     }
-    static bool HasCardSeat(byte[] body, int wanted)
-    {
-        if (body.Length < 164) return false;
-        int offset = checked(156 + (int)U32(body, 151) * 8);
-        for (int seat = 0; seat < 8; seat++)
-        {
-            if (offset >= body.Length) return false;
-            int count = body[offset++];
-            if (offset + count * 8 > body.Length) return false;
-            if (seat == wanted) return count > 0;
-            offset += count * 8;
-        }
-        return false;
-    }
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         OrdinaryLukePartyTests.Run(resources);
@@ -39,6 +25,7 @@ internal static partial class PartyDungeonTcpTests
         await RunPartyAsync(source, root, resources, 2, rollback: true);
         await RunPartyAsync(source, root, resources, 2, rejectRetry: true);
         await RunDeparturesAsync(source, root, resources);
+        await DungeonBestClearTimeTests.RunPartyTcpAsync(source, root, resources);
     }
 
     static async Task RunQuickSlotEnergyAsync(ServerOptions source, string root, TcpTestResources resources)
@@ -196,6 +183,12 @@ internal static partial class PartyDungeonTcpTests
             var rows = new Dictionary<TcpPeer, WirePacket[]> { [requester] = Drain(requester) };
             foreach (var peer in participants.Where(p => !ReferenceEquals(p, requester))) rows.Add(peer, Drain(peer));
             return rows;
+        }
+        void BeginStory(TcpPeer peer, byte type)
+        {
+            peer.Send(191, [0, type]);
+            That(All(peer).Values.All(rows => rows.Any(p => p is { Kind: 0, Opcode: 170, Body.Length: 4 } &&
+                U16(p.Body) == peer.Id && p.Body[2] == 0 && p.Body[3] == type)), "剧情通知保留实际来源成员和原生类型");
         }
         foreach (var peer in participants)
         {
@@ -504,18 +497,51 @@ internal static partial class PartyDungeonTcpTests
                     "非本次入场成员不能混入报告或写入奖励");
                 var report = DungeonSettlementProtocolTests.Report(participants.Select((member, index) =>
                     (member.Id, checked((byte)(99 - index * 20)))).ToArray());
-                foreach (var peer in participants.SkipLast(1))
+                bool storyWait = count == 4;
+                if (storyWait)
                 {
-                    peer.Send(46, report);
-                    That(!Drain(peer).Any(p => p is { Kind: 0, Opcode: 34 or 35 }) && fixture.Snapshot() == unsettled,
-                        "未收齐成员报告时不写入奖励、也不打开结果页");
+                    BeginStory(alpha, 1);
+                    BeginStory(beta, 1);
+                    BeginStory(participants[2], 2);
+                    alpha.Send(191, [1, 1]);
+                    That(All(alpha).Values.All(rows => rows.All(p => p is not { Kind: 0, Opcode: 170 or 34 or 35 })),
+                        "一个成员先关闭对白，不能替另一成员恢复场景或开启结算");
                 }
-                participants[^1].Send(46, report);
-                var released = Drain(participants[^1]);
+                var settled = new Dictionary<TcpPeer, WirePacket[]>();
+                foreach (var peer in participants)
+                {
+                    // 实机每边191 [0,0]紧接自己的46，随后没有对应的191 [1,0]。
+                    if (checkFrames) BeginStory(peer, 0);
+                    peer.Send(46, report);
+                    if (!ReferenceEquals(peer, participants[^1]) || storyWait)
+                    {
+                        That(All(peer).Values.All(rows => rows.All(p => p is not { Kind: 0, Opcode: 34 or 35 })) &&
+                            fixture.Snapshot() == unsettled, "结果报告尚未收齐或有人仍在对白时不提前结算");
+                        continue;
+                    }
+                    settled = All(peer);
+                }
+                if (storyWait)
+                {
+                    beta.Send(191, [1, 1]);
+                    settled = All(beta);
+                    foreach (var rows in settled.Values)
+                    {
+                        int resultAt = Array.FindIndex(rows, p => p is { Kind: 0, Opcode: 34 });
+                        That(resultAt >= 2 && rows.Take(resultAt).Count(p => p is { Kind: 0, Opcode: 170, Body: [_, _, 1, 1] }) == 2,
+                            "最后一人恢复后，双方先收到两人的剧情恢复，再收到结算");
+                    }
+                }
+                else if (checkFrames)
+                    That(settled.Values.All(rows => rows.Count(p => p is { Kind: 0, Opcode: 35 }) == 1 &&
+                        rows.All(p => p is not { Kind: 0, Opcode: 170, Body: [_, _, 1, 0] })),
+                        "复现实机类型0后直接报46：无需等待或补造191恢复，双方各结算一次");
+                var initialCards = settled.ToDictionary(row => row.Key,
+                    row => DungeonSettlementProtocolTests.CardRewards(row.Value.Single(p => p is { Kind: 0, Opcode: 35 }).Body));
                 foreach (var peer in participants)
                 {
                     int slot = Array.IndexOf(participants, peer);
-                    var settledPackets = slot == count - 1 ? released : Drain(peer);
+                    var settledPackets = settled[peer];
                     That(U32(settledPackets.Single(p => p is { Kind: 0, Opcode: 35 }).Body, 65) == partyExperience[peer] &&
                         partyExperience[peer] > 0,
                         "结果页组队奖励等于本人各次已到账击杀通知的组队分量，重复死亡不累计");
@@ -523,55 +549,42 @@ internal static partial class PartyDungeonTcpTests
                     That(playResult.Length == 9 + 7 * count && playResult[6] == 99 - slot * 20 && playResult[8] == count &&
                         Enumerable.Range(0, count).All(i => U16(playResult, 9 + 7 * i) == participants[i].Id) &&
                         settledPackets.Any(p => p is { Kind: 0, Opcode: 35 }), "真实多人报告选择本人行、按本人评分提交并发布完整名册与奖励");
-                    string committedSettlement = fixture.Snapshot();
-                    peer.Send(46, report);
-                    That(!Drain(peer).Any(p => p is { Kind: 0, Opcode: 34 or 35 }) && fixture.Snapshot() == committedSettlement,
-                        "多人原报告重放不重复打开结果页或发奖");
-                    var changedReport = (byte[])report.Clone();
-                    changedReport[^5] ^= 1;
-                    BinaryPrimitives.WriteUInt32LittleEndian(changedReport.AsSpan(changedReport.Length - 4),
-                        DfoServer.Network.Parsers.ClientBodyChecksum.Compute(changedReport.AsSpan(0, changedReport.Length - 4)));
-                    peer.Send(46, changedReport);
-                    That(!Drain(peer).Any(p => p is { Kind: 0, Opcode: 34 or 35 }) && fixture.Snapshot() == committedSettlement,
-                        "已冻结的多人报告即使检查值有效也不能更改");
+                    var board = initialCards[peer];
+                    That(Enumerable.Range(0, 8).All(i => board[0][i].SequenceEqual(initialCards[alpha][0][i]) &&
+                        board[2][i].SequenceEqual(initialCards[alpha][2][i])) &&
+                        Enumerable.Range(0, count).All(i => board[0][i].Length > 0 && (!checkFrames || board[2][i].Length > 0)),
+                        "首份结算即带齐所有成员的免费牌和适用的黑钻附加牌");
                 }
-                alpha.Send(69); Drain(alpha);
-                alpha.Send(70); Drain(alpha);
-                alpha.Send(71, [0, 3]);
-                That(Drain(alpha).Any(p => p is { Kind: 1, Opcode: 71, Body: [1, ..] } &&
-                    DungeonSettlementProtocolTests.CardMembers(p.Body)[0].Free == 0),
-                    "结果齐备后首位成员可以选择第四列免费牌");
-                That(fixture.Query("SELECT count(*),count(DISTINCT instance_id) FROM character_dungeon_settlement_receipts") is [[long settled, 1L]] && settled == count,
+                string committedSettlement = fixture.Snapshot();
+                alpha.Send(46, report);
+                That(All(alpha).Values.All(rows => rows.All(p => p is not { Kind: 0, Opcode: 34 or 35 })) && fixture.Snapshot() == committedSettlement,
+                    "多人原报告重放不再初始化任一人的界面，也不重复发奖");
+                report[report.Length - 5] ^= 1;
+                BinaryPrimitives.WriteUInt32LittleEndian(report.AsSpan(report.Length - 4),
+                    DfoServer.Network.Parsers.ClientBodyChecksum.Compute(report.AsSpan(0, report.Length - 4)));
+                alpha.Send(46, report);
+                That(All(alpha).Values.All(rows => rows.All(p => p is not { Kind: 0, Opcode: 34 or 35 })) && fixture.Snapshot() == committedSettlement,
+                    "已冻结的多人报告即使检查值有效也不能更改");
+                That(fixture.Query("SELECT count(*),count(DISTINCT instance_id) FROM character_dungeon_settlement_receipts") is [[long receiptCount, 1L]] && receiptCount == count,
                     "共享实例有两份角色结算且实例ID一致");
                 foreach (var peer in participants)
                 {
                     byte slot = checked((byte)Array.IndexOf(participants, peer));
-                    if (slot == 0) continue;
                     peer.Send(69); Drain(peer);
                     peer.Send(70);
                     var cardStart = Drain(peer);
                     var rights = cardStart.Single(p => p is { Kind: 1, Opcode: 70 }).Body;
                     That(Enumerable.Range(0, 8).All(i => (U16(rights, 1 + i * 2) != ushort.MaxValue) == (i == slot)),
                         "翻牌资格只开放本人的原始队伍席位");
-                    That(cardStart.Any(p => p is { Kind: 1, Opcode: 71, Body: [1, ..] } &&
-                        DungeonSettlementProtocolTests.CardMembers(p.Body)[0].Free == 0),
-                        "迟到进入翻牌页收到已揭示席位");
+                    That(cardStart.All(p => p is not { Kind: 0, Opcode: 35 }) &&
+                        (slot == 0 || cardStart.Any(p => p is { Kind: 1, Opcode: 71, Body: [1, ..] } &&
+                            DungeonSettlementProtocolTests.CardMembers(p.Body)[0].Free == 0)),
+                        "迟到打开翻牌页只同步已选席位，不重发初始牌面");
                     peer.Send(71, [0, 3]);
-                    var revealed = Drain(peer).Single(p => p is { Kind: 1, Opcode: 71, Body: [1, ..] }).Body;
-                    That(DungeonSettlementProtocolTests.CardMembers(revealed)[slot].Free == slot,
-                        "每人可选择同一位置的免费牌，各自领取且按真实成员投影结果");
-                    foreach (var other in participants.Where(member => !ReferenceEquals(member, peer)))
-                    {
-                        var updates = Drain(other);
-                        That(updates.Any(p => p is { Kind: 0, Opcode: 35 } && HasCardSeat(p.Body, slot)) &&
-                            updates.Any(p => p is { Kind: 1, Opcode: 71, Body: [1, ..] } &&
-                                DungeonSettlementProtocolTests.CardMembers(p.Body)[slot].Free == slot),
-                            "队友收到翻牌者的牌面和所属席位揭示");
-                        if (checkFrames)
-                            That(updates.Any(p => p is { Kind: 0, Opcode: 35 } &&
-                                DungeonSettlementProtocolTests.CardRewards(p.Body)[2][slot].Length != 0),
-                                "队友同时收到黑钻附加奖励，不再只保留自己的附加行");
-                    }
+                    That(All(peer).Values.All(updates => updates.All(p => p is not { Kind: 0, Opcode: 34 or 35 }) &&
+                        updates.Any(p => p is { Kind: 1, Opcode: 71, Body: [1, ..] } &&
+                            DungeonSettlementProtocolTests.CardMembers(p.Body)[slot].Free == slot)),
+                        "每人独立选同一列免费牌，自己和队友只收到席位揭示，不重入结算");
                     string claimed = fixture.Snapshot();
                     peer.Send(71, [0, 3]);
                     That(Drain(peer).Any(p => p is { Kind: 1, Opcode: 71 }) && fixture.Snapshot() == claimed,
@@ -673,13 +686,11 @@ internal static partial class PartyDungeonTcpTests
                     .SequenceEqual(Enumerable.Range(1, count)),
                     "连续快速翻牌时每次提交均向每位成员排队通知，不只收到最后一份汇总快照");
                 rows.Add(events[^1]);
-                var amount = fixture.Query("SELECT paid_cost,paid_reward_json FROM character_dungeon_card_options WHERE character_id=$p0 AND instance_id=$p1",
-                    peer.Id, instanceId).Single();
-                using var reward = System.Text.Json.JsonDocument.Parse((string)amount[1]!);
-                long gain = reward.RootElement.GetProperty("Gold").GetInt64();
-                That(amount[0] is long cost && fixture.Query("SELECT gold FROM characters WHERE id=$p0", peer.Id) is [[long after]] &&
+                var amounts = fixture.Query("SELECT paid_cost,json_extract(paid_reward_json,'$.Gold'),paid_reward_json FROM character_dungeon_card_options WHERE character_id=$p0 AND instance_id=$p1", peer.Id, instanceId);
+                That(amounts is [[long cost, long gain, string]] && fixture.Query("SELECT gold FROM characters WHERE id=$p0", peer.Id) is [[long after]] &&
                     after == goldBefore[peer.Id] - cost + gain,
                     "每人只扣自己的费用、增加自己的奖励金币，不影响其他成员");
+                using var reward = System.Text.Json.JsonDocument.Parse((string)amounts.Single()[2]!);
                 var expectedItems = new List<(uint Item, uint Count)>();
                 // 独立读取已提交核心，按合同合并同ID数量；装备Value是品级，不是件数。
                 foreach (var field in new[] { "Item", "ExtraItem", "HopeEquipment", "HopeSealingItem", "TayberrsWish" })
@@ -705,14 +716,8 @@ internal static partial class PartyDungeonTcpTests
                     members[slot].Free == rows[0][slot].Free && members[slot].Paid == rows[0][slot].Paid &&
                     members[slot].Items.SequenceEqual(rows[0][slot].Items))),
                 "各客户端完整成员归属和付费奖励与各人本实例已提交回执精确一致，不因选择相同位置而覆盖结果");
-            foreach (var group in new[] { 0, 2 })
-            {
-                var first = DungeonSettlementProtocolTests.CardRewards(published[alpha].Last(p => p is { Kind: 0, Opcode: 35 }).Body)[group];
-                var second = DungeonSettlementProtocolTests.CardRewards(published[beta].Last(p => p is { Kind: 0, Opcode: 35 }).Body)[group];
-                That((group != 0 && !checkFrames || Enumerable.Range(0, count).All(slot => first[slot].Length > 0)) &&
-                    Enumerable.Range(0, 8).All(slot => first[slot].SequenceEqual(second[slot])),
-                    "两侧普通免费及黑钻奖励逐成员一致，不互相覆盖或漏行");
-            }
+            That(published.Values.All(packets => packets.All(p => p is not { Kind: 0, Opcode: 34 or 35 })),
+                "连续付费翻牌也不重播结算或替换初始免费及黑钻牌面");
             string claimed = fixture.Snapshot();
             beta.Send(71, [2, 1]);
             That(Drain(beta).Any(p => p is { Kind: 1, Opcode: 71, Body: [1, ..] }) && fixture.Snapshot() == claimed,

@@ -456,6 +456,8 @@ internal sealed partial class CharacterRepository
     {
         // GM进度修改不递增revision；库存和规划资格都必须在写事务内重新核对。
         ValidateCurrentInventoryPlan(current, expected, plan);
+        if (Game.Creatures.CreatureResourceSafety.IntroducesUnavailable(plan))
+            throw new Game.Creatures.CreatureResourceUnavailableException();
         if (plan.RequiredEvent is { } requiredEvent &&
             !requiredEvent.Matches(ServerEventRepository.Read(db, transaction, requiredEvent.Schedule.EventId)))
             throw new InventoryEventRejectedException();
@@ -481,26 +483,36 @@ internal sealed partial class CharacterRepository
         WriteAccountItemRefills(db, transaction, owner.Account, current.Id, plan.AccountRefillClaims);
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        command.CommandText = """
-            UPDATE characters SET revision=revision+1,gold=@gold,inventory_expansion=@expansion,avatar_expansion=@avatarExpansion,devil_usage=@devil,daily_booster_usage=@dailyBooster,weapon_skin_state=@weaponSkin,avatar_preset_state=@avatarPreset,npc_favor=@npcFavor,stamina_until=@stamina,equipment_slot_flags=@equipmentSlots,clone_title_item_id=@cloneTitle
-            WHERE id=@id AND account=@account AND revision=@revision AND equipment_slot_flags=@equipmentSlotsBefore AND clone_title_item_id=@cloneTitleBefore;
-            """;
         DirectoryBind(command, "@id", expected.Id);
         DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
         DirectoryBind(command, "@revision", expected.Revision);
-        DirectoryBind(command, "@gold", (long)plan.After.Gold);
-        DirectoryBind(command, "@expansion", plan.After.Expansion);
-        DirectoryBind(command, "@avatarExpansion", plan.After.AvatarExpansion);
-        DirectoryBind(command, "@devil", System.Text.Json.JsonSerializer.Serialize(plan.After.DevilUses));
-        DirectoryBind(command, "@dailyBooster", JsonSerializer.Serialize(plan.After.DailyBoosterUses));
-        DirectoryBind(command, "@weaponSkin", JsonSerializer.Serialize(plan.After.Skins));
-        DirectoryBind(command, "@avatarPreset", JsonSerializer.Serialize(plan.After.AvatarPresets));
-        DirectoryBind(command, "@npcFavor", JsonSerializer.Serialize(plan.After.NpcFavor));
-        DirectoryBind(command, "@stamina", plan.After.StaminaUntil);
-        DirectoryBind(command, "@equipmentSlots", plan.EquipmentSlotFlagsAfter ?? current.EquipmentSlotFlags);
         DirectoryBind(command, "@equipmentSlotsBefore", current.EquipmentSlotFlags);
-        DirectoryBind(command, "@cloneTitle", plan.CloneTitleItemIdAfter ?? current.CloneTitleItemId);
         DirectoryBind(command, "@cloneTitleBefore", current.CloneTitleItemId);
+        // 纯移动只更新版本号。库存写入、任务进度与登记核对仍由下方同一事务处理。
+        const string conditions = """
+             WHERE id=@id AND account=@account AND revision=@revision AND equipment_slot_flags=@equipmentSlotsBefore AND clone_title_item_id=@cloneTitleBefore;
+            """;
+        if (CanWriteMoveRevisionOnly(plan))
+        {
+            command.CommandText = "UPDATE characters SET revision=revision+1" + conditions;
+        }
+        else
+        {
+            command.CommandText = """
+                UPDATE characters SET revision=revision+1,gold=@gold,inventory_expansion=@expansion,avatar_expansion=@avatarExpansion,devil_usage=@devil,daily_booster_usage=@dailyBooster,weapon_skin_state=@weaponSkin,avatar_preset_state=@avatarPreset,npc_favor=@npcFavor,stamina_until=@stamina,equipment_slot_flags=@equipmentSlots,clone_title_item_id=@cloneTitle
+                """ + conditions;
+            DirectoryBind(command, "@gold", (long)plan.After.Gold);
+            DirectoryBind(command, "@expansion", plan.After.Expansion);
+            DirectoryBind(command, "@avatarExpansion", plan.After.AvatarExpansion);
+            DirectoryBind(command, "@devil", JsonSerializer.Serialize(plan.After.DevilUses));
+            DirectoryBind(command, "@dailyBooster", JsonSerializer.Serialize(plan.After.DailyBoosterUses));
+            DirectoryBind(command, "@weaponSkin", JsonSerializer.Serialize(plan.After.Skins));
+            DirectoryBind(command, "@avatarPreset", JsonSerializer.Serialize(plan.After.AvatarPresets));
+            DirectoryBind(command, "@npcFavor", JsonSerializer.Serialize(plan.After.NpcFavor));
+            DirectoryBind(command, "@stamina", plan.After.StaminaUntil);
+            DirectoryBind(command, "@equipmentSlots", plan.EquipmentSlotFlagsAfter ?? current.EquipmentSlotFlags);
+            DirectoryBind(command, "@cloneTitle", plan.CloneTitleItemIdAfter ?? current.CloneTitleItemId);
+        }
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("Character revision or owner changed");
         if (plan.Before.CubeContract != plan.After.CubeContract)
@@ -603,6 +615,19 @@ internal sealed partial class CharacterRepository
             ExpBonusPermille = plan.ExpBonus?.Permille ?? current.ExpBonusPermille };
     }
 
+    static bool CanWriteMoveRevisionOnly(InventoryPlan plan)
+    {
+        if (plan.Reason != "move_item" || plan.EquipmentSlotFlagsAfter is not null || plan.CloneTitleItemIdAfter is not null)
+            return false;
+        var before = plan.Before;
+        var after = plan.After;
+        return before.Gold == after.Gold && before.Expansion == after.Expansion &&
+            before.AvatarExpansion == after.AvatarExpansion &&
+            before.DevilUses == after.DevilUses && before.DailyBoosterUses == after.DailyBoosterUses &&
+            ReferenceEquals(before.Skins, after.Skins) && ReferenceEquals(before.AvatarPresets, after.AvatarPresets) &&
+            before.NpcFavor == after.NpcFavor && before.StaminaUntil == after.StaminaUntil;
+    }
+
     static void WriteQuestConditions(DbConnection db, DbTransaction transaction, ushort characterId,
         IReadOnlyList<ActiveMainQuest> before, IReadOnlyList<ActiveMainQuest> after)
     {
@@ -697,13 +722,13 @@ internal sealed partial class CharacterRepository
             ReviveCoins = coins, WinPoints = wins, GoldCarryLimit = carry, AuctionGoldLimit = auction,
             AccountWallet = shared.Wallet, CubeContract = cubeContract, AvatarExpansion = avatarExpansion, DevilUses = devilUses, StaminaUntil = staminaUntil, CargoCapacity = capacity, AccountCargo = shared.Cargo,
             NpcFavor = npcFavor, Skins = weaponSkins, AccountSkins = shared.Skins, AvatarPresets = avatarPresets, ItemMakingSkills = ReadItemMakingSkills(db, transaction, characterId, account),
-            ShopPurchases = purchases, EpicPieces = shared.Pieces, DailyBoosterUses = dailyBoosterUses,
+            ShopPurchases = purchases, EpicPieces = shared.Pieces, EpicCollection = shared.EpicCollection, DailyBoosterUses = dailyBoosterUses,
             ConsumableStates = ReadConsumableStates(db, transaction, characterId, account),
             VariousBuffs = ReadVariousBuffs(db, transaction, characterId, account),
             BossSelectionBuff = ReadBossSelectionBuff(db, transaction, characterId, account),
             ShieldDeck = ReadKnightShieldDeck(db, transaction, characterId, account),
             PrivilegeService = ReadPrivilegeService(db, transaction, characterId, account),
-            ServerItems = ReadServerItems(db, transaction, characterId), EpicCollection = shared.EpicCollection
+            ServerItems = ReadServerItems(db, transaction, characterId)
         };
         inventory.Validate();
         RememberInventoryItems(inventory, itemRead);
@@ -749,7 +774,7 @@ internal sealed partial class CharacterRepository
 
     internal InventorySnapshot WriteInventory(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
         ushort characterId, InventoryPlan plan, InventorySnapshot after, IReadOnlySet<long>? mailRetained = null,
-        IReadOnlyDictionary<long, InventoryItem>? incoming = null)
+        IReadOnlyDictionary<long, InventoryItem>? incoming = null, bool recordEpicAcquisitions = true)
     {
         string ownerEquals = db is SqliteConnection ? "IS" : "<=>";
         string updatedAt = db is SqliteConnection ? "CURRENT_TIMESTAMP" : "UTC_TIMESTAMP()";
@@ -899,7 +924,9 @@ internal sealed partial class CharacterRepository
             command.ExecuteNonQuery();
         }
 
-        return RecordEpicAcquisitions(db, transaction, owner, plan, result, written.Values.Select(row => row.Item));
+        return recordEpicAcquisitions
+            ? RecordEpicAcquisitions(db, transaction, owner, plan, result, written.Values.Select(row => row.Item))
+            : result;
 
         static string PositionTable(InventorySlot slot) => DfoServer.Game.Titles.TitleBookService.IsBook(slot.List)
             ? "character_title_book_slots" : "character_inventory_slots";

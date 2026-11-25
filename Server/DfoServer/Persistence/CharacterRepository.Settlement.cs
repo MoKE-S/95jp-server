@@ -41,8 +41,6 @@ internal sealed partial class CharacterRepository
             prepared.Fact.ConfirmedDeathEvents.Count == 0 && prepared.Fact.PassiveSource is null)
             throw new InvalidDataException("通关提交需要本角色当前实例的冻结清图事实与首份报告");
         var identity = prepared.Fact.Identity;
-        if (prepared.RecordableClearTime.HasValue && !DungeonBestClearTime.Applies(run.Entry))
-            throw new InvalidDataException("此副本不记录最佳通关时间");
         var reward = prepared.Reward;
         // 合并后账本仍保留秘药与冒险团分项列，CHECK 为六项之和：
         // other_bonus 只能放除成长契约、秘药、冒险团之外的分项，否则会重复计入秘药。
@@ -106,13 +104,23 @@ internal sealed partial class CharacterRepository
         }
         if (duplicate)
         {
+            var replayedBestClearTime = prepared.PersistBestClearTime
+                ? ReadBestClearTimeReplay(db, tx, owner.Account, expected.Id, run.DungeonId, prepared.Difficulty,
+                    prepared.ClearTimeMilliseconds, identity.InstanceId)
+                : new DungeonBestClearTimeRecord(prepared.ClearTimeMilliseconds, false);
             var restored = ReadCardCommit(db, tx, owner.Account, prepared, current, expected, true, gained, proficiencyGained);
             restored = restored with { LuckyStarTotal = ReadAccountWallet(db, owner.Account, tx).RentalPoints,
                 GuildMileageGuildId = ReadGuildDungeonMileage(db, tx, prepared),
-                GuildDungeon = RestoreGuildDungeonProgress(db, tx, prepared) };
+                GuildDungeon = RestoreGuildDungeonProgress(db, tx, prepared),
+                BestClearTime = replayedBestClearTime };
             if (prepared.Grief is { } grief)
                 restored = restored with { GriefReward = grief.Reward, MailId = ReadGriefClear(db,tx,owner,prepared),
                     Inventory = new(expected.Inventory,current.Inventory,"grief_tower_reward") };
+            if (prepared.Dazzlement is { } dazzlementClear)
+            {
+                ReadDazzlementClear(db, tx, owner, prepared);
+                restored = restored with { DazzlementClear = dazzlementClear };
+            }
             if (prepared.BossRush is { } rush)
                 restored = restored with { BossRushReward = rush,
                     Inventory = rush.Delivery.Inventory.Changed
@@ -124,8 +132,6 @@ internal sealed partial class CharacterRepository
                 restored = restored with { MailId = mockMail };
             if (prepared.MockBattle?.Inventory.Changed == true)
                 restored = restored with { Inventory = new(expected.Inventory, current.Inventory, "monster_mock_battle_reward") };
-            ApplyDazzlementClear(db, tx, owner, prepared, duplicate: true);
-            restored = restored with { BestClearTime = SaveBestClearTime(db, tx, owner.Account, run, prepared, duplicate: true) };
             return restored;
         }
         if (prepared.EkernDay is { } ekernDay)
@@ -133,6 +139,18 @@ internal sealed partial class CharacterRepository
             if (run.DungeonId is not (5097 or 5098) || run.Entry.IsPractice || !run.Entry.IsOrdinary)
                 throw new InvalidDataException("艾肯计数缺少正式通关事实");
             WriteEkernClear(db,tx,owner,expected.Id,run.DungeonId,ekernDay);
+        }
+        DungeonBestClearTimeRecord bestClearTime;
+        if (prepared.PersistBestClearTime)
+        {
+            if (prepared.Difficulty != run.Entry.Difficulty || !DungeonBestClearTimePolicy.Applies(run.Entry))
+                throw new InvalidDataException("最佳通关时间缺少正式副本准入事实");
+            bestClearTime = CommitBestClearTime(db, tx, owner.Account, expected.Id, run.DungeonId, prepared.Difficulty,
+                prepared.ClearTimeMilliseconds, identity.InstanceId);
+        }
+        else
+        {
+            bestClearTime = new DungeonBestClearTimeRecord(prepared.ClearTimeMilliseconds, false);
         }
         var creatureInventory = prepared.CreatureInventory;
         if (creatureInventory is not null)
@@ -260,7 +278,6 @@ internal sealed partial class CharacterRepository
         ApplyBattlePassTayberrsClear(db, tx, owner.Account, run, prepared);
         ApplyBattlePassFormalClear(db, tx, owner.Account, run, prepared);
         ApplyBattlePassDazzlementClear(db, tx, owner.Account, run, prepared);
-        ApplyDazzlementClear(db, tx, owner, prepared, duplicate: false);
         if (!run.Entry.IsPractice && !run.Entry.IsTrainingRoom && !run.Entry.IsTutorial &&
             !run.Entry.IsClassExperience && !run.Entry.IsQuestReplay && reward.TotalExperience > 0)
             ApplyBattlePassExperienceGain(db, tx, owner.Account, "dungeon_settlement",
@@ -270,6 +287,7 @@ internal sealed partial class CharacterRepository
         ClearPreyNormal(db, tx, owner, run);
         ClearAntonNormal(db, tx, owner, run);
         uint? griefMail = CommitGriefClear(db,tx,owner,expected,prepared);
+        CommitDazzlementClear(db, tx, owner, expected, prepared);
         uint? bossRushMail = CommitBossRushClear(db,tx,owner,expected,prepared);
         ApplyBattlePassBossRushReward(db,tx,owner.Account,run,prepared,bossRushMail);
         long guildNow = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
@@ -316,10 +334,8 @@ internal sealed partial class CharacterRepository
             ? ApplyDailyAttendance(db, tx, owner.Account, committed, attendance, claim: false).MailId : 0;
         var mockBattle = CommitMockBattleVictory(db, tx, owner, committed, run, prepared);
         committed = mockBattle.Character;
-        var bestClearTime = SaveBestClearTime(db, tx, owner.Account, run, prepared, duplicate: false);
         return new DungeonSettlementCommit(committed, false, reward)
         {
-            BestClearTime = bestClearTime,
             DailyAttendanceMailId = attendanceMail,
             GainedExperience = checked((uint)plan.GainedExperience),
             ProficiencyGained = proficiencyGained,
@@ -330,8 +346,11 @@ internal sealed partial class CharacterRepository
             GuildMileageGuildId = guildMileageGuildId,
             GuildContribution = guildContribution,
             GuildDungeon = guildDungeon,
+            BestClearTime = bestClearTime,
             Card = prepared.Card, Options = prepared.Options,
-            GriefReward = prepared.Grief?.Reward, MailId = guildReward.Mail ?? griefMail ?? bossRushMail ?? (mockBattle.Mail == 0 ? null : mockBattle.Mail),
+            GriefReward = prepared.Grief?.Reward,
+            DazzlementClear = prepared.Dazzlement,
+            MailId = guildReward.Mail ?? griefMail ?? bossRushMail ?? (mockBattle.Mail == 0 ? null : mockBattle.Mail),
             BossRushReward = prepared.BossRush,
             BlackDiamond = prepared.Options?.BlackDiamond,
             Inventory = guildReward.Delivery?.Inventory.Changed == true || prepared.MockBattle?.Inventory.Changed == true || prepared.AncientGate is not null || prepared.Grief?.Delivery.Inventory.Changed == true ||
@@ -357,6 +376,100 @@ internal sealed partial class CharacterRepository
         if (command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("通关幸运星账号钱包版本变化");
         return grant;
+    }
+
+    public uint? ReadBestClearTime(AccountOwners.Lease owner, ushort characterId, uint dungeonId, byte difficulty) => owner.Execute<uint?>(() =>
+    {
+        using var db = database.Open();
+        using var command = db.CreateCommand();
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@dungeon", dungeonId);
+        DirectoryBind(command, "@difficulty", difficulty);
+        command.CommandText = """
+            SELECT best_clear_time_ms FROM character_dungeon_best_clear_times
+            WHERE character_id=@id AND account=@account AND dungeon_id=@dungeon AND difficulty=@difficulty
+            """;
+        return command.ExecuteScalar() is long milliseconds ? checked((uint)milliseconds) : null;
+    });
+
+    static DungeonBestClearTimeRecord CommitBestClearTime(DbConnection db, DbTransaction tx, string account,
+        ushort characterId, uint dungeonId, byte difficulty, uint clearTimeMilliseconds, Guid instanceId)
+    {
+        string instanceText = instanceId.ToString("N");
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@dungeon", dungeonId);
+        DirectoryBind(command, "@difficulty", difficulty);
+        command.CommandText = """
+            SELECT account,best_clear_time_ms FROM character_dungeon_best_clear_times
+            WHERE character_id=@id AND dungeon_id=@dungeon AND difficulty=@difficulty
+            """;
+        uint? historicalBest = null;
+        using (var reader = command.ExecuteReader())
+        {
+            if (reader.Read())
+            {
+                if (DirectoryName(reader, 0) != account)
+                    throw new InvalidDataException("最佳通关时间账号归属不匹配");
+                historicalBest = checked((uint)reader.GetInt64(1));
+            }
+        }
+        if (historicalBest is null)
+        {
+            DirectoryBind(command, "@best", (long)clearTimeMilliseconds);
+            DirectoryBind(command, "@instance", instanceText);
+            command.CommandText = """
+                INSERT INTO character_dungeon_best_clear_times(
+                  character_id,account,dungeon_id,difficulty,best_clear_time_ms,updated_instance_id,updated_is_new_record)
+                VALUES(@id,@account,@dungeon,@difficulty,@best,@instance,0)
+                """;
+            if (command.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException("首次最佳通关时间写入失败");
+            return new(clearTimeMilliseconds, IsNewRecord: false);
+        }
+        if (clearTimeMilliseconds < historicalBest.Value)
+        {
+            DirectoryBind(command, "@best", (long)clearTimeMilliseconds);
+            DirectoryBind(command, "@previous", (long)historicalBest.Value);
+            DirectoryBind(command, "@instance", instanceText);
+            command.CommandText = """
+                UPDATE character_dungeon_best_clear_times
+                SET best_clear_time_ms=@best,updated_instance_id=@instance,updated_is_new_record=1
+                WHERE character_id=@id AND account=@account AND dungeon_id=@dungeon AND difficulty=@difficulty
+                  AND best_clear_time_ms=@previous
+                """;
+            if (command.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException("最佳通关时间更新竞争失败");
+            return new(clearTimeMilliseconds, IsNewRecord: true);
+        }
+        return new(historicalBest.Value, IsNewRecord: false);
+    }
+
+    static DungeonBestClearTimeRecord ReadBestClearTimeReplay(DbConnection db, DbTransaction tx, string account,
+        ushort characterId, uint dungeonId, byte difficulty, uint clearTimeMilliseconds, Guid instanceId)
+    {
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@dungeon", dungeonId);
+        DirectoryBind(command, "@difficulty", difficulty);
+        command.CommandText = """
+            SELECT account,best_clear_time_ms,updated_instance_id,updated_is_new_record
+            FROM character_dungeon_best_clear_times
+            WHERE character_id=@id AND dungeon_id=@dungeon AND difficulty=@difficulty
+            """;
+        using var reader = command.ExecuteReader();
+        if (!reader.Read())
+            return new(clearTimeMilliseconds, false);
+        if (DirectoryName(reader, 0) != account)
+            throw new InvalidDataException("最佳通关时间重放账号归属不匹配");
+        uint bestMs = checked((uint)reader.GetInt64(1));
+        bool sameInstance = reader.GetString(2) == instanceId.ToString("N");
+        bool isNewRecord = sameInstance && reader.GetInt64(3) == 1;
+        return new(bestMs, isNewRecord);
     }
 
     static DungeonSettlementCommit ReadCardCommit(DbConnection db, DbTransaction tx, string account,

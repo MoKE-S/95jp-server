@@ -37,8 +37,8 @@ internal sealed partial class CharacterRepository
     {
         if (epicCollection is not { } catalog || plan.Reason is "gm_character_copy" or "gm_character_copy_references")
             return result;
-        var ids = written.Where(item => item.Position.List is InventoryListType.Main or InventoryListType.Equipment or
-                InventoryListType.PersonalCargo or InventoryListType.AccountCargo && item.Core.Kind == ItemKind.Equipment && !item.Core.IsRental &&
+        var ids = written.Where(item => (item.Position.List is InventoryListType.Main or InventoryListType.Equipment or
+                InventoryListType.PersonalCargo or InventoryListType.AccountCargo) && item.Core.Kind == ItemKind.Equipment && !item.Core.IsRental &&
                 plan.BeforeIndex.FindUid(item.Uid)?.Core.ItemId != item.Core.ItemId)
             .Select(item => catalog.Resolve(item.Core.ItemId)).Where(id => id != 0 && !result.EpicCollection.Contains(id))
             .Distinct().ToArray();
@@ -131,11 +131,11 @@ internal sealed partial class CharacterRepository
         return imported;
     }
 
-    internal int BackfillEpicWarehouseCollection()
+    internal int BackfillEpicOwnedCollection()
     {
         if (epicCollection is not { } catalog) return 0;
         using var db = database.Open();
-        using var write = database.BeginWrite(db, "CharacterRepository.BackfillEpicWarehouseCollection");
+        using var write = database.BeginWrite(db, "CharacterRepository.BackfillEpicOwnedCollection");
         using var tx = write.Transaction;
         using var query = db.CreateCommand();
         query.Transaction = tx;
@@ -196,7 +196,7 @@ internal sealed partial class CharacterRepository
         return imported;
     }
 
-    internal int ReturnLegacyCollectBoxes(ItemCatalog items, DateTimeOffset now)
+    internal (int Returned, int Accounts) ReturnLegacyCollectBoxes(ItemCatalog items, DateTimeOffset now)
     {
         using var db = database.Open();
         using var write = database.BeginWrite(db, "CharacterRepository.ReturnLegacyCollectBoxes");
@@ -229,6 +229,6 @@ internal sealed partial class CharacterRepository
         query.CommandText = "DELETE FROM character_collectbox_slots; DELETE FROM character_collectbox_expirations; DELETE FROM character_collectbox_state;";
         query.ExecuteNonQuery();
         tx.Commit();
-        return stored.Count;
+        return (stored.Count, stored.Select(slot => slot.Account).Distinct(StringComparer.Ordinal).Count());
     }
 }

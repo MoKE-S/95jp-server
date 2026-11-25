@@ -265,7 +265,7 @@ internal static class ServerLogTests
             var gameProtocol = new WaitingProtocol();
             var options = ports with { LogDirectory = directory };
             var host = new ServerHost(options, channelProtocol, gameProtocol, null, static () => [], () => { }, log, new GameChannelListeners(options, catalog),
-                saveVersion: ProbeSaveVersion, databaseProvider: "MariaDB", databaseIdentity: "fixture_schema");
+                saveVersion: ProbeSaveVersion);
             Task running = host.RunAsync(stop.Token);
             using var channel = new TcpClient();
             using var game = new TcpClient();
@@ -293,8 +293,6 @@ internal static class ServerLogTests
                 TestCheck.That(marker.TryGetProperty("ServerVersion", out var build) && build.ValueKind == JsonValueKind.String
                     && marker.TryGetProperty("Commit", out var built) && built.ValueKind == JsonValueKind.String
                     && marker.TryGetProperty("SaveVersion", out var save) && save.GetInt32() == ProbeSaveVersion
-                    && marker.TryGetProperty("DatabaseProvider", out var provider) && provider.GetString() == "MariaDB"
-                    && marker.TryGetProperty("DatabaseIdentity", out var identity) && identity.GetString() == "fixture_schema"
                     && output.ToString().Contains($"SaveVersion=v{ProbeSaveVersion}"),
                     "就绪文件与启动日志带程序版本、构建提交号与存档 schema 版本");
             }

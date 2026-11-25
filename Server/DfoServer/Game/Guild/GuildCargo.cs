@@ -37,7 +37,7 @@ internal sealed record GuildCargoNotice(uint GuildId);
 
 internal interface IGuildCargoStore
 {
-    GuildCargoRead ReadGuildCargo(GuildCargoActor actor, bool initialize);
+    GuildCargoRead ReadGuildCargo(GuildCargoActor actor, bool initialize, int capacity);
     GuildCargoCommit CommitGuildCargo(GuildCargoActor actor, GuildCargoPlan plan, string requestId, long now);
 }
 
@@ -45,6 +45,7 @@ internal sealed class GuildCargoService(IGuildCargoStore store, ItemCatalog item
     OnlineSessionDirectory online, int maxCapacity = 56, TimeProvider? clock = null)
 {
     public IGuildCargoStore Store => store;
+    public int MaxCapacity => maxCapacity;
     public IReadOnlySet<uint> StorageNpcs => cargo.StorageNpcs;
     public long Now => (clock ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
     public GuildCargoPlan Plan(Character character, GuildCargoView? view, GuildCargoRequest request)
@@ -98,7 +99,7 @@ internal static class GuildCargoRules
             request.TargetSlot, source.Core);
     }
 
-    public static bool Eligible(InventoryItem item, ItemTemplate template, bool allowed, long now, bool deposit = true)
+    public static bool Eligible(InventoryItem item, ItemTemplate template, bool allowed, long now)
     {
         var core = item.Core;
         string attach = template.AttachType.Replace("`", "").Trim().Trim('[', ']').Trim().ToLowerInvariant();
@@ -106,9 +107,8 @@ internal static class GuildCargoRules
             core.ItemId is not (3033 or 3034 or 3035 or 3036 or 3037 or 3262) &&
             ItemSlotBoundService.List(core.Kind) is InventoryListType.Main or InventoryListType.Pet &&
             core.Kind is not (ItemKind.Avatar or ItemKind.Creature) && item.Avatar is null && item.Creature is null &&
-            !item.IsExpired(now) && !core.IsRental && core.EquipmentLockId == 0 && core.TradeRestriction == 0 &&
-            (!deposit || !template.PvpFreeEquipment) &&
-            ((attach == "free" || !deposit && attach == "trade") && core.SealFlag == 0 || attach == "sealing" &&
+            !item.IsExpired(now) && !core.IsRental && !template.PvpFreeEquipment && core.EquipmentLockId == 0 && core.TradeRestriction == 0 &&
+            (attach == "free" && core.SealFlag == 0 || attach == "sealing" &&
                 core.Kind == ItemKind.Equipment && core.SealFlag == 1) &&
             core.Count > 0 && (!core.IsStackable || template.StackLimit > 0 && core.Count <= template.StackLimit);
     }
@@ -124,7 +124,7 @@ internal static class GuildCargoRules
         var stored = view.Items.ToDictionary(item => item.Position.Index);
         var source = request.Deposit ? inventory.GetValueOrDefault(new(request.List, request.InventorySlot)) : stored.GetValueOrDefault(request.CargoSlot);
         if (source is null || source.Core.ItemId != request.ItemId || request.Count > source.Core.Count ||
-            !source.Core.IsStackable && request.Count != 1 || !Eligible(source, template, allowed, now, request.Deposit)) return Fail();
+            !source.Core.IsStackable && request.Count != 1 || !Eligible(source, template, allowed, now)) return Fail();
         short destinationSlot = request.CargoSlot;
         InventoryItem? target;
         if (request.Deposit)

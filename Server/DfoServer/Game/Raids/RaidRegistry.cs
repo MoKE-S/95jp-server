@@ -56,7 +56,6 @@ internal sealed record RaidTownScope(RaidTownScene Scene, RaidActor? Actor = nul
 internal sealed record RaidChange(RaidParty Before, RaidParty? After, RaidActor? Removed = null, bool Kicked = false)
 {
     internal TownTravelReceipt? TownReturn { get; init; }
-    internal string? TownReturnReason { get; init; }
     internal ushort? StateMember { get; init; }
 }
 internal sealed record RaidWaiting(RaidActor Actor, byte Type);

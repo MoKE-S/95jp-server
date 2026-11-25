@@ -1,13 +1,15 @@
 using System.Data.Common;
+using Microsoft.Data.Sqlite;
 using System.Collections.Immutable;
 using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
+using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
+using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Items;
-using Microsoft.Data.Sqlite;
 
 namespace DfoServer.Persistence;
 
@@ -16,140 +18,27 @@ internal sealed partial class CharacterRepository
     public DazzlementTowerState LoadDazzlementTower(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();
-
-        var participantResult = LoadDazzlementTowerInTransaction(db, null, owner);
-        return participantResult;
+        return ReadDazzlementTower(db, null, owner.Account);
     });
 
-    // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
-    internal DazzlementTowerState LoadDazzlementTowerInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, AccountOwners.Lease owner)
-    {
-        return ReadDazzlementTower(db, tx, owner.Account);
-    }
+    internal DazzlementTowerState LoadDazzlementTowerInTransaction(DbConnection db, DbTransaction? tx, AccountOwners.Lease owner) =>
+        ReadDazzlementTower(db, tx, owner.Account);
 
-    public (DazzlementTowerState State, DazzlementWeeklyProgress Progress) LoadDazzlementTowerSnapshot(AccountOwners.Lease owner,
-        ushort characterId) => owner.Execute(() =>
+    public DazzlementTowerProgress LoadDazzlementTowerProgress(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
+    {
+        using var db = database.Open();
+        return ReadDazzlementTowerProgress(db, null, owner.Account, characterId);
+    });
+
+    public (DazzlementTowerState State, DazzlementTowerProgress Progress) LoadDazzlementTowerSnapshot(
+        AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
         using var db = database.Open();
         using var tx = AccountDatabase.ReadSnapshot(db);
-        var snapshot = (ReadDazzlementTower(db, tx, owner.Account), ReadDazzlementProgress(db, tx, owner.Account, characterId));
-        tx.Commit();
-        return snapshot;
-    });
-
-    static DazzlementWeeklyProgress ReadDazzlementProgress(DbConnection db, DbTransaction tx, string account, ushort id)
-    {
-        using var command = db.CreateCommand();
-        command.Transaction = tx;
-        command.CommandText = """
-            SELECT account,week,cleared_floors,basic_reward_count,basic_reward_claimed,slots_json,stash_json
-            FROM character_dazzlement_tower_progress WHERE character_id=@id
-            """;
-        DirectoryBind(command, "@id", id);
-        using var reader = command.ExecuteReader();
-        if (!reader.Read()) return DazzlementWeeklyProgress.Initial(0);
-        var slots = JsonSerializer.Deserialize<ImmutableArray<DazzlementSelectSlot>>(DirectoryName(reader,5));
-        var stash = JsonSerializer.Deserialize<ImmutableArray<DazzlementStashEntry>>(DirectoryName(reader,6));
-        if (DirectoryName(reader,0) != account || slots.IsDefault || slots.Length != 3 || stash.IsDefault ||
-            stash.Any(item => !item.IsEmpty && (item.ItemId <= 0 || item.Count <= 0)))
-            throw new InvalidDataException("眩惑进度归属或储物箱内容无效");
-        return new(reader.GetInt32(1), checked((byte)reader.GetInt32(2)), reader.GetInt32(3), reader.GetBoolean(4), slots, stash);
-    }
-
-    static void WriteDazzlementProgress(DbConnection db, DbTransaction tx, string account, ushort id, DazzlementWeeklyProgress state)
-    {
-        using var command = db.CreateCommand();
-        command.Transaction = tx;
-        command.CommandText = db is SqliteConnection ? """
-            INSERT INTO character_dazzlement_tower_progress(character_id,account,week,cleared_floors,basic_reward_count,basic_reward_claimed,slots_json,stash_json)
-            VALUES(@id,@account,@week,@floors,@basic,@claimed,@slots,@stash)
-            ON CONFLICT(character_id) DO UPDATE SET week=excluded.week,cleared_floors=excluded.cleared_floors,
-              basic_reward_count=excluded.basic_reward_count,basic_reward_claimed=excluded.basic_reward_claimed,
-              slots_json=excluded.slots_json,stash_json=excluded.stash_json
-            WHERE character_dazzlement_tower_progress.account=excluded.account
-            """ : """
-            UPDATE character_dazzlement_tower_progress SET week=@week,cleared_floors=@floors,basic_reward_count=@basic,
-              basic_reward_claimed=@claimed,slots_json=@slots,stash_json=@stash WHERE character_id=@id AND account=@account;
-            INSERT INTO character_dazzlement_tower_progress(character_id,account,week,cleared_floors,basic_reward_count,basic_reward_claimed,slots_json,stash_json)
-              SELECT @id,@account,@week,@floors,@basic,@claimed,@slots,@stash
-              WHERE NOT EXISTS(SELECT 1 FROM character_dazzlement_tower_progress WHERE character_id=@id)
-            """;
-        DirectoryBind(command, "@id", id);
-        DirectoryBind(command, "@account", DirectoryText(db,account));
-        DirectoryBind(command, "@week", state.Week);
-        DirectoryBind(command, "@floors", state.ClearedFloors);
-        DirectoryBind(command, "@basic", state.BasicRewardCount);
-        DirectoryBind(command, "@claimed", state.BasicRewardClaimed ? 1 : 0);
-        DirectoryBind(command, "@slots", JsonSerializer.Serialize(state.Slots));
-        DirectoryBind(command, "@stash", JsonSerializer.Serialize(state.Stash));
-        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("眩惑进度归属已变化");
-    }
-
-    static void ApplyDazzlementClear(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
-        PreparedDungeonSettlement prepared, bool duplicate)
-    {
-        if (prepared.Dazzlement is not { } clear) return;
-        var identity = prepared.Fact.Identity;
-        if (clear.DungeonId != prepared.Fact.DungeonId || clear.Admission.Week != clear.Before.Week ||
-            clear.Before.ClearedFloors + 1 != clear.ClearedFloor || clear.After.ClearedFloors != clear.ClearedFloor)
-            throw new InvalidDataException("眩惑通关楼层与冻结事实不一致");
-        using var command = db.CreateCommand();
-        command.Transaction = tx;
-        DirectoryBind(command, "@id", identity.CharacterId);
-        DirectoryBind(command, "@account", DirectoryText(db,owner.Account));
-        DirectoryBind(command, "@instance", identity.InstanceId.ToString("N"));
-        DirectoryBind(command, "@event", prepared.EventId.ToString("N"));
-        DirectoryBind(command, "@attempt", identity.TaskAttempt);
-        DirectoryBind(command, "@week", clear.Admission.Week);
-        DirectoryBind(command, "@day", clear.Admission.Day);
-        DirectoryBind(command, "@floor", clear.ClearedFloor);
-        DirectoryBind(command, "@dungeon", clear.DungeonId);
-        DirectoryBind(command, "@basic", clear.BasicRewardCount);
-        DirectoryBind(command, "@slot", clear.UnlockedSlot.GetValueOrDefault());
-        DirectoryBind(command, "@drops", JsonSerializer.Serialize(clear.StashDrops.Select(drop => new DazzlementStashEntry(drop.ItemId, drop.Count))));
-        if (duplicate)
-        {
-            command.CommandText = """
-                SELECT count(*) FROM character_dazzlement_tower_clears WHERE character_id=@id AND account=@account
-                  AND instance_id=@instance AND event_id=@event AND task_attempt=@attempt AND week=@week AND game_day=@day
-                  AND floor=@floor AND dungeon_id=@dungeon AND basic_reward_count=@basic AND unlocked_slot=@slot AND drops_json=@drops
-                """;
-            if (Convert.ToInt64(command.ExecuteScalar()) != 1) throw new InvalidDataException("眩惑通关重试缺少匹配回执");
-            return;
-        }
         var state = ReadDazzlementTower(db, tx, owner.Account);
-        if (state.Week != clear.Admission.Week || !state.Bindings.Any(row => row.CharacterId == identity.CharacterId &&
-            row.LastEntryDay == clear.Admission.Day) ||
-            !ReadDazzlementProgress(db, tx, owner.Account, identity.CharacterId).ForPeriod(clear.Admission.Week).Matches(clear.Before))
-            throw new InvalidOperationException("眩惑入场或储物箱状态已变化");
-        WriteDazzlementProgress(db, tx, owner.Account, identity.CharacterId, clear.After);
-        command.CommandText = """
-            INSERT INTO character_dazzlement_tower_clears(character_id,instance_id,account,event_id,task_attempt,week,game_day,floor,dungeon_id,basic_reward_count,unlocked_slot,drops_json)
-            VALUES(@id,@instance,@account,@event,@attempt,@week,@day,@floor,@dungeon,@basic,@slot,@drops)
-            """;
-        command.ExecuteNonQuery();
-    }
-
-    public DazzlementClaimResult ClaimDazzlementRewards(AccountOwners.Lease owner, Character expected,
-        DazzlementTowerAdmission period, DazzlementTowerCatalog catalog, IReadOnlyList<DazzlementRewardSelection> selections,
-        ItemCatalog items, GoldLimitCatalog gold, EpicPieceCatalog pieces, DateTimeOffset now) => owner.Execute(() =>
-    {
-        using var db = database.Open();
-        using var write = database.BeginWrite(db, "CharacterRepository.ClaimDazzlementRewards");
-        using var tx = write.Transaction;
-        var current = Require(db, tx, owner.Account, expected.Name, expected.Inventory);
-        if (current.Id != expected.Id || current.Revision != expected.Revision)
-            throw new InvalidOperationException("眩惑领奖角色版本或身份已变化");
-        var progress = ReadDazzlementProgress(db, tx, owner.Account, current.Id);
-        if (progress.PlanClaim(period, catalog, selections) is not { } claim)
-            return new DazzlementClaimResult(19, current, null);
-        var grant = InventoryRewardGrantService.TryGrantBatch(current, claim.Grants, items, gold, pieces, now);
-        if (!grant.Accepted || grant.Plan is not { Changed: true } inventory)
-            return new DazzlementClaimResult(grant.Error == 0 ? (ushort)17 : grant.Error, current, null);
-        var character = CommitInventoryInTransaction(db, tx, owner, current, expected, inventory);
-        WriteDazzlementProgress(db, tx, owner.Account, current.Id, claim.After);
+        var progress = ReadDazzlementTowerProgress(db, tx, owner.Account, characterId);
         tx.Commit();
-        return new DazzlementClaimResult(0, character, inventory);
+        return (state, progress);
     });
 
     static DazzlementTowerState ReadDazzlementTower(DbConnection db, DbTransaction? tx, string account)
@@ -176,6 +65,71 @@ internal sealed partial class CharacterRepository
         return new(week, bindings.ToImmutable());
     }
 
+    static DazzlementTowerProgress ReadDazzlementTowerProgress(
+        DbConnection db, DbTransaction? tx, string account, ushort characterId)
+    {
+        using var query = db.CreateCommand();
+        query.Transaction = tx;
+        query.CommandText = """
+            SELECT week,cleared_floors,basic_reward_count,basic_reward_claimed,slots_json,stash_json
+            FROM character_dazzlement_tower_progress
+            WHERE character_id=@id AND account=@account
+            """;
+        DirectoryBind(query, "@id", characterId);
+        DirectoryBind(query, "@account", DirectoryText(db, account));
+        using var reader = query.ExecuteReader();
+        if (!reader.Read()) return DazzlementTowerProgress.Initial(0);
+        int week = reader.GetInt32(0);
+        byte clearedFloors = checked((byte)reader.GetInt32(1));
+        int basicCount = reader.GetInt32(2);
+        bool basicClaimed = reader.GetInt32(3) != 0;
+        var slots = JsonSerializer.Deserialize<DazzlementSelectSlot[]>(DirectoryName(reader, 4))
+            ?? throw new InvalidDataException("眩惑槽位 JSON 损坏");
+        var stash = JsonSerializer.Deserialize<DazzlementStashEntry[]>(DirectoryName(reader, 5))
+            ?? throw new InvalidDataException("眩惑储物箱 JSON 损坏");
+        if (slots.Length != DazzlementTowerProgress.SelectableSlotCount)
+            throw new InvalidDataException("眩惑槽位数量损坏");
+        return new DazzlementTowerProgress(week, clearedFloors, basicCount, basicClaimed, [.. slots], [.. stash]);
+    }
+
+    static void WriteDazzlementTowerProgress(
+        DbConnection db, DbTransaction tx, string account, ushort characterId, DazzlementTowerProgress progress)
+    {
+        var normalized = progress.Normalized();
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        DirectoryBind(command, "@id", characterId);
+        DirectoryBind(command, "@account", DirectoryText(db, account));
+        DirectoryBind(command, "@week", normalized.Week);
+        DirectoryBind(command, "@cleared", normalized.ClearedFloors);
+        DirectoryBind(command, "@basicCount", normalized.BasicRewardCount);
+        DirectoryBind(command, "@basicClaimed", normalized.BasicRewardClaimed ? 1 : 0);
+        DirectoryBind(command, "@slots", JsonSerializer.Serialize(normalized.Slots));
+        DirectoryBind(command, "@stash", JsonSerializer.Serialize(normalized.Stash));
+        command.CommandText = db is SqliteConnection ? """
+            INSERT INTO character_dazzlement_tower_progress(
+              character_id,account,week,cleared_floors,basic_reward_count,basic_reward_claimed,slots_json,stash_json)
+            VALUES(@id,@account,@week,@cleared,@basicCount,@basicClaimed,@slots,@stash)
+            ON CONFLICT(character_id) DO UPDATE SET
+              account=excluded.account,
+              week=excluded.week,
+              cleared_floors=excluded.cleared_floors,
+              basic_reward_count=excluded.basic_reward_count,
+              basic_reward_claimed=excluded.basic_reward_claimed,
+              slots_json=excluded.slots_json,
+              stash_json=excluded.stash_json
+            """ : """
+            UPDATE character_dazzlement_tower_progress SET week=@week,cleared_floors=@cleared,
+              basic_reward_count=@basicCount,basic_reward_claimed=@basicClaimed,slots_json=@slots,stash_json=@stash
+            WHERE character_id=@id AND account=@account;
+            INSERT INTO character_dazzlement_tower_progress(character_id,account,week,cleared_floors,
+              basic_reward_count,basic_reward_claimed,slots_json,stash_json)
+            SELECT @id,@account,@week,@cleared,@basicCount,@basicClaimed,@slots,@stash
+            WHERE NOT EXISTS(SELECT 1 FROM character_dazzlement_tower_progress WHERE character_id=@id)
+            """;
+        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("眩惑角色进度写入失败");
+    }
+
     static void AdmitDazzlementTower(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character expected, DungeonEntryCharge charge)
     {
@@ -184,17 +138,24 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("眩惑绑定需要正式入场及有效周期");
         var state = ReadDazzlementTower(db, tx, owner.Account);
         if (state.Rejection(expected.Id, admission) is { } reason) throw new InvalidOperationException(reason);
+        var progress = ReadDazzlementTowerProgress(db, tx, owner.Account, expected.Id);
         if (charge.DazzlementCatalog is { } catalog)
         {
-            if (!catalog.DungeonsById.ContainsKey(charge.DungeonId)) throw new InvalidDataException("眩惑入场地图不在抽图目录");
-            var progress = ReadDazzlementProgress(db, tx, owner.Account, expected.Id);
-            if (progress.EntryRejection(admission, catalog) is { } progressRejection)
-                throw new InvalidOperationException(progressRejection);
+            if (progress.EntryRejection(admission, catalog) is { } progressReason)
+                throw new InvalidOperationException(progressReason);
         }
+        else if (progress.Week > admission.Week)
+            throw new InvalidOperationException("dazzlement-period-rollback");
+        else if (progress.Week != 0 && progress.Week < admission.Week && progress.HasUnclaimedUnlockedReward)
+            throw new InvalidOperationException("dazzlement-unclaimed-weekly-reward");
+        var effectiveProgress = progress.ForPeriod(admission.Week);
+        if (progress != effectiveProgress)
+            WriteDazzlementTowerProgress(db, tx, owner.Account, expected.Id, effectiveProgress);
+
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        GuildBind(command, "@account", owner.Account);
-        GuildBind(command, "@week", admission.Week);
+        DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(command, "@week", admission.Week);
         if (state.Week != admission.Week)
         {
             // 只在本账号首次新周入场时回收旧名单；删角留下的空槽本周仍占用名额。
@@ -203,17 +164,143 @@ internal sealed partial class CharacterRepository
         }
         int slot = state.Week == admission.Week
             ? state.Bindings.SingleOrDefault(row => row.CharacterId == expected.Id)?.Slot ?? state.Bindings.Length + 1 : 1;
-        GuildBind(command, "@slot", slot);
-        GuildBind(command, "@id", expected.Id);
-        GuildBind(command, "@day", admission.Day);
-        command.CommandText = (db is SqliteConnection ? """
+        DirectoryBind(command, "@slot", slot);
+        DirectoryBind(command, "@id", expected.Id);
+        DirectoryBind(command, "@day", admission.Day);
+        command.CommandText = db is SqliteConnection ? """
             INSERT INTO account_dazzlement_tower_bindings(account,slot,week,character_id,last_entry_day)
             VALUES(@account,@slot,@week,@id,@day)
             ON CONFLICT(account,slot) DO UPDATE SET last_entry_day=excluded.last_entry_day
             WHERE account_dazzlement_tower_bindings.week=excluded.week
               AND account_dazzlement_tower_bindings.character_id=excluded.character_id
               AND account_dazzlement_tower_bindings.last_entry_day<excluded.last_entry_day
-            """ : "UPDATE account_dazzlement_tower_bindings SET last_entry_day=@day WHERE account=@account AND slot=@slot AND (account_dazzlement_tower_bindings.week=@week AND account_dazzlement_tower_bindings.character_id=@id AND account_dazzlement_tower_bindings.last_entry_day<@day); INSERT INTO account_dazzlement_tower_bindings(account,slot,week,character_id,last_entry_day) SELECT @account,@slot,@week,@id,@day WHERE NOT EXISTS(SELECT 1 FROM account_dazzlement_tower_bindings WHERE account=@account AND slot=@slot)");
+            """ : """
+            UPDATE account_dazzlement_tower_bindings SET last_entry_day=@day
+            WHERE account=@account AND slot=@slot AND week=@week AND character_id=@id;
+            INSERT INTO account_dazzlement_tower_bindings(account,slot,week,character_id,last_entry_day)
+            SELECT @account,@slot,@week,@id,@day
+            WHERE NOT EXISTS(SELECT 1 FROM account_dazzlement_tower_bindings WHERE account=@account AND slot=@slot)
+            """;
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("眩惑绑定或当日资格已变化");
     }
+
+    static string DazzlementDropsJson(DazzlementFloorClear clear) =>
+        JsonSerializer.Serialize(clear.StashDrops.Select(row => new DazzlementStashEntry(row.ItemId, row.Count)));
+
+    static void ReadDazzlementClear(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
+        PreparedDungeonSettlement prepared)
+    {
+        if (prepared.Dazzlement is not { } clear) return;
+        using var query = db.CreateCommand();
+        query.Transaction = tx;
+        DirectoryBind(query, "@id", prepared.Fact.Identity.CharacterId);
+        DirectoryBind(query, "@instance", prepared.Fact.Identity.InstanceId.ToString("N"));
+        query.CommandText = """
+            SELECT account,event_id,task_attempt,week,game_day,floor,dungeon_id,basic_reward_count,unlocked_slot,drops_json
+            FROM character_dazzlement_tower_clears
+            WHERE character_id=@id AND instance_id=@instance
+            """;
+        using var reader = query.ExecuteReader();
+        if (!reader.Read() || DirectoryName(reader, 0) != owner.Account ||
+            DirectoryName(reader, 1) != prepared.EventId.ToString("N") ||
+            reader.GetInt64(2) != prepared.Fact.Identity.TaskAttempt ||
+            reader.GetInt32(3) != clear.Admission.Week ||
+            reader.GetInt32(4) != clear.Admission.Day ||
+            reader.GetInt32(5) != clear.ClearedFloor ||
+            reader.GetInt32(6) != clear.DungeonId ||
+            reader.GetInt32(7) != clear.BasicRewardCount ||
+            reader.GetInt32(8) != (clear.UnlockedSlot ?? 0) ||
+            DirectoryName(reader, 9) != DazzlementDropsJson(clear))
+            throw new InvalidDataException("眩惑已提交通关回执的实例、层数或冻结奖励不一致");
+    }
+
+    static void CommitDazzlementClear(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
+        Character expected, PreparedDungeonSettlement prepared)
+    {
+        if (prepared.Dazzlement is not { } clear) return;
+        var identity = prepared.Fact.Identity;
+        if (clear.DungeonId != prepared.Fact.DungeonId || clear.ClearedFloor != clear.Before.ClearedFloors + 1 ||
+            clear.After.ClearedFloors != clear.ClearedFloor)
+            throw new InvalidDataException("眩惑通关层数与冻结计划不一致");
+        var currentProgress = ReadDazzlementTowerProgress(db, tx, owner.Account, expected.Id)
+            .ForPeriod(clear.Admission.Week);
+        if (currentProgress != clear.Before.ForPeriod(clear.Admission.Week))
+            throw new InvalidOperationException("眩惑通关前角色层数或储物箱已变化");
+        var bindings = ReadDazzlementTower(db, tx, owner.Account);
+        if (bindings.Week != clear.Admission.Week ||
+            !bindings.Bindings.Any(row => row.CharacterId == expected.Id && row.LastEntryDay == clear.Admission.Day))
+            throw new InvalidOperationException("眩惑通关缺少当日已提交入场绑定");
+
+        WriteDazzlementTowerProgress(db, tx, owner.Account, expected.Id, clear.After);
+
+        using var insert = db.CreateCommand();
+        insert.Transaction = tx;
+        DirectoryBind(insert, "@id", expected.Id);
+        DirectoryBind(insert, "@instance", identity.InstanceId.ToString("N"));
+        DirectoryBind(insert, "@account", DirectoryText(db, owner.Account));
+        DirectoryBind(insert, "@event", prepared.EventId.ToString("N"));
+        DirectoryBind(insert, "@attempt", identity.TaskAttempt);
+        DirectoryBind(insert, "@week", clear.Admission.Week);
+        DirectoryBind(insert, "@day", clear.Admission.Day);
+        DirectoryBind(insert, "@floor", clear.ClearedFloor);
+        DirectoryBind(insert, "@dungeon", clear.DungeonId);
+        DirectoryBind(insert, "@basic", clear.BasicRewardCount);
+        DirectoryBind(insert, "@slot", clear.UnlockedSlot ?? 0);
+        DirectoryBind(insert, "@drops", DazzlementDropsJson(clear));
+        insert.CommandText = """
+            INSERT INTO character_dazzlement_tower_clears(
+              character_id,instance_id,account,event_id,task_attempt,week,game_day,floor,dungeon_id,
+              basic_reward_count,unlocked_slot,drops_json)
+            VALUES(@id,@instance,@account,@event,@attempt,@week,@day,@floor,@dungeon,@basic,@slot,@drops)
+            """;
+        insert.ExecuteNonQuery();
+    }
+
+    public DazzlementClaimResult ClaimDazzlementTowerRewards(
+        AccountOwners.Lease owner,
+        Character expected,
+        DazzlementTowerAdmission period,
+        DazzlementTowerCatalog catalog,
+        IReadOnlyList<DazzlementRewardSelection> selections,
+        ItemCatalog items,
+        GoldLimitCatalog goldLimits,
+        EpicPieceCatalog pieces,
+        DateTimeOffset utcNow) => owner.Execute<DazzlementClaimResult>(() =>
+    {
+        ArgumentNullException.ThrowIfNull(expected);
+        ArgumentNullException.ThrowIfNull(catalog);
+        ArgumentNullException.ThrowIfNull(selections);
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(goldLimits);
+        ArgumentNullException.ThrowIfNull(pieces);
+
+        using var db = database.Open();
+        using var write = database.BeginWrite(db, "CharacterRepository.ClaimDazzlementTowerRewards");
+        using var tx = write.Transaction;
+        var current = Require(db, tx, owner.Account, expected.Name);
+        if (current.Id != expected.Id || current.Revision != expected.Revision)
+            throw new InvalidOperationException("眩惑领奖角色版本或身份已变化");
+
+        var progress = ReadDazzlementTowerProgress(db, tx, owner.Account, current.Id);
+        if (!progress.TryPlanClaim(period, catalog, selections, out var after, out var grants, out var claimedSlots, out ushort error))
+        {
+            tx.Commit();
+            return new(false, error, current, null, progress, []);
+        }
+
+        var rewards = grants.Select(row => new InventoryReward(row.ItemId, row.Count)).ToArray();
+        var grant = InventoryRewardGrantService.TryGrantBatch(current, rewards, items, goldLimits, pieces, utcNow, allowOverflowMail: false);
+        if (!grant.Accepted || grant.Plan is not { } plan)
+        {
+            tx.Commit();
+            return new(false, grant.Error == 0 ? (ushort)17 : grant.Error, current, null, progress, []);
+        }
+
+        if (plan.Changed)
+            WriteInventory(db, tx, owner, current.Id, plan, plan.After);
+        WriteDazzlementTowerProgress(db, tx, owner.Account, current.Id, after);
+        var updated = Require(db, tx, owner.Account, expected.Name);
+        tx.Commit();
+        return new(true, 0, updated, plan.Changed ? plan : null, after, claimedSlots);
+    });
 }

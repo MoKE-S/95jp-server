@@ -1,89 +1,81 @@
-using System.Buffers.Binary;
 using System.Runtime.CompilerServices;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.Infrastructure;
+using DfoServer.Network.Builders.Inventory;
+using DfoServer.Network.Parsers.Inventory;
 using DfoServer.Network.Projection.Inventory;
 using DfoServer.Network.Protocol;
 
 namespace DfoServer.Network.Handlers.Inventory;
 
-internal sealed class ItemChangeHandler(InventoryItemChangeService service, InventoryProjection inventory, ServerLog log) : IGameCommandModule
+internal sealed class ItemChangeHandler(InventoryItemChangeService changes, InventoryProjection inventory, ServerLog log)
+    : IGameCommandModule
 {
+    // 同一个 Packet 的 SQLite 忙锁重试复用原计划或已提交结果，不为后续独立请求缓存转换。
+    readonly ConditionalWeakTable<Packet, Attempt> attempts = new();
+
     sealed class Attempt
     {
         public Character? Character;
-        public InventoryResult? Plan;
+        public InventoryResult? Planned;
         public InventoryResult? Result;
         public InventorySlot Product;
     }
 
-    readonly ConditionalWeakTable<Packet, Attempt> attempts = new();
-
     public void Register(GameCommandRegistry commands) =>
-        commands.Register(CmdPacketType.TRANSFORMATION_ITEM, ChangeAsync, nameof(ItemChangeHandler));
+        commands.Register(CmdPacketType.TRANSFORMATION_ITEM, HandleAsync, nameof(ItemChangeHandler));
 
-    async Task<CommandResult> ChangeAsync(GameConnectionContext context, Packet packet)
+    async Task<CommandResult> HandleAsync(GameConnectionContext context, Packet packet)
     {
-        var session = context.Session;
-        var capture = context.Owner.Execute(() => (session.SelectionEpoch, session.Phase));
-        if (!TryRead(packet.Body, out var request))
+        var capture = context.Owner.Execute(() => (context.Session.SelectionEpoch, context.Session.Phase));
+        bool SameSelection() => context.Owner.Execute(() =>
+            context.Session.SelectionEpoch == capture.SelectionEpoch && context.Session.Phase == capture.Phase);
+        if (!ItemChangeRequests.TryRead(packet.Body, out var request))
         {
-            await ReplyRejected(InventoryItemChangeService.Rejection);
+            log.Write("item_change", new { Connection = context.Id, Accepted = false, Reason = "malformed_request" });
+            await context.Reply(CmdPacketType.TRANSFORMATION_ITEM, ItemChangePackets.Rejected(InventoryItemChangeService.Rejection),
+                "item_change_rejected", SameSelection);
             return CommandResult.Handled;
         }
 
         var attempt = attempts.GetOrCreateValue(packet);
-        attempt.Result ??= context.BlocksTownActions
+        var result = attempt.Result ??= context.BlocksTownActions
             ? InventoryItemChangeService.Reject("blocked_town_action")
-            : session.PlanAndCommitInventory(Plan, InventoryItemChangeService.Rejection, usedItem: request.Source, useTarget: request.Target);
-        var result = attempt.Result;
+            : context.Session.PlanAndCommitInventory(character =>
+            {
+                if (attempt.Planned is null)
+                {
+                    attempt.Character = character;
+                    attempt.Planned = changes.Plan(character, request, out attempt.Product);
+                }
+                return ReferenceEquals(attempt.Character, character) ? attempt.Planned :
+                    InventoryItemChangeService.Reject("inventory_changed");
+            }, InventoryItemChangeService.Rejection, usedItem: request.Source, useTarget: request.Target);
+
         if (result.Accepted)
         {
-            var receipt = result.Receipt ?? throw new InvalidOperationException("道具转换缺少库存回执");
-            var output = receipt.Index.Find(attempt.Product) ?? throw new InvalidOperationException("道具转换产物未落位");
-            var body = new byte[] { 1, (byte)output.Position.List, 0, 0 };
-            BinaryPrimitives.WriteInt16LittleEndian(body.AsSpan(2), output.Position.Index);
+            var receipt = result.Receipt ?? throw new InvalidOperationException("道具转换缺少库存提交回执");
+            bool CanSend() => context.Session.CanPublishInventory(receipt);
+            var output = receipt.Index.Find(attempt.Product) ??
+                throw new InvalidOperationException("已提交的转换产物没有落入结果槽");
+            // 882成功消费者会立即查槽播放演出，不能先ACK再安装成果或使用未提交的实例。
             await inventory.RefreshAsync(context, result);
-            await context.Reply(CmdPacketType.TRANSFORMATION_ITEM, body, "item_change_committed", () => session.CanPublishInventory(receipt));
+            await context.Reply(CmdPacketType.TRANSFORMATION_ITEM, ItemChangePackets.Changed(output.Position),
+                "item_change_committed", CanSend);
+            log.Write("item_change", new { Connection = context.Id, Character = receipt.Character.Id,
+                request.TargetItemId, SourceSlot = request.Source.Index, ResultItemId = output.Core.ItemId,
+                ResultList = output.Position.List, ResultSlot = output.Position.Index, result.Accepted, Revision = receipt.Character.Revision });
         }
-        else await ReplyRejected(result.Error);
-
-        log.Write("item_change", new { Connection = context.Id, request.TargetItemId, result.Accepted, result.Error, result.RejectReason });
+        else
+        {
+            log.Write("item_change", new { Connection = context.Id, request.TargetItemId, SourceSlot = request.Source.Index,
+                result.Accepted, result.Error, Reason = result.RejectReason ?? "session_or_use_rejected" });
+            await context.Reply(CmdPacketType.TRANSFORMATION_ITEM, ItemChangePackets.Rejected(result.Error),
+                "item_change_rejected", SameSelection);
+        }
         attempts.Remove(packet);
         return CommandResult.Handled;
-
-        InventoryResult Plan(Character character)
-        {
-            if (attempt.Plan is null)
-            {
-                attempt.Character = character;
-                attempt.Plan = service.Plan(character, request, out attempt.Product);
-            }
-            return ReferenceEquals(attempt.Character, character) ? attempt.Plan :
-                InventoryItemChangeService.Reject("inventory_changed");
-        }
-
-        Task ReplyRejected(ushort error)
-        {
-            var body = new byte[3];
-            BinaryPrimitives.WriteUInt16LittleEndian(body.AsSpan(1), error);
-            return context.Reply(CmdPacketType.TRANSFORMATION_ITEM, body, "item_change_rejected",
-                () => session.SelectionEpoch == capture.SelectionEpoch && session.Phase == capture.Phase);
-        }
-    }
-
-    static bool TryRead(ReadOnlySpan<byte> body, out ItemChangeRequest request)
-    {
-        request = default;
-        if (body.Length != 9) return false;
-        var list = (InventoryListType)body[0];
-        short target = BinaryPrimitives.ReadInt16LittleEndian(body[1..]);
-        int id = BinaryPrimitives.ReadInt32LittleEndian(body[3..]);
-        short source = BinaryPrimitives.ReadInt16LittleEndian(body[7..]);
-        if (!ItemChangeRequest.SupportsList(list) || target < 0 || id <= 0 || source < 0) return false;
-        request = new(new(InventoryListType.Main, source), new(list, target), id);
-        return true;
     }
 }

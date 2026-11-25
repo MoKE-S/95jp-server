@@ -202,7 +202,8 @@ internal sealed class InventoryEquipmentEmblemService(ItemCatalog items, TimePro
     static bool TrySocketSpec(ItemTemplate template, out SocketSpec spec)
     {
         spec = default;
-        if (template.Kind != ItemKind.Equipment)
+        if (template.Kind != ItemKind.Equipment || template.PvpFreeEquipment ||
+            template.EquipmentSlot is < 14 or > 23)
             return false;
         ushort type = template.EquipmentSlot switch
         {
@@ -210,8 +211,11 @@ internal sealed class InventoryEquipmentEmblemService(ItemCatalog items, TimePro
             15 or 19 => 2,
             18 or 21 => 1,
             17 or 20 => 8,
-            _ => 16
+            22 or 23 => 16,
+            _ => 0
         };
+        if (type == 0)
+            return false;
         spec = new(type, template.EquipmentSlot is 22 or 23 ? (byte)1 : (byte)2);
         return true;
     }

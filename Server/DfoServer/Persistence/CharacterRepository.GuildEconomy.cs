@@ -172,10 +172,10 @@ internal sealed partial class CharacterRepository : IGuildEconomyStore
         if (content.Type == 4)
         {
             if (content.Days != -1 || content.Mode != 0 || content.Value is not (8 or 16)) return new(14);
-            command.CommandText = (db is SqliteConnection ? "INSERT INTO guild_cargo_state(guild_id) VALUES(@guild) ON CONFLICT(guild_id) DO NOTHING" : "INSERT INTO guild_cargo_state(guild_id) SELECT @guild WHERE NOT EXISTS(SELECT 1 FROM guild_cargo_state WHERE guild_id=@guild)");
+            GuildBind(command, "@amount", content.Value); GuildBind(command, "@limit", cargoLimit);
+            command.CommandText = (db is SqliteConnection ? "INSERT INTO guild_cargo_state(guild_id,capacity) VALUES(@guild,@limit) ON CONFLICT(guild_id) DO NOTHING" : "INSERT INTO guild_cargo_state(guild_id,capacity) SELECT @guild,@limit WHERE NOT EXISTS(SELECT 1 FROM guild_cargo_state WHERE guild_id=@guild)");
             command.ExecuteNonQuery();
             command.CommandText = "UPDATE guild_cargo_state SET capacity=capacity+@amount,revision=revision+1 WHERE guild_id=@guild AND capacity+@amount<=@limit";
-            GuildBind(command, "@amount", content.Value); GuildBind(command, "@limit", cargoLimit);
             if (command.ExecuteNonQuery() != 1) return new(13);
         }
         else if (content.Type == 6)

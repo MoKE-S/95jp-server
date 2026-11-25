@@ -6,8 +6,9 @@ using DfoServer.Game.Party;
 using DfoServer.Game.Quests;
 using DfoServer.Game.Session;
 using DfoServer.Game.Town;
-using DfoServer.GameWorld.Towns;
+using DfoServer.GameWorld.Guilds;
 using DfoServer.GameWorld.Items;
+using DfoServer.GameWorld.Towns;
 
 namespace DfoServer.Game.Guild;
 
@@ -47,8 +48,7 @@ internal sealed class GuildTeleportOffer(GuildTeleportRequest wire, GuildTelepor
 }
 internal sealed record GuildTeleportStatus(GuildTeleportOffer Offer, byte Phase, (ushort Id, byte Slot, byte Answer)[] Answers);
 internal sealed record GuildTeleportResult(ushort Error, GuildTeleportOffer? Offer = null,
-    (GuildTeleportPeer Peer, TownTravelReceipt Travel)[]? Travels = null, bool Replayed = false,
-    InventoryResult? LeaderInventory = null)
+    (GuildTeleportPeer Peer, TownTravelReceipt Travel, InventoryResult? Inventory)[]? Travels = null, bool Replayed = false)
 {
     public bool Success => Error == 0;
 }
@@ -66,8 +66,7 @@ internal sealed class GuildTeleportService(IGuildTeleportStore store, PartyServi
 
     public GuildTeleportResult Begin(GameSession session, GuildTeleportRequest request, string requestId)
     {
-        if (request.Source is not (0 or 5) || request.Target.Direction != 5 ||
-            !GuildEconomyService.ValidRequestId(requestId)) return new(7);
+        if (request.Source is not (0 or 5) || request.Target.Direction != 5 || !GuildEconomyService.ValidRequestId(requestId)) return new(7);
         var party = parties.Current(session);
         var members = party?.Members;
         if (party is not null && (members!.Length is < 1 or > 4 ||
@@ -104,10 +103,16 @@ internal sealed class GuildTeleportService(IGuildTeleportStore store, PartyServi
             if (pending.Count + peers.Length > 2048 || peers.Any(peer => pending.ContainsKey(peer.Identity.Session))) return new(7);
         }
         if (request.Source == 0 && entitlement.Remaining == 0) return new(7);
+        if (request.Source == 5 && (coinCost <= 0 || pieces is null)) return new(7);
         // 目的地与任务准入在窗口登记前验证，禁止为不可到达的位置询问队友。
-        if (PreparePositions(peers, request.Target) is not { } positions ||
-            request.Source == 5 && PlanCoinCost(positions.Single(position => position.Peer == leader).Expected) is null)
-            return new(7);
+        if (PreparePositions(peers, request.Target) is not { } positions) return new(7);
+        if (request.Source == 5)
+        {
+            var leaderExpected = positions.Single(p => ReferenceEquals(p.Peer.Identity.Session, session)).Expected;
+            if (!InventoryMaterialConsumptionService.Plan(leaderExpected.Inventory,
+                [new(GuildNpcCatalog.MemberCoinItem, coinCost)], pieces!, time.GetUtcNow()).Accepted)
+                return new(7);
+        }
         var offer = new GuildTeleportOffer(wire, request, requestId, leader, peers, party, entitlement, checked(Now + 30000));
         lock (gate)
         {
@@ -118,11 +123,6 @@ internal sealed class GuildTeleportService(IGuildTeleportStore store, PartyServi
         }
         return new(0, offer);
     }
-
-    InventoryPlan? PlanCoinCost(Character expected) => coinCost > 0 && pieces is not null &&
-        InventoryMaterialConsumptionService.Plan(expected.Inventory,
-            [new(GuildContributionRules.CoinItemId, coinCost)], pieces, time.GetUtcNow()) is { Accepted: true, Plan: { Changed: true } plan }
-        ? plan : null;
 
     public void Activate(GuildTeleportOffer offer)
     {
@@ -176,17 +176,23 @@ internal sealed class GuildTeleportService(IGuildTeleportStore store, PartyServi
             position.Peer.Identity.IsCurrent() && position.Peer.Identity.Session.IsGuildTeleportCurrent(position)) &&
             (offer.Party is null ? parties.Current(offer.Leader.Identity.Session) is null : parties.IsCurrent(offer.Party));
         GuildTeleportCommit committed;
-        int leaderIndex = Array.FindIndex(positions, position => position.Peer == offer.Leader);
-        InventoryPlan? leaderPlan = null;
+        InventoryPlan? leaderInventoryPlan = null;
+        int leaderIndex = Array.FindIndex(positions, position => ReferenceEquals(position.Peer.Identity.Session, offer.Leader.Identity.Session));
         try
         {
             committed = AccountOwners.Lease.ExecuteGroup(offer.Peers.Select(peer => (peer.Identity.Owner, peer.Identity.CharacterId)).ToArray(), () =>
             {
                 if (!Current()) return new GuildTeleportCommit(7);
-                if (offer.Request.Source == 5 && (leaderPlan = PlanCoinCost(positions[leaderIndex].Expected)) is null)
-                    return new GuildTeleportCommit(7);
+                if (offer.Request.Source == 5)
+                {
+                    if (coinCost <= 0 || pieces is null) return new(7);
+                    var paid = InventoryMaterialConsumptionService.Plan(positions[leaderIndex].Expected.Inventory,
+                        [new(GuildNpcCatalog.MemberCoinItem, coinCost)], pieces, time.GetUtcNow());
+                    if (!paid.Accepted || paid.Plan is not { Changed: true } plan) return new(7);
+                    leaderInventoryPlan = plan;
+                }
                 var result = store.CommitGuildTeleport(new(offer.RequestId, offer.Entitlement, offer.Leader, positions, Current,
-                    offer.Request.Source, leaderPlan));
+                    offer.Request.Source, leaderInventoryPlan));
                 if (result.Success && !result.Replayed)
                     for (int i = 0; i < positions.Length; i++) positions[i].Peer.Identity.Session.InstallGuildTeleport(positions[i], result.Characters![i]);
                 return result;
@@ -199,17 +205,19 @@ internal sealed class GuildTeleportService(IGuildTeleportStore store, PartyServi
         if (!committed.Success) return Abort(offer);
         lock (gate) CloseLocked(offer, 1);
         if (committed.Replayed) return new(0, offer, Replayed: true);
-        var travels = positions.Select((position, index) => (position.Peer,
-            new TownTravelReceipt(committed.Characters![index], position.Peer.Identity.Owner.Generation, position.Peer.Identity.Epoch))).ToArray();
-        var leaderInventory = leaderPlan is null ? null : new InventoryResult(true, 0, leaderPlan)
-        {
-            Receipt = new(committed.Characters![leaderIndex], offer.Leader.Identity.Owner.Generation, offer.Leader.Identity.Epoch)
+        InventoryResult? leaderInventory = leaderInventoryPlan is null ? null :
+            new(true, 0, leaderInventoryPlan)
             {
-                PreviousQuests = positions[leaderIndex].Expected.ActiveMainQuests,
-                PreviousSkillSwitchInventory = positions[leaderIndex].Expected.SkillSwitchInventory
-            }
-        };
-        return new(0, offer, travels, LeaderInventory: leaderInventory);
+                Receipt = new(committed.Characters![leaderIndex], offer.Leader.Identity.Owner.Generation, offer.Leader.Identity.Epoch)
+                {
+                    PreviousQuests = positions[leaderIndex].Expected.ActiveMainQuests,
+                    PreviousSkillSwitchInventory = positions[leaderIndex].Expected.SkillSwitchInventory
+                }
+            };
+        var travels = positions.Select((position, index) => (position.Peer,
+            new TownTravelReceipt(committed.Characters![index], position.Peer.Identity.Owner.Generation, position.Peer.Identity.Epoch),
+            index == leaderIndex ? leaderInventory : null)).ToArray();
+        return new(0, offer, travels);
     }
     public async Task PublishAsync(GuildTeleportResult result)
     {
@@ -225,8 +233,8 @@ internal sealed class GuildTeleportService(IGuildTeleportStore store, PartyServi
         }
         GuildTeleportStatus complete; lock (gate) complete = Status(offer, 1);
         if (offer.Peers.Length > 1) Deliver(complete);
-        foreach (var (peer, travel) in result.Travels)
-            if (peer.Identity.IsCurrent()) await peer.Travel(travel, peer == offer.Leader ? result.LeaderInventory : null);
+        foreach (var (peer, travel, inventory) in result.Travels)
+            if (peer.Identity.IsCurrent()) await peer.Travel(travel, inventory);
         var state = management.Store.ReadGuildManagement(offer.Leader.Identity.Owner, offer.Leader.Identity.CharacterId);
         if (state is not null) management.Publish(new(0, state.Guild.Id, state.Revision, Members: state.Members));
     }

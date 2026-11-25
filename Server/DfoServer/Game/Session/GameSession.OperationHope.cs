@@ -63,8 +63,7 @@ internal sealed partial class GameSession
         }
         else
         {
-            if (DrawOperationHopeAdmission(character, catalog, dungeons, draw, requiredMaze) is not { } admission)
-                return false;
+            if (DrawOperationHopeAdmission(character,catalog,dungeons,draw,requiredMaze) is not { } admission) return false;
             selection = new(character.Id,capture.Epoch,admission);
         }
         return owner.Execute(() =>
@@ -77,27 +76,36 @@ internal sealed partial class GameSession
         });
     }
 
+    // 抽签+资源校验：城镇1598选择与结算页再次挑战共用同一候选、同一准入；返回的凭据只随原入场事务提交。
     OperationHopeAdmission? DrawOperationHopeAdmission(Character character, OperationHopeCatalog catalog,
-        DungeonCatalog dungeons, Func<int, int>? draw, int? requiredMaze, bool replaceAcceptance = false)
+        DungeonCatalog dungeons, Func<int,int>? draw, int? requiredMaze, bool replaceAcceptance = false)
     {
-        var previous = replaceAcceptance
-            ? character.ActiveMainQuests.Where(row => catalog.Missions.ContainsKey(row.QuestId)).ToArray()
-            : [];
-        if (previous.Length > 1) return null;
-        var prior = previous.SingleOrDefault();
-        if (character.IsPvpPrivate || character.Level is < 95 or > 99 || character.DungeonState is null ||
-            character.ActiveMainQuests.Length >= 30 && prior is null ||
-            character.ActiveMainQuests.Any(row => row != prior && catalog.Missions.ContainsKey(row.QuestId)))
+        if (character is not { IsPvpPrivate: false } || character.Level is < 95 or > 99 ||
+            character.DungeonState is null) return null;
+        var existingHope = character.ActiveMainQuests
+            .Where(row => catalog.Missions.ContainsKey(row.QuestId))
+            .ToArray();
+        if (!replaceAcceptance
+                ? existingHope.Length != 0 || character.ActiveMainQuests.Length >= 30
+                : existingHope.Length > 1 || existingHope.Length == 0 && character.ActiveMainQuests.Length >= 30)
             return null;
-        int maze = requiredMaze ?? OperationHopePlan.ChooseMaze(catalog, draw);
-        if (!catalog.Mazes.ContainsKey(maze) || OperationHopePlan.ChooseMission(catalog, maze, draw) is not { } questId)
-            return null;
-        byte slot = prior?.Slot ?? Enumerable.Range(0, 30).Select(index => (byte)index)
-            .First(index => character.ActiveMainQuests.All(row => row.Slot != index));
-        var acceptance = new ActiveMainQuest(slot, checked((ushort)questId), 1) { AcceptanceId = Guid.NewGuid() };
-        var admission = new OperationHopeAdmission(catalog, maze, acceptance, character.Revision, prior);
-        return DungeonEntryPlan.TryCreate(dungeons, character, 8523, 0, catalog.Difficulty, out _, out _,
-            draw: _ => 0, quests: questCatalog, hope: admission) ? admission : null;
+        var previous = existingHope.Length == 1 ? existingHope[0] : null;
+        int mazeOrdinal;
+        if (requiredMaze is { } sharedMaze)
+        {
+            if (!catalog.Mazes.ContainsKey(sharedMaze)) return null;
+            mazeOrdinal = sharedMaze;
+        }
+        else
+        {
+            mazeOrdinal = OperationHopePlan.ChooseMaze(catalog,draw);
+        }
+        if (OperationHopePlan.ChooseMission(catalog,mazeOrdinal,draw) is not { } questId) return null;
+        byte slot = previous?.Slot ?? Enumerable.Range(0,30).Select(value => (byte)value).First(value => character.ActiveMainQuests.All(row => row.Slot != value));
+        var active = new ActiveMainQuest(slot,checked((ushort)questId),1) { AcceptanceId = Guid.NewGuid() };
+        var admission = new OperationHopeAdmission(catalog,mazeOrdinal,active,character.Revision,previous);
+        return DungeonEntryPlan.TryCreate(dungeons,character,8523,0,catalog.Difficulty,out _,out _,
+            draw:_ => 0,quests:questCatalog,hope:admission) ? admission : null;
     }
 
     OperationHopeAdmission? CurrentHopeAdmission(Character expected, long epoch) => owner.Execute(() =>

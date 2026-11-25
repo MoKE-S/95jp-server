@@ -105,7 +105,8 @@ internal static class InventoryPackets
         return stream.ToArray();
     }
 
-    internal static byte[] MoveRejected(byte source, byte destination, ushort error) =>
+    // 02373895/023738A3：失败也读取两个列表字节，交易与普通移动共用。
+    public static byte[] MoveRejected(byte source, byte destination, ushort error) =>
         [0, (byte)error, (byte)(error >> 8), source, destination];
 
     public static byte[] Sort(InventorySortRequest request, InventoryResult result) => Protobuf(result.Accepted, writer =>

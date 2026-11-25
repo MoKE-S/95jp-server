@@ -174,8 +174,8 @@ internal static class GuildStorageTests
             TestCheck.That(runtime.ReadGuildAttendanceCount(guildId, now) == 1 &&
                 runtime.ReadGuildAttendanceCount(guildId, now - 1) == 0, "公会人数只计当前会籍与截止前出勤");
             long cargoRevision = Cargo(0).Revision;
-            TestCheck.That(runtime.RaiseGuildCargoCapacity(56) > 0 && Cargo(0).Capacity == 56 &&
-                Cargo(0).Revision == cargoRevision + 1 && runtime.RaiseGuildCargoCapacity(56) == 0 &&
+            TestCheck.That(runtime.RaiseGuildCargoCapacity(56).Length > 0 && Cargo(0).Capacity == 56 &&
+                Cargo(0).Revision == cargoRevision + 1 && runtime.RaiseGuildCargoCapacity(56).Length == 0 &&
                 Cargo(0).Revision == cargoRevision + 1, "启动扩展公会仓容量只递增一次");
             var leader = new GuildTeleportPeer(Actor(1), 0, _ => { }, (_, _) => Task.CompletedTask, 0);
             var follower = new GuildTeleportPeer(Actor(0), 1, _ => { }, (_, _) => Task.CompletedTask, 0);

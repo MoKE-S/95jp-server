@@ -28,21 +28,15 @@ internal static class PartyDungeonProjection
         return CommandResult.Handled;
     }
 
-    internal sealed class Gates(List<SemaphoreSlim> held) : IDisposable
+    sealed class Gates(List<SemaphoreSlim> held) : IDisposable
     {
-        internal bool Holds(SemaphoreSlim gate) => held.Contains(gate);
         public void Dispose()
         {
             for (int i = held.Count - 1; i >= 0; i--) held[i].Release();
-            held.Clear();
         }
     }
 
-    public static async Task<IDisposable> AcquirePeersAsync(GameConnectionContext caller, PartyMember[] members,
-        CancellationToken? stop = null, Func<SemaphoreSlim, bool>? holdsCommandGate = null) =>
-        await AcquirePeerGatesAsync(caller, members, stop, holdsCommandGate);
-
-    internal static async Task<Gates> AcquirePeerGatesAsync(GameConnectionContext caller, PartyMember[] members, CancellationToken? stop = null,
+    public static async Task<IDisposable> AcquirePeersAsync(GameConnectionContext caller, PartyMember[] members, CancellationToken? stop = null,
         Func<SemaphoreSlim, bool>? holdsCommandGate = null)
     {
         var held = new List<SemaphoreSlim>();
@@ -103,46 +97,45 @@ internal static class PartyDungeonProjection
             }));
     }
 
+    // 调用方持有原队伍命令门禁；没有收齐报告时直接返回，不锁住任何成员等下一条包。
     internal static async Task TryReleaseSettlementAsync(PartyDungeonInstance instance)
     {
-        var ready = instance.ReadReadySettlement();
-        if (ready.Length == 0) return;
-        foreach (var work in ready)
+        var pending = instance.ReadReadySettlement();
+        if (pending.Length == 0) return;
+        foreach (var work in pending)
         {
             if (work.Result is not null) continue;
-            var session = work.Member.Actor.Session;
-            if (!work.Member.IsCurrent() || !ReferenceEquals(session.PartyDungeon, instance)) return;
-            var prepare = session.PartyResultPreparing ??
-                throw new InvalidOperationException("Party member is missing the settlement handler");
+            if (!work.Member.IsCurrent() || !ReferenceEquals(work.Member.Actor.Session.PartyDungeon, instance)) return;
+            var prepare = work.Member.Actor.Session.PartyResultPreparing ??
+                throw new InvalidOperationException("组队成员缺少原结算入口");
+            // 每次只走本人的原事务；一个成员失败时不重做此前成员的已提交回执。
             if (!instance.RecordSettlementCommit(work, await prepare(work.Report))) return;
         }
-        var results = instance.ReleaseSettlement();
-        if (results.Length == 0) return;
+        var ready = instance.ReleaseSettlement();
+        if (ready.Length == 0) return;
         var initial = new DungeonCardView?[8];
-        var records = new Dictionary<ushort, DungeonBestClearTime>(results.Length);
-        foreach (var work in results)
+        var partyRecords = new Dictionary<ushort, DungeonPlayResultMember>(ready.Length);
+        foreach (var work in ready)
         {
-            var result = work.Result!;
             initial[work.Member.Slot] = new(null, false, null)
-            {
-                Slot = work.Member.Slot, Free = result.Card, BlackDiamond = result.BlackDiamond
-            };
-            records.Add(result.Receipt!.Character.Id, result.Presentation!.BestClearTime ??
-                new(result.Presentation.ClearTimeMilliseconds, false));
+                { Slot = work.Member.Slot, Free = work.Result!.Card, BlackDiamond = work.Result.BlackDiamond };
+            var receipt = work.Result.Receipt!;
+            var presentation = work.Result.Presentation!;
+            partyRecords[receipt.Character.Id] = new(receipt.Character.Id, presentation.BestClearTimeMilliseconds, presentation.IsNewRecord);
         }
-        var followUps = new List<Action>(results.Length);
-        foreach (var work in results)
+        var followUps = new List<Action>(ready.Length);
+        foreach (var work in ready)
         {
             if (!work.Member.IsCurrent()) continue;
-            var session = work.Member.Actor.Session;
-            var publish = session.PartyResultPublishing ??
-                throw new InvalidOperationException("Party member is missing the settlement projection");
-            try { followUps.Add(await publish(work.Result!, initial, records)); }
+            var publish = work.Member.Actor.Session.PartyResultPublishing ??
+                throw new InvalidOperationException("组队成员缺少原结算投影");
+            try { followUps.Add(await publish(work.Result!, initial, partyRecords)); }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
             {
-                session.Disconnect();
+                work.Member.Actor.Session.Disconnect();
             }
         }
+        // 公会刷新可能替换队友的角色快照，必须在全员的原回执入队后再发布。
         foreach (var followUp in followUps) followUp();
     }
 
@@ -185,19 +178,20 @@ internal static class PartyDungeonProjection
         }
     }
 
-    // 连接清理从命令门禁外进入，先串行队伍，再等待剩余连接；不得拿实例锁等待账号锁。
+    // 连接清理从命令门禁外进入，始终先串行原组队 Commands 锁（即使 CurrentParty 已被拆离），再等待剩余连接；不得拿实例锁等待账号锁。
     public static async Task DetachAsync(GameConnectionContext context)
     {
         context.Session.PrepareAntonRejoinDisconnect();
         if (context.Session.PartyDungeon is not { } instance) return;
-        var partyGate = context.Session.CurrentParty?.Invoke()?.Commands;
-        if (partyGate is not null) await partyGate.WaitAsync();
+        var partyGate = instance.Commands;
+        await partyGate.WaitAsync();
         try
         {
+            if (!ReferenceEquals(context.Session.PartyDungeon, instance)) return;
             using var peers = await AcquirePeersAsync(context, instance.Members, CancellationToken.None);
             await PublishAsync(instance.Detach(context.Session));
         }
-        finally { partyGate?.Release(); }
+        finally { partyGate.Release(); }
     }
 
     public static Task PublishEventAsync(GameConnectionContext context, PartyDungeonNoticeKind kind, ushort peer, byte state, byte option = 0)

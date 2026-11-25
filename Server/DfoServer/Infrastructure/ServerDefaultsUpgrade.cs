@@ -11,8 +11,8 @@ internal static class ServerDefaultsUpgrade
 {
     internal const int Generation = 1;
 
-    internal static bool Apply(string directory, bool epicRoadAvailable)
-        => Apply(directory, epicRoadAvailable, new SqliteAccountDatabase(Path.Combine(directory, "game.db")));
+    internal static bool Apply(string directory, bool epicRoadAvailable) =>
+        Apply(directory, epicRoadAvailable, new SqliteAccountDatabase(Path.Combine(directory, "game.db")));
 
     internal static bool Apply(string directory, bool epicRoadAvailable, AccountDatabase database)
     {

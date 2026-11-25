@@ -149,12 +149,13 @@ internal sealed partial class GameSession
         ImmutableArray<ItemMaterialCost> additional = [];
         if (definition.IsAncientInfinite)
         {
-            // 正式远古脚本同时要求无色与无尽的永恒；不能经单行RequiredItem属性变成免费入场。
+            // 正式远古脚本同时要求无色与无尽的永恒；不能经单行RequiredItem属性变成免费入场，但持远古通行证时可优先单张抵扣。
             var requiredRows = definition.RequiredItemRows;
             if (requiredRows.IsEmpty || requiredRows.Any(item => item.Third != 1))
             { rejection = "ancient-required-items-invalid"; return null; }
-            consume = DungeonFreePassEntryCost.Ancient(expected.Inventory, pieces, now, passes);
-            if (consume is null)
+            if (DungeonFreePassEntryCost.SelectAncientInfinite(expected.Inventory, pieces, now, passes) is { } ancientPass)
+                consume = ancientPass;
+            else
             {
                 consume = new(requiredRows[0].ItemId, requiredRows[0].Count, 1);
                 additional = [.. requiredRows.Skip(1).Select(item => new ItemMaterialCost(item.ItemId, item.Count))];

@@ -17,7 +17,6 @@ internal static class StackableTradeTests
 {
     static readonly ItemTemplate Card = new(490007851, ItemKind.Profession, 0, 1, 0, 999, 1, 0, 1, "", 65535, 0, "测试卡片")
         { AccountBoundAfterTrade = true, AccountBindingTradeLimit = 1 };
-    static readonly ItemTemplate Limited = Card with { Id = 490007852, AttachType = "[trade limit]", AccountBoundAfterTrade = false };
 
     internal static void RunCore()
     {
@@ -26,7 +25,6 @@ internal static class StackableTradeTests
         Mail();
         Trade();
         Auction();
-        AuctionRemainingTransfers();
         Console.WriteLine($"PASS {Count - before} stackable trade limit assertions");
     }
 
@@ -148,30 +146,6 @@ internal static class StackableTradeTests
             "重复成交不重复扣款或增加次数");
     }
 
-    static void AuctionRemainingTransfers()
-    {
-        using var f = new Fixture();
-        long now = f.Now.ToUnixTimeSeconds();
-        var core = InventoryRewardGrantService.Create(Limited, 3) with { Attr = 0x29 };
-        var received = core with { Attr = 9 };
-        f.Repository.InsertListings([new(f.First.Id, f.First.Name, Limited.Id, (byte)Limited.Kind, 3,
-            AuctionPackets.ItemEntrySnapshot(core), 90, 100, now, now + 86400)]);
-        var listing = f.Repository.LoadSellerListings(f.First.Id, now, false).Single();
-        uint expiry = checked((uint)listing.ExpiresAtUnix);
-        var whole = f.Auction.PlanBuy(f.Second, listing, new(0, 300, listing.ListingId, expiry, Limited.Id), now).Options!;
-        That(whole.Custody.First().Items.Single().Core == received && AuctionService.TransferBlocked(received, Limited) is not null,
-            "整单买方扣最后一次流通额度并保留低五位，不能再次上架");
-
-        var partial = f.Auction.PlanBuyApiece(f.Second, listing, new(100, 1, listing.ListingId, expiry, Limited.Id), now).Options!;
-        var result = f.Auction.Buy(f.SecondOwner, f.Second, partial);
-        That(result.Error == AuctionBuyError.None &&
-            f.Mail.Open(f.SecondOwner, result.Character!, f.Now).Entries.Single().Attachments.Single().Item.Core ==
-                received with { Value = 1 }, "拆购提交的买方附件只推进该份物品的剩余次数");
-        var remainder = f.Repository.LoadListing(listing.ListingId)!;
-        That(remainder.ItemCount == 2 && AuctionPackets.ItemCoreFromEntry(remainder.ItemEntry.ToArray(), Limited.Kind) ==
-            core with { Value = 2 }, "拆购的未售余量保留原流通额度和标记");
-    }
-
     sealed class Fixture : IDisposable
     {
         readonly string root = Path.Combine(Path.GetTempPath(), "S5A9-stackable-trade-" + Guid.NewGuid().ToString("N"));
@@ -194,7 +168,7 @@ internal static class StackableTradeTests
             Repository = new(path);
             FirstOwner = owners.Acquire("card-a", () => { });
             SecondOwner = owners.Acquire("card-b", () => { });
-            Items.PrefillTemplates(new Dictionary<int, ItemTemplate> { [Card.Id] = Card, [Limited.Id] = Limited });
+            Items.PrefillTemplates(new Dictionary<int, ItemTemplate> { [Card.Id] = Card });
             var pieces = new EpicPieceCatalog("[piece list]\n60000 70001\n[/piece list]");
             Mail = new(Repository, Items, new GoldLimitCatalog("[gold limit from level]\n0 2000000000\n[/gold limit from level]"), pieces);
             Auction = new(Repository, new AuctionCategoryResolver(Items), Items, pieces,

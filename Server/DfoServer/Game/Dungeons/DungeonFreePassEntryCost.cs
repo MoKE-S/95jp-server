@@ -6,46 +6,113 @@ using DfoServer.GameWorld.Items;
 
 namespace DfoServer.Game.Dungeons;
 
+// 统一优先选择 PVF `etc/freepassitem.etc` `[freepass item]` 声明的各副本入场通行证；
+// 若当前没有有效/未到期通行证，则返回原副本材料要求（由后续入场提交校验材料是否充足）。
 internal static class DungeonFreePassEntryCost
 {
-    public static DungeonRequiredItem? Select(int dungeon, DungeonRequiredItem? original, InventorySnapshot inventory,
-        EpicPieceCatalog? pieces, DateTimeOffset now, ImmutableArray<DungeonFreePassCost> passes)
+    static readonly ImmutableArray<DungeonFreePassCost> DefaultDaybreakPasses =
+    [
+        new(49, 72, DaybreakEntryCost.PassItemId, 1),
+        new(49, 72, DaybreakEntryCost.DailyAttendancePassItemId, 1),
+    ];
+
+    static readonly ImmutableArray<DungeonFreePassCost> DefaultParticularHellPasses =
+    [
+        new(39, 46, ParticularHellEntryCost.PassItemId, 1),
+    ];
+
+    public static DungeonRequiredItem? Select(int dungeonId, DungeonRequiredItem? required, InventorySnapshot inventory,
+        EpicPieceCatalog? pieces, DateTimeOffset utcNow, ImmutableArray<DungeonFreePassCost> passes = default)
     {
-        if (pieces is null || original is not { Flag: 1 }) return original;
-        if (passes.IsDefaultOrEmpty)
-            return ParticularHellEntryCost.Select(dungeon, DaybreakEntryCost.Select(dungeon, original, inventory, pieces, now), inventory, pieces, now);
-        var (world, route, another) = (dungeon, original.ItemId, original.Count) switch
+        if (required is not { Flag: 1, Count: > 0 } || pieces is null)
+            return required;
+        if (!MatchesOriginalCost(dungeonId, required))
+            return required;
+
+        var candidates = CandidatesForDungeon(dungeonId, passes);
+        if (candidates.Length == 0)
+            return required;
+
+        foreach (var candidate in candidates)
         {
-            (291100320 or 291100322, 10158964, 1) or (5349, 10158700, 6) => (45, -1, -1),
-            (530, 10161610, 20) => (49, 70, 72),
-            (316, 10158964, 2) => (39, 46, 44),
-            (5097 or 5098, 10161610, 5) => (48, -1, -1),
-            (>= 5335 and <= 5339, 10303752, 1) => (46, -1, -1),
-            _ => (0, -1, -1)
-        };
-        if (world == 0) return original;
-        var matching = passes.Where(row => row.World == world && (row.Route == route || row.Route == another));
-        if (world == 39) matching = matching.OrderByDescending(row => row.Route == route);
-        return Available(matching, inventory, pieces, now) is { } pass
-            ? new(pass.ItemId, pass.Count, 1) : original;
+            if (InventoryMaterialConsumptionService.Plan(inventory, [new ItemMaterialCost(candidate.ItemId, candidate.Count)],
+                pieces, utcNow).Accepted)
+                return new(candidate.ItemId, candidate.Count, 1);
+        }
+        return required;
     }
 
-    public static DungeonRequiredItem? Ancient(InventorySnapshot inventory, EpicPieceCatalog? pieces, DateTimeOffset now,
-        ImmutableArray<DungeonFreePassCost> passes) => pieces is not null && !passes.IsDefaultOrEmpty &&
-        Available(passes.Where(row => row.World == 13 && row.Route == -1), inventory, pieces, now) is { } pass
-            ? new(pass.ItemId, pass.Count, 1) : null;
-
-    public static ItemMaterialCost Assault(AssaultModeMissionRequirement requirement, InventorySnapshot inventory,
-        EpicPieceCatalog pieces, DateTimeOffset now, ImmutableArray<DungeonFreePassCost> passes) =>
-        !passes.IsDefaultOrEmpty && Available(passes.Where(row => row.World == 49 && row.Route is 71 or 73),
-            inventory, pieces, now) is { } pass ? new(pass.ItemId, pass.Count) : new(requirement.ItemId, requirement.ItemCount);
-
-    static DungeonFreePassCost? Available(IEnumerable<DungeonFreePassCost> passes, InventorySnapshot inventory,
-        EpicPieceCatalog pieces, DateTimeOffset now)
+    public static DungeonRequiredItem? SelectAncientInfinite(InventorySnapshot inventory, EpicPieceCatalog? pieces,
+        DateTimeOffset utcNow, ImmutableArray<DungeonFreePassCost> passes = default)
     {
-        foreach (var pass in passes)
-            if (InventoryMaterialConsumptionService.Plan(inventory, [new(pass.ItemId, pass.Count)], pieces, now).Accepted)
-                return pass;
+        if (pieces is null || passes.IsDefaultOrEmpty)
+            return null;
+        foreach (var candidate in passes)
+        {
+            if (candidate.WorldMapId != 13 || candidate.SubKey != -1) continue;
+            if (InventoryMaterialConsumptionService.Plan(inventory, [new ItemMaterialCost(candidate.ItemId, candidate.Count)],
+                pieces, utcNow).Accepted)
+                return new(candidate.ItemId, candidate.Count, 1);
+        }
         return null;
+    }
+
+    public static ItemMaterialCost SelectAssault(AssaultModeMissionRequirement requirement, InventorySnapshot inventory,
+        EpicPieceCatalog pieces, DateTimeOffset utcNow, ImmutableArray<DungeonFreePassCost> passes = default)
+    {
+        if (!passes.IsDefaultOrEmpty)
+        {
+            foreach (var candidate in passes)
+            {
+                if (candidate.WorldMapId != 49 || candidate.SubKey is not (71 or 73)) continue;
+                if (InventoryMaterialConsumptionService.Plan(inventory, [new ItemMaterialCost(candidate.ItemId, candidate.Count)],
+                    pieces, utcNow).Accepted)
+                    return new(candidate.ItemId, candidate.Count);
+            }
+        }
+        return new(requirement.ItemId, requirement.ItemCount);
+    }
+
+    static bool MatchesOriginalCost(int dungeonId, DungeonRequiredItem required) => dungeonId switch
+    {
+        // 泰波尔斯(普通/单人) 10158964x1、泰波尔斯(引导) 10158700x6
+        291100320 or 291100322 => required is { ItemId: 10158964, Count: 1, Flag: 1 },
+        5349 => required is { ItemId: 10158700, Count: 6, Flag: 1 },
+        // 黎明裂缝 10161610x20
+        530 => required is { ItemId: 10161610, Count: 20, Flag: 1 },
+        // 魔界裂缝 10158964x2
+        316 => required is { ItemId: 10158964, Count: 2, Flag: 1 },
+        // 艾肯 10161610x5
+        5097 or 5098 => required is { ItemId: 10161610, Count: 5, Flag: 1 },
+        // 魔兽 10303752x1
+        >= 5335 and <= 5339 => required is { ItemId: 10303752, Count: 1, Flag: 1 },
+        _ => false,
+    };
+
+    static DungeonFreePassCost[] CandidatesForDungeon(int dungeonId, ImmutableArray<DungeonFreePassCost> passes)
+    {
+        if (passes.IsDefault)
+        {
+            return dungeonId switch
+            {
+                530 => [.. DefaultDaybreakPasses],
+                316 => [.. DefaultParticularHellPasses],
+                _ => []
+            };
+        }
+        if (passes.IsEmpty)
+            return [];
+
+        return dungeonId switch
+        {
+            291100320 or 291100322 or 5349 => passes.Where(row => row.WorldMapId == 45 && row.SubKey == -1).ToArray(),
+            530 => passes.Where(row => row.WorldMapId == 49 && row.SubKey is 70 or 72).ToArray(),
+            // 魔界裂缝优先使用 (39,46)（含时空石结晶 10161611），再使用 (39,44) 活动通行证。
+            316 => [.. passes.Where(row => row.WorldMapId == 39 && row.SubKey == 46),
+                    .. passes.Where(row => row.WorldMapId == 39 && row.SubKey == 44)],
+            5097 or 5098 => passes.Where(row => row.WorldMapId == 48 && row.SubKey == -1).ToArray(),
+            >= 5335 and <= 5339 => passes.Where(row => row.WorldMapId == 46 && row.SubKey == -1).ToArray(),
+            _ => []
+        };
     }
 }

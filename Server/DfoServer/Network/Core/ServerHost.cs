@@ -23,9 +23,50 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
     // 本地宿主诊断；没有对应网络路由，返回值不包含可变领域对象。
     internal bool HasLukeRejoinDiagnostics => lukeRejoinCandidate is not null;
     internal DfoServer.Game.Raids.LukeRaidDisconnectCandidate? ReadLukeRejoinCandidate(ushort character) => lukeRejoinCandidate?.Invoke(character);
+    const int MaxConnectionsPerRemoteIp = 16;
     readonly ConcurrentDictionary<int, Task> active = new();
     int counter;
-    readonly SemaphoreSlim connections = new(64, 64);
+    readonly SemaphoreSlim channelConnections = new(64, 64);
+    readonly SemaphoreSlim gameConnections = new(128, 128);
+    readonly SemaphoreSlim nativeConnections = new(128, 128);
+    readonly object peerGate = new();
+    readonly Dictionary<IPAddress, int> remotePeerCounts = new();
+
+    SemaphoreSlim ConnectionPool(IConnectionProtocol protocol, bool channel) =>
+        protocol is Protocol.NativeChannel ? nativeConnections : channel ? channelConnections : gameConnections;
+
+    bool TryAcquirePeerSlot(IPAddress peer, out IPAddress? trackedPeer)
+    {
+        IPAddress normalized = peer.IsIPv4MappedToIPv6 ? peer.MapToIPv4() : peer;
+        if (IPAddress.IsLoopback(normalized))
+        {
+            trackedPeer = null;
+            return true;
+        }
+        lock (peerGate)
+        {
+            remotePeerCounts.TryGetValue(normalized, out int current);
+            if (current >= MaxConnectionsPerRemoteIp)
+            {
+                trackedPeer = null;
+                return false;
+            }
+            remotePeerCounts[normalized] = current + 1;
+            trackedPeer = normalized;
+            return true;
+        }
+    }
+
+    void ReleasePeerSlot(IPAddress? trackedPeer)
+    {
+        if (trackedPeer is null) return;
+        lock (peerGate)
+        {
+            if (!remotePeerCounts.TryGetValue(trackedPeer, out int current)) return;
+            if (current <= 1) remotePeerCounts.Remove(trackedPeer);
+            else remotePeerCounts[trackedPeer] = current - 1;
+        }
+    }
     public async Task RunAsync(CancellationToken stop)
     {
         using var ownedRuntimeMemory = runtimeMemory;
@@ -101,13 +142,11 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
                 ProcessStartedUtc = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("O"),
                 // 构建标识：程序集版本、构建提交号（源码 zip 构建为空）与存档 schema 版本。
                 ServerVersion = ServerBuildInfo.Version, Commit = ServerBuildInfo.Commit, SaveVersion = saveVersion,
-                DatabaseProvider = databaseProvider, DatabaseIdentity = databaseIdentity ?? (databaseProvider is null ? null : "unspecified"),
-                PhysicalSchemaRevision = physicalSchemaRevision
+                DatabaseProvider = databaseProvider, DatabaseIdentity = databaseIdentity, PhysicalSchemaRevision = physicalSchemaRevision
             }));
             log.Write("server_ready", new { Pid = Environment.ProcessId, ServerVersion = ServerBuildInfo.Version,
-                Commit = ServerBuildInfo.Commit, SaveVersion = saveVersion, DatabaseProvider = databaseProvider,
-                DatabaseIdentity = databaseIdentity ?? (databaseProvider is null ? null : "unspecified"),
-                PhysicalSchemaRevision = physicalSchemaRevision });
+                Commit = ServerBuildInfo.Commit, SaveVersion = saveVersion,
+                DatabaseProvider = databaseProvider, DatabaseIdentity = databaseIdentity, PhysicalSchemaRevision = physicalSchemaRevision });
             starting = "Running listeners";
             if (runWorld is not null) world = runWorld(lifetime.Token);
             listeners = [Accept(channel, channelProtocol, true, lifetime.Token),
@@ -159,6 +198,9 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
 
     PacketCapture? capture;
 
+    static bool IsTransientAcceptError(SocketError code) => code is SocketError.ConnectionReset or SocketError.Interrupted
+        or SocketError.WouldBlock or SocketError.TimedOut or SocketError.NetworkReset or SocketError.ConnectionAborted;
+
     async Task Accept(TcpListener listener, IConnectionProtocol protocol, bool channel, CancellationToken stop,
         GameWorld.Channels.ChannelEndpoint? endpoint = null)
     {
@@ -169,26 +211,50 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
             {
                 client = await listener.AcceptTcpClientAsync(stop);
             }
-            catch (SocketException error) when (stop.IsCancellationRequested && error.SocketErrorCode == SocketError.OperationAborted)
+            catch (Exception error) when (stop.IsCancellationRequested &&
+                (error is ObjectDisposedException ||
+                 error is SocketException { SocketErrorCode: SocketError.OperationAborted }))
             {
-                // 只把本监听已取消的待接入操作视为正常停止，其他套接字故障继续传播。
+                // 只把本监听已取消的待接入操作（含 Stop() 竞态释放套接字）视为正常停止，其他套接字故障继续传播。
                 break;
             }
-            if (client.Client.RemoteEndPoint is not IPEndPoint peer || !connections.Wait(0))
+            catch (SocketException error) when (!stop.IsCancellationRequested && IsTransientAcceptError(error.SocketErrorCode))
             {
+                log.Write("accept_transient_error", new
+                {
+                    Stage = protocol is Protocol.NativeChannel ? "NATIVE" : channel ? "CHANNEL" : "GAME",
+                    error.SocketErrorCode,
+                    error.Message
+                });
+                try { await Task.Delay(50, stop); }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { break; }
+                continue;
+            }
+            IPEndPoint? peer = null;
+            try { peer = client.Client.RemoteEndPoint as IPEndPoint; }
+            catch (Exception error) when (error is SocketException or ObjectDisposedException) { }
+            var pool = ConnectionPool(protocol, channel);
+            if (peer is null || !TryAcquirePeerSlot(peer.Address, out var trackedPeer))
+            {
+                client.Dispose();
+                continue;
+            }
+            if (!pool.Wait(0))
+            {
+                ReleasePeerSlot(trackedPeer);
                 client.Dispose();
                 continue;
             }
 
             int id = Interlocked.Increment(ref counter);
-            Task task = Serve(client, protocol, channel, peer, id, stop, endpoint);
+            Task task = Serve(client, protocol, channel, peer, trackedPeer, pool, id, stop, endpoint);
             active[id] = task;
             _ = task.ContinueWith(_ => active.TryRemove(id, out var ignored), CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
         }
     }
 
-    async Task Serve(TcpClient client, IConnectionProtocol protocol, bool channel, IPEndPoint peer, int id, CancellationToken stop,
-        GameWorld.Channels.ChannelEndpoint? endpoint)
+    async Task Serve(TcpClient client, IConnectionProtocol protocol, bool channel, IPEndPoint peer, IPAddress? trackedPeer,
+        SemaphoreSlim pool, int id, CancellationToken stop, GameWorld.Channels.ChannelEndpoint? endpoint)
     {
         using var ownedClient = client;
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(stop);
@@ -215,9 +281,16 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
         }
         finally
         {
-            capture?.Remove(id);
-            log.Write("disconnected", new { Connection = id, Protocol = protocol is Protocol.NativeChannel ? "NATIVE" : channel ? "CHANNEL" : "GAME" });
-            connections.Release();
+            try
+            {
+                try { capture?.Remove(id); }
+                finally { log.Write("disconnected", new { Connection = id, Protocol = protocol is Protocol.NativeChannel ? "NATIVE" : channel ? "CHANNEL" : "GAME" }); }
+            }
+            finally
+            {
+                try { pool.Release(); }
+                finally { ReleasePeerSlot(trackedPeer); }
+            }
         }
     }
 }

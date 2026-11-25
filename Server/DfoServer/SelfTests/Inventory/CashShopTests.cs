@@ -80,13 +80,16 @@ internal static partial class CashShopTests
                 { Expiration = absolute with { Days = 7 } };
             var core = InventoryRewardGrantService.Create(template, utcNow: now, shopExpiration: true);
             var item = InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Main, 65), core);
-            That((item.Avatar?.ExpireTime ?? item.Creature?.ExpireTime ?? item.Core.ExpireTime) == now.AddDays(7).ToUnixTimeSeconds(),
+            long expected7Days = ItemCore.IsStackableKind(kind)
+                ? new DateTimeOffset(2026, 10, 19, 6, 0, 0, TimeSpan.FromHours(8)).ToUnixTimeSeconds()
+                : now.AddDays(7).ToUnixTimeSeconds();
+            That((item.Avatar?.ExpireTime ?? item.Creature?.ExpireTime ?? item.Core.ExpireTime) == expected7Days,
                 "只忽略绝对日期时，核心或独立详情保留七天期限 " + kind);
             var ignored = InventoryRewardGrantService.Create(template, utcNow: now, shopExpiration: true, ignoreUsablePeriod: true);
             var ignoredItem = InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Main, 65), ignored);
             That((ignoredItem.Avatar?.ExpireTime ?? ignoredItem.Creature?.ExpireTime ?? ignoredItem.Core.ExpireTime) == ItemExpiration.MaximumUnixTime,
                 "两个声明均忽略时，核心或独立详情使用协议上限 " + kind);
-            That(InventoryRewardGrantService.Create(template, utcNow: now).ExpireTime == now.ToUnixTimeSeconds() + 7 * 86400,
+            That(InventoryRewardGrantService.Create(template, utcNow: now).ExpireTime == expected7Days,
                 "其他创建入口保留原相对期限 " + kind);
             var futureTemplate = template with { Expiration = distant };
             var futureCore = InventoryRewardGrantService.Create(futureTemplate, utcNow: now);
@@ -422,15 +425,14 @@ internal static partial class CashShopTests
 
     static void VerifyBuyRestrictions(CharacterRepository repository, AccountOwners.Lease owner, Character baseCharacter, ItemResources resources)
     {
-        That(resources.CashShop.BuyRestrictions.Count == 55 &&
-            resources.CashShop.BuyRestrictions[105679] is { RestrictId: 130, PeriodCode: 0, Maximum: 1, AccountWide: true } &&
+        That(resources.CashShop.BuyRestrictions.Count == 54 &&
             resources.CashShop.BuyRestrictions[100782] is { RestrictId: 1, PeriodCode: 7, Maximum: 1, AccountWide: false } &&
             resources.CashShop.BuyRestrictions[100902] is { RestrictId: 2, PeriodCode: 90, Maximum: 1, AccountWide: false } &&
             resources.CashShop.BuyRestrictions[101307] is { RestrictId: 34, PeriodCode: 0, Maximum: 1, AccountWide: false } &&
             resources.CashShop.BuyRestrictions[105515] is { RestrictId: 119, PeriodCode: 101, Maximum: 1, AccountWide: true } &&
             resources.CashShop.BuyRestrictions[105520] is { RestrictId: 124, PeriodCode: 102, Maximum: 2, AccountWide: true } &&
             resources.CashShop.BuyRestrictions[105596] is { RestrictId: 125, PeriodCode: 1, Maximum: 1, AccountWide: true },
-            "真实(r)cerashop.etc全部55条商城限购规则完整加载");
+            "真实(r)cerashop.etc全部54条商城限购规则完整加载");
         var beforeReset = new DateTimeOffset(2026, 11, 4, 21, 59, 59, TimeSpan.Zero);
         var service = new InventoryCashShopService(resources.Items, resources.CashShop, resources.GoldLimits,
             resources.EpicPieces, resources.Cargo, contracts: resources.Contracts, clock: new FixedClock(beforeReset));

@@ -8,6 +8,7 @@ internal enum ServerCommandKind
     Serve,
     Help,
     PvfList,
+    PvfLocalizationTest,
     PvfText,
     InspectTowns,
     InspectDungeon,
@@ -201,6 +202,11 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
                 throw new InvalidDataException("用法：DfoServer --selftest-account-storage [私有MariaDB测试JSON]");
             return new(ServerCommandKind.AccountStorageTest, args[1..]);
         }
+        if (args.Length != 0 && args[0] == "--selftest-pvf-localization")
+        {
+            if (args.Length != 2) throw new InvalidDataException("用法：DfoServer --selftest-pvf-localization <PVF文件>");
+            return new(ServerCommandKind.PvfLocalizationTest, args[1..]);
+        }
         if (args.Length != 0 && args[0] == "--selftest-map-geometry-interop")
         {
             if (args.Length != 5 || args.Skip(1).Any(string.IsNullOrWhiteSpace))
@@ -230,7 +236,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         while (index < args.Length && args[index] is "--server-ip" or "--listen-ip" or
             "--channel-port" or "--game-port" or "--native-port" or "--channel-entry-port-base" or "--gm-port" or "--gm-web-port" or "--packet-http-port" or "--session-ttl" or "--log-dir" or "--file-logs" or "--resources-dir" or "--launcher-session" or "--logical-root" or "--display-world-path" or
-            "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--epic-road-2019-simulated-drops" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--pvf-path" or "--data-dir")
+            "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--pvf-path" or "--data-dir")
         {
             string name = args[index++];
             if (index == args.Length || string.IsNullOrWhiteSpace(args[index]) || args[index].StartsWith("--", StringComparison.Ordinal))

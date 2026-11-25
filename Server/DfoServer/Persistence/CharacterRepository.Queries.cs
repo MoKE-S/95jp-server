@@ -57,14 +57,16 @@ internal sealed partial class CharacterRepository
             }
         if (rows.Count == 0)
             return [];
+        // 从当前账号角色的穿戴槽索引取外观，避免先遍历账号全部库存。
+        // CROSS JOIN 固定角色→穿戴槽→实例的顺序；每层仍校验账号与角色归属。
         command.CommandText = """
             SELECT i.item_uid,s.list_type,s.slot_index,i.item_core,a.detail,p.detail,i.character_id
-            FROM character_inventory_items i
-            JOIN characters c ON c.id=i.character_id AND c.account=i.account
-            JOIN character_inventory_slots s ON s.item_uid=i.item_uid AND s.account=i.account AND s.character_id=i.character_id
+            FROM characters c
+            CROSS JOIN character_inventory_slots s ON s.character_id=c.id AND s.account=c.account
+            CROSS JOIN character_inventory_items i ON i.item_uid=s.item_uid AND i.account=s.account AND i.character_id=s.character_id
             LEFT JOIN inventory_avatar_details a ON a.item_uid=i.item_uid
             LEFT JOIN inventory_creature_details p ON p.item_uid=i.item_uid
-            WHERE i.account=@account AND s.list_type=3 ORDER BY c.slot,s.slot_index;
+            WHERE c.account=@account AND s.list_type=3 ORDER BY c.slot,s.slot_index;
             """;
         var equipment = new Dictionary<ushort, ImmutableArray<InventoryItem>.Builder>();
         using (var reader = command.ExecuteReader())

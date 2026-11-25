@@ -24,7 +24,8 @@ internal sealed partial class InventoryCashShopService
                 !definition.Available || !definition.AllowsFirstGrowType(character.GrowType) ||
                 definition.PackageRewards.IsDefaultOrEmpty && definition.PackageSelections.IsDefaultOrEmpty)
                 return false;
-            int expires = source.Expiration.Resolve(now, shopExpiration, ignoreUsablePeriod, ItemCore.IsStackableKind(source.Kind));
+            int expires = source.Expiration.Resolve(now, shopExpiration, ignoreUsablePeriod,
+                stackable: ItemCore.IsStackableKind(source.Kind));
             if (expires != 0 && expires <= now.ToUnixTimeSeconds())
             {
                 reason = "cash_shop_package_expired";

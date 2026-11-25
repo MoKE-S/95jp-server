@@ -11,7 +11,7 @@ internal sealed record CharacterInvestmentSnapshot(InvestmentSnapshot Equipment,
 {
     // 官方风格战斗力（cp-official/v1）的永久属性来源；建设分不读取。
     public PermanentStatBonuses Permanent { get; init; } = PermanentStatBonuses.Empty;
-    public ImmutableSortedSet<int> EpicCollection { get; init; } = ImmutableSortedSet<int>.Empty;
+    public ImmutableSortedSet<int> EpicCollection { get; init; } = [];
 }
 internal sealed record CharacterInvestmentPart(string Module, string Source, int Score, bool Partial, bool Capped, string Note)
 {
