@@ -279,25 +279,31 @@ internal sealed class MailboxService(IMailboxStore store, ItemCatalog items, Gol
         store.ForceDeleteMails(owner, characterId, ids, now.ToUnixTimeSeconds());
     public MailboxResult Deliver(MailboxDelivery delivery)
     {
+        var error = ValidateDelivery(delivery);
+        return error == MailboxError.None ? store.DeliverMail(delivery) : MailboxResult.Reject(error);
+    }
+
+    internal MailboxError ValidateDelivery(MailboxDelivery delivery)
+    {
         if (delivery.Items.IsDefault || delivery.Items.Length > 10)
-            return MailboxResult.Reject(MailboxError.InvalidRequest);
+            return MailboxError.InvalidRequest;
         foreach (var item in delivery.Items)
         {
             // 禁发定义保留或退役后仍按编号拒绝，不依赖资源查询成功。
             if (ItemTemplate.IsGrantForbiddenId(item.Core.ItemId))
-                return MailboxResult.Reject(MailboxError.InvalidAttachment);
+                return MailboxError.InvalidAttachment;
             if (item.IsExpired(delivery.Created))
-                return MailboxResult.Reject(MailboxError.ExpiredItem);
+                return MailboxError.ExpiredItem;
             var walletMaterial = AttachmentCurrency(item.Core.ItemId).HasValue;
             // 晶块和两类代币券仅托管面额，领取回账号钱包；不放行其他货币或旧背包实物。
             if (CurrencyWallet.RewardKind(item.Core.ItemId) is not null && !walletMaterial || pieces.ByPiece.ContainsKey(item.Core.ItemId))
-                return MailboxResult.Reject(MailboxError.InvalidAttachment);
+                return MailboxError.InvalidAttachment;
             var template = items.Get(item.Core.ItemId);
             bool legacyRune = item.Core.Kind == ItemKind.Consumable && template.Kind == ItemKind.Rune;
             if (template.IsGrantForbidden || !InventoryKindCompatibility.AcceptsKind(item.Core.Kind, template) || !walletMaterial && !legacyRune && item.Core.Count > template.StackLimit ||
                 walletMaterial && (template.Kind != ItemKind.Material || item.ExpireTime != 0))
-                return MailboxResult.Reject(MailboxError.InvalidAttachment);
+                return MailboxError.InvalidAttachment;
         }
-        return store.DeliverMail(delivery);
+        return MailboxError.None;
     }
 }

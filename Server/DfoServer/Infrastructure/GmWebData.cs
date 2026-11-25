@@ -19,9 +19,20 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
     MonsterAiConfiguration? monsterAi = null, DungeonDropConfiguration? dropControl = null,
     GmAccountManagement? accountManagement = null, GmProgressManagement? progressManagement = null, GmSocialManagement? socialManagement = null,
     RaidStartConfiguration? raidStartConfiguration = null, GmAppearanceManagement? appearanceManagement = null,
-    GmInventoryManagement? inventoryManagement = null) : IGmWebData
+    GmInventoryManagement? inventoryManagement = null, MailRewardService? mailRewards = null, Func<string, string, string, int, long, object>? structuredCharacter = null) : IGmWebData
 {
     public GmAudit Audit => audit;
+    public object ManageStructuredCharacter(string operation, string account, string name, int characterId, long value) =>
+        (structuredCharacter ?? throw new InvalidOperationException("角色管理服务未装配"))(operation, account, name, characterId, value);
+    public MailRewardReceipt DeliverMailReward(MailRewardRequest request)
+    {
+        var result = (mailRewards ?? throw new InvalidOperationException("发奖请求服务未装配")).Deliver(request);
+        // 只有事务返回已提交回执才发布到达通知；回放不重复通知。
+        if (!result.Replayed) NotifyMailArrived(result.Account, result.Name);
+        return result;
+    }
+    public MailRewardReceipt? ReadMailReward(string source, string requestId) =>
+        (mailRewards ?? throw new InvalidOperationException("发奖请求服务未装配")).Read(source, requestId);
 
     public GmWebStatus Status() => new(Environment.ProcessId, startedAt, options.ChannelPort, options.GamePort, options.GmPort, options.GmWebPort,
         options.PvfPath, options.DataDirectory, Online().Length, ReadMemoryBytes());

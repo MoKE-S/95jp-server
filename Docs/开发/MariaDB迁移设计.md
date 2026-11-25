@@ -2,7 +2,7 @@
 
 # MariaDB迁移设计与验收边界
 
-正式 Serve 要求在 `Data/database.json` 显式配置 MariaDB 219/physical14。角色、认证、设置、活动、拍卖和 GM 账号目录使用同一数据库，通过命名锁限制同一个库的运行写入者。[迁移工具](../../Tools/StorageMigration/README.md)支持新导入、已有 219/13 停写升级和离线恢复。旧档导入、离线 GM 和角色准备属于旧 SQLite 工具。更换数据库本身不保证响应变快，远端 SQL 往返可能放大逐条查询成本。
+正式 Serve 要求在 `Data/database.json` 显式配置 MariaDB 219/physical15。角色、认证、设置、活动、拍卖和 GM 账号目录使用同一数据库，通过命名锁限制同一个库的运行写入者。[迁移工具](../../Tools/StorageMigration/README.md)支持新导入、已有 219/13或14 停写升级和离线恢复。physical15增加管理元数据表__r95_mail_rewards，保存稳定发奖回执。已有14库须停写后用upgrade-game-schema升级；重复执行只核结构。含回执的MariaDB库须整体保全，不反向恢复到缺失回执表的旧SQLite。旧档导入、离线 GM 和角色准备属于旧 SQLite 工具。更换数据库本身不保证响应变快，远端 SQL 往返可能放大逐条查询成本。
 
 游戏迁移分支同步 `server-master-sqlite` 的业务变化，GM 工具单独维护在 `GM-tool`；游戏树内旧 `RemoteGm` 目录不能作为兼容基线。同步方法见[上游逻辑迁入](MariaDB上游同步.md)。现有[架构](../规范/服务端架构.md)、[并发规范](../规范/并发事务与响应延迟.md)、[数据库](数据库.md)与[物品扩展](../规范/物品扩展.md)继续约束业务。
 

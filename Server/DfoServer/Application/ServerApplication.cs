@@ -50,6 +50,11 @@ public static class ServerApplication
             Console.WriteLine(ServerCommand.Usage);
             return 0;
         }
+        if (command.Kind == ServerCommandKind.GmMailRewardTest)
+        {
+            await GmMailRewardTests.RunAsync(command.Arguments[0]);
+            return 0;
+        }
         if (command.Kind == ServerCommandKind.StorageSourceCopy)
         {
             try { StorageSourceCopy.Run(command.Arguments[0]); return 0; }

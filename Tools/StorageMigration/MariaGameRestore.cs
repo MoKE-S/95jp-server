@@ -46,12 +46,21 @@ internal static class MariaGameRestore
             int physical = row.GetInt32(0);
             if (latest && physical == GameSchema219.LegacyPhysicalRevision)
                 mapping = GameSchema219.LegacyMappingSha256;
+            else if (latest && physical == GameSchema219.PreviousPhysicalRevision)
+                mapping = GameSchema219.PreviousMappingSha256;
             else if (physical != (latest ? GameSchema219.PhysicalRevision : RemainingGameSchema.PhysicalRevision))
                 throw new InvalidDataException("MariaDB physical revision is not supported for restore");
             if (row.GetString(5) != mapping)
                 throw new InvalidDataException("MariaDB source identity or mapping does not match the original import");
         }
         var tables=ReadTableHeaders(db,tx,schema);
+        if (tables.ContainsKey(MailRewardSchema.Table))
+        {
+            using var rewards = Command(db, tx, "SELECT COUNT(*) FROM __r95_mail_rewards");
+            if (Convert.ToInt64(rewards.ExecuteScalar()) != 0)
+                throw new InvalidDataException("Mail reward receipts require MariaDB preservation; cannot reverse into legacy SQLite");
+            tables.Remove(MailRewardSchema.Table);
+        }
         var business=package.Tables.Where(t=>t.Name!="sqlite_sequence").ToArray();
         if(!tables.Keys.ToHashSet(StringComparer.Ordinal).SetEquals(business.Select(t=>t.Name).Concat(["__r95_account_schema","__r95_runtime_writer"])))
             throw new InvalidDataException("Source table inventory differs from the reviewed profile");

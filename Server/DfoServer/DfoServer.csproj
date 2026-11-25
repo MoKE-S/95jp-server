@@ -16,6 +16,7 @@
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../Tools/PvfLib.Tests/ArchiveFixture.cs" Link="SelfTests/ArchiveFixture.cs" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="../../Tools/ArchitectureCheck/ArchitectureCheck.csproj" OutputItemType="Analyzer" ReferenceOutputAssembly="false" Private="false" />
     <ProjectReference Include="../../Tools/PvfLib/PvfLib.csproj" />

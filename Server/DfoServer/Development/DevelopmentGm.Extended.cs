@@ -718,6 +718,9 @@ internal static partial class DevelopmentGm
 
     // GM 提交有界的完整成员清单；服务端仅逐件复验实际模板及套装归属，不建立全表检索索引。
     static ItemTemplate[] SetMembers(DevelopmentCatalog catalog, int index, byte job, byte branch, string? memberToken)
+        => SetMembers(catalog.Resources.Items, index, job, branch, memberToken);
+
+    static ItemTemplate[] SetMembers(ItemCatalog catalog, int index, byte job, byte branch, string? memberToken)
     {
         if (index <= 0 || memberToken is null || !memberToken.StartsWith("members:", StringComparison.Ordinal))
             throw new InvalidDataException("请使用新版 GM 提交明确的套装成员清单");
@@ -725,9 +728,9 @@ internal static partial class DevelopmentGm
         if (parts.Length is < 2 or > 20) throw new InvalidDataException("套装成员须为 2–20 件");
         int[] ids = parts.Select(value => (int)Number(value, int.MaxValue)).ToArray();
         if (ids.Distinct().Count() != ids.Length) throw new InvalidDataException("套装成员不可重复");
-        var templates = ids.Select(catalog.Resources.Items.Get).ToArray();
-        if (job >= 16 || templates.Any(template => !catalog.Resources.Items.ContainsEquipment(template.Id) ||
-            !template.PartSetIds.Contains(index) || (template.Jobs & (1 << job)) == 0 || !catalog.Resources.Items.AllowsEquipmentGrowType(template.Id, branch)) ||
+        var templates = ids.Select(catalog.Get).ToArray();
+        if (job >= 16 || templates.Any(template => !catalog.ContainsEquipment(template.Id) ||
+            !template.PartSetIds.Contains(index) || (template.Jobs & (1 << job)) == 0 || !catalog.AllowsEquipmentGrowType(template.Id, branch)) ||
             templates.Select(template => template.EquipmentSlot).Distinct().Count() != templates.Length)
             throw new InvalidDataException("套装成员、职业或部位与当前资源不符，整套未发放");
         return templates.OrderBy(template => template.EquipmentSlot).ToArray();

@@ -62,6 +62,9 @@ internal interface IGmWebData
     object? PromotionActivities() => null;
     object SetPromotionEnabled(GameWorld.Items.PromotionScope scope, long expectedRevision, bool enabled) =>
         throw new InvalidOperationException("礼包配置控制尚未装配");
+    Game.Mailbox.MailRewardReceipt DeliverMailReward(Game.Mailbox.MailRewardRequest request) => throw new InvalidOperationException("发奖请求服务未装配");
+    Game.Mailbox.MailRewardReceipt? ReadMailReward(string source, string requestId) => throw new InvalidOperationException("发奖请求服务未装配");
+    object ManageStructuredCharacter(string operation, string account, string name, int characterId, long value) => throw new InvalidOperationException("角色管理服务未装配");
     GmAudit Audit { get; }
 }
 
@@ -298,31 +301,8 @@ internal static partial class GmWebServer
     // 写操作：邮件发放、强制小退、钱包/等级/转职（后三者由开发 GM 的在线提交或租约路径执行）。
     static void MapWrites(WebApplication app, IGmWebData data)
     {
-        app.MapPost("/api/mail/item", (HttpContext http, MailItemBody b) =>
-        {
-            if (Invalid(b.Account, b.Name, b.Confirm) is { } bad) return bad;
-            if (b.ItemId <= 0 || b.Count is < 1 or > 99999 || b.Upgrade is < 0 or > 31 || b.Refine is < 0 or > 99 ||
-                b.Amp is not null && !Amplify.IsMatch(b.Amp) && b.Amp != "amp:0:0" || b.Ability is < 0 or > 65535) return Bad("物品参数无效");
-            if (b.ClearPeriod == true && b.Expire is not null) return Bad("期限不能同时改为不过期和指定时间");
-            if (b.Expire is < 1) return Bad("到期时间无效");
-            if (b.Quality is < 1 or > 100) return Bad("品级要填 1-100（100 = 最上级）");
-            return Run(http, data, "mail-item", b.Account, b.Name, $"account {b.Account} grant {b.Name} {b.ItemId} {b.Count} {b.Upgrade} {b.Refine} mail{(b.Amp is null ? "" : " " + b.Amp)}{(b.Unseal == true ? " seal:open" : "")}{(b.Ability is null ? "" : " ability:" + b.Ability)}{(b.Quality is null ? "" : " quality:" + b.Quality)}{(b.ClearPeriod == true ? " period:off" : "")}{(b.Expire is null ? "" : " expire:" + b.Expire)}", null);
-        });
-        app.MapPost("/api/mail/set", (HttpContext http, MailSetBody b) =>
-        {
-            if (Invalid(b.Account, b.Name, b.Confirm) is { } bad) return bad;
-            if (b.SetIndex <= 0 || b.Upgrade is < 0 or > 31 || b.Refine is < 0 or > 99 || !ValidSetMembers(b.Members)) return Bad("套装参数无效");
-            return Run(http, data, "mail-set", b.Account, b.Name, $"account {b.Account} set-grant {b.Name} {b.SetIndex} {b.Upgrade} {b.Refine} mail members:{string.Join(',', b.Members!)}", null);
-        });
-        app.MapPost("/api/mail/gold", (HttpContext http, MailGoldBody b) =>
-        {
-            if (Invalid(b.Account, b.Name, b.Confirm) is { } bad) return bad;
-            if (b.Gold is < 1 or > 2_000_000_000) return Bad("金币须在 1–2000000000");
-            string text = string.IsNullOrWhiteSpace(b.Text) ? "开发GM发放金币" : b.Text.Trim();
-            if (text.Length > 60 || text.Any(char.IsControl)) return Bad("邮件文字无效");
-            return Run(http, data, "mail-gold", b.Account, b.Name, $"mail-gold {b.Account} {b.Name} {b.Gold}", null,
-                () => data.DeliverGoldMail(b.Account, b.Name, (uint)b.Gold, text));
-        });
+        MapMailRewardOperations(app, data);
+        MapStructuredCommands(app, data);
         app.MapPost("/api/kick", async (HttpContext http, KickBody b) =>
         {
             if (string.IsNullOrEmpty(b.Account) || !Token.IsMatch(b.Account) || b.Name is not null && !Token.IsMatch(b.Name)) return Bad("账号或角色名无效");
@@ -509,9 +489,9 @@ internal static partial class GmWebServer
         };
     }
 
-    internal sealed record MailItemBody(string Account, string Name, int ItemId, int Count, int Upgrade, int Refine, string? Amp, bool? Confirm, bool? Unseal = null, int? Ability = null, bool? ClearPeriod = null, int? Expire = null, int? Quality = null);
-    internal sealed record MailSetBody(string Account, string Name, int SetIndex, int Upgrade, int Refine, bool? Confirm, int[]? Members = null);
-    internal sealed record MailGoldBody(string Account, string Name, long Gold, string? Text, bool? Confirm);
+    internal sealed record MailItemBody(string Account, string Name, int ItemId, int Count, int Upgrade, int Refine, string? Amp, bool? Confirm, bool? Unseal = null, int? Ability = null, bool? ClearPeriod = null, int? Expire = null, int? Quality = null, string? RequestId = null, int CharacterId = 0, string Source = "gm");
+    internal sealed record MailSetBody(string Account, string Name, int SetIndex, int Upgrade, int Refine, bool? Confirm, int[]? Members = null, string? RequestId = null, int CharacterId = 0, string Source = "gm");
+    internal sealed record MailGoldBody(string Account, string Name, long Gold, string? Text, bool? Confirm, string? RequestId = null, int CharacterId = 0, string Source = "gm");
     internal sealed record KickBody(string Account, string? Name, bool? Confirm);
     internal sealed record GoldBody(string Account, string Name, long Gold, bool? Confirm);
     internal sealed record CurrencyBody(string Account, string Name, string Key, string Op, long Amount, bool? Confirm);

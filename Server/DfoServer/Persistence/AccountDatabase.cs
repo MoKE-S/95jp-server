@@ -128,15 +128,21 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
             bool current = verifiedGame && business == GameSchema219.BusinessVersion && row.GetInt32(0) == GameSchema219.PhysicalRevision &&
                 row.GetString(4) == GameSchema219.MappingSha256;
             if (runtime && verifiedGame && business == GameSchema219.BusinessVersion &&
+                row.GetInt32(0) == GameSchema219.PreviousPhysicalRevision && row.GetString(4) == GameSchema219.PreviousMappingSha256)
+                throw new InvalidDataException("MariaDB 219/physical14 需停服后执行 upgrade-game-schema");
+            if (runtime && verifiedGame && business == GameSchema219.BusinessVersion &&
                 row.GetInt32(0) == GameSchema219.LegacyPhysicalRevision && row.GetString(4) == GameSchema219.LegacyMappingSha256)
                 throw new InvalidDataException("MariaDB 219/physical13 需停服后执行 upgrade-game-schema");
-            bool all = current || verifiedGame && business == 215 && row.GetInt32(0) == RemainingGameSchema.PhysicalRevision &&
+            bool previousGame = !runtime && verifiedGame && business == GameSchema219.BusinessVersion &&
+                row.GetInt32(0) == GameSchema219.PreviousPhysicalRevision && row.GetString(4) == GameSchema219.PreviousMappingSha256;
+            bool all = current || previousGame || verifiedGame && business == 215 && row.GetInt32(0) == RemainingGameSchema.PhysicalRevision &&
                 row.GetString(4) == RemainingGameSchema.MappingSha256;
             IsFullGameSchema = current;
             if (!(legacy || progress || state || learning || wallet || characterRead || characterWrite || growth || transfer || guild || all) || row.Read()) throw new InvalidDataException("MariaDB account schema mapping/phase is not supported");
             boundedAccountKeys = progress || state || learning || wallet || characterRead || characterWrite || growth || transfer || guild || all;
         }
         ValidateStructure(db);
+        if (IsFullGameSchema) MailRewardSchema.ValidateMaria(db);
     }
 
     void ValidateStructure(DbConnection db)

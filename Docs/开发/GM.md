@@ -16,6 +16,10 @@
 
 ## 独立工具管理接口
 
+邮件三条POST /api/mail/item、/api/mail/gold、/api/mail/set须携带requestId（非空GUID N格式）、source=gm、account/name/characterId与确认。游戏将规范化请求摘要、邮件和回执同事务提交；同号同内容返回原回执，同号异内容409。GET /api/mail/requests/{gm|cdk}/{requestId}查询；not-observed不证明在途请求不会提交，未知写不换新号重发。CDK使用CommitMailRewardInTransaction参加核销方现有事务，不另开连接或提交。
+
+窄HTTP入口为POST /api/notice、POST /api/{contract|gold-card|sync-skills}及GET/POST /api/lucky-professions。角色动作在离线owner内核角色ID；技能同步保持按当前分支重建双树语义。不开放任意开发命令。
+
 管理接口仅接受明确业务，写请求继续要求 `X-GM-Request: 1` 和 `confirm=true`，保留原 Host/Origin 校验与审计。工具不直接访问玩家数据库；写后使用实际提交回执，结果不明先读取，不自动重复发放或重放命令。
 
 | 接口 | 合同 |

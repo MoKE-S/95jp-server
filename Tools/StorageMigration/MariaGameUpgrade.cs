@@ -41,8 +41,9 @@ internal static class MariaGameUpgrade
             physical = row.GetInt32(0);
             mapping = row.GetString(4);
         }
+        bool old = physical == GameSchema219.PreviousPhysicalRevision && mapping == GameSchema219.PreviousMappingSha256;
         bool upgrade = physical == GameSchema219.LegacyPhysicalRevision && mapping == GameSchema219.LegacyMappingSha256;
-        if (!upgrade && (physical != GameSchema219.PhysicalRevision || mapping != GameSchema219.MappingSha256))
+        if (!old && !upgrade && (physical != GameSchema219.PhysicalRevision || mapping != GameSchema219.MappingSha256))
             throw new InvalidDataException("Unrecognized MariaDB game mapping");
 
         if (upgrade)
@@ -80,7 +81,10 @@ internal static class MariaGameUpgrade
             if (!row.Read() || row.GetInt32(0) != 1 || row.GetInt32(1) != 2 || row.GetInt32(2) != 1)
                 throw new InvalidDataException("Active quest acceptance index or length constraint differs from the 219 mapping");
 
-        if (upgrade)
+        command.CommandText = MailRewardSchema.MariaDdl;
+        command.ExecuteNonQuery();
+        MailRewardSchema.ValidateMaria(db);
+        if (upgrade || old)
         {
             command.CommandText = """
                 UPDATE __r95_account_schema SET physical_revision=@current,mapping_sha256=@mapping
@@ -96,6 +100,6 @@ internal static class MariaGameUpgrade
                 throw new InvalidDataException("MariaDB game metadata changed during upgrade");
         }
         Program.Print(new { State = "game_schema_verified", Schema = schema, BusinessVersion = GameSchema219.BusinessVersion,
-            GameSchema219.PhysicalRevision, GameSchema219.MappingSha256, Upgraded = upgrade });
+            GameSchema219.PhysicalRevision, GameSchema219.MappingSha256, Upgraded = upgrade || old });
     }
 }

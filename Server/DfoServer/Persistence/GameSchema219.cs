@@ -7,7 +7,8 @@ internal static class GameSchema219
 {
     internal const int BusinessVersion = 219;
     internal const int LegacyPhysicalRevision = 13;
-    internal const int PhysicalRevision = 14;
+    internal const int PreviousPhysicalRevision = 14;
+    internal const int PhysicalRevision = 15;
     internal const int BusinessTableCount = 269;
     internal const string DazzlementProgress = "character_dazzlement_tower_progress";
     internal const string ActiveQuests = "character_active_main_quests";
@@ -27,7 +28,7 @@ internal static class GameSchema219
 
     internal static IEnumerable<string> Tables => RemainingGameSchema.Tables
         .Select(ddl => ddl.StartsWith("CREATE TABLE " + ActiveQuests + "(", StringComparison.Ordinal) ? CreateActiveQuests : ddl)
-        .Concat(Sources.Select(row => row.Ddl));
+        .Concat(Sources.Select(row => row.Ddl)).Append(MailRewardSchema.MariaDdl);
 
     internal static readonly (string Name, string Sha, string Columns, int ForeignKeys, int Indexes, string Ddl)[] Sources =
     [
@@ -101,6 +102,7 @@ internal static class GameSchema219
     ];
 
     internal static string LegacyMappingSha256 => Fingerprint(RemainingGameSchema.MappingSha256 + "\n" + string.Join("\n", Sources.Select(row => row.Ddl)));
-    internal static string MappingSha256 => Fingerprint(LegacyMappingSha256 + "\n" + CreateActiveQuests);
+    internal static string PreviousMappingSha256 => Fingerprint(LegacyMappingSha256 + "\n" + CreateActiveQuests);
+    internal static string MappingSha256 => Fingerprint(PreviousMappingSha256 + "\n" + MailRewardSchema.MariaDdl);
     static string Fingerprint(string definition) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(definition)));
 }

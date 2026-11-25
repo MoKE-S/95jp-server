@@ -32,6 +32,13 @@ internal static partial class GmWebServerTests
             if (RejectAppearance) throw new InvalidOperationException("角色版本已变化");
             AppearanceWrites.Add(change);return new { change.Name, change.CharacterId, revision = change.Revision + 1, changed = true };
         }
+        internal readonly List<Game.Mailbox.MailRewardRequest> RewardWrites = [];
+        public Game.Mailbox.MailRewardReceipt DeliverMailReward(Game.Mailbox.MailRewardRequest request)
+        {
+            RewardWrites.Add(request);
+            return new(request.Source, request.RequestId, request.Account, request.Name, request.CharacterId,
+                request.Digest, [1], DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        }
         internal readonly List<Infrastructure.GmSocialChange> SocialWrites = [];
         public object ReadCharacterSocial(string account, string name) => new { account, name, characterId = 7, revision = 4, guild = new { id = 12, revision = 8 } };
         public object ManageCharacterSocial(Infrastructure.GmSocialChange change)
@@ -330,7 +337,7 @@ internal static partial class GmWebServerTests
             return await http.SendAsync(request);
         }
         int commands = data.Commands.Count;
-        var item = new { account = "acct", name = "Hero", itemId = 100, count = 2, upgrade = 3, refine = 4, confirm = true };
+        var item = new { account = "acct", name = "Hero", characterId = 7, requestId = Guid.NewGuid().ToString("N"), itemId = 100, count = 2, upgrade = 3, refine = 4, confirm = true };
         TestCheck.That((await Post("/api/mail/item", item, header: false)).StatusCode == HttpStatusCode.Forbidden, "写接口缺少 X-GM-Request 被拒绝");
         TestCheck.That((await Post("/api/mail/item", item, origin: "http://evil.example")).StatusCode == HttpStatusCode.Forbidden, "写接口跨站 Origin 被拒绝");
         TestCheck.That((await Post("/api/mail/item", new { account = "acct", name = "Hero", itemId = 100, count = 2, upgrade = 3, refine = 4 })).StatusCode == HttpStatusCode.BadRequest
@@ -340,11 +347,11 @@ internal static partial class GmWebServerTests
             && (await Post("/api/mail/item", new { account = "acct", name = "Hero", itemId = 1, count = 1, upgrade = 0, refine = 0, amp = "amp:9:1", confirm = true })).StatusCode == HttpStatusCode.BadRequest
             && data.Commands.Count == commands, "非法物品参数、含空白名称、非法增幅都不执行");
         var sent = await Post("/api/mail/item", item, origin: $"http://127.0.0.1:{port}");
-        TestCheck.That(sent.IsSuccessStatusCode && data.Commands.Contains("account acct grant Hero 100 2 3 4 mail"), "邮件发放物品转成 grant ... mail");
-        var set = await Post("/api/mail/set", new { account = "acct", name = "Hero", setIndex = 5, upgrade = 0, refine = 0, members = new[] { 100, 101 }, confirm = true });
-        TestCheck.That(set.IsSuccessStatusCode && data.Commands.Contains("account acct set-grant Hero 5 0 0 mail members:100,101"), "邮件发放套装转成 set-grant ... mail");
-        var gold = await Post("/api/mail/gold", new { account = "acct", name = "Hero", gold = 5000, text = "补偿", confirm = true });
-        TestCheck.That(gold.IsSuccessStatusCode && data.Gold.SequenceEqual(["acct/Hero/5000/补偿"]), "金币邮件走 DeliverGoldMail");
+        TestCheck.That(sent.IsSuccessStatusCode && data.RewardWrites.Single().Kind == "item" && data.RewardWrites.Single().ItemId == 100, "邮件发放物品进入带身份的请求用例");
+        var set = await Post("/api/mail/set", new { account = "acct", name = "Hero", characterId = 7, requestId = Guid.NewGuid().ToString("N"), setIndex = 5, upgrade = 0, refine = 0, members = new[] { 100, 101 }, confirm = true });
+        TestCheck.That(set.IsSuccessStatusCode && data.RewardWrites.Last().Members!.SequenceEqual(new[] {100,101}), "邮件套装携明确成员进入请求用例");
+        var gold = await Post("/api/mail/gold", new { account = "acct", name = "Hero", characterId = 7, requestId = Guid.NewGuid().ToString("N"), gold = 5000, text = "补偿", confirm = true });
+        TestCheck.That(gold.IsSuccessStatusCode && data.RewardWrites.Last().Gold == 5000 && data.RewardWrites.Last().Text == "补偿", "金币邮件走统一请求用例");
         TestCheck.That((await Post("/api/mail/gold", new { account = "acct", name = "Hero", gold = 0, confirm = true })).StatusCode == HttpStatusCode.BadRequest
             && (await Post("/api/mail/gold", new { account = "acct", name = "Hero", gold = 2_000_000_001L, confirm = true })).StatusCode == HttpStatusCode.BadRequest, "金币范围校验");
         TestCheck.That((await http.GetAsync("/api/characters/acct/Hero/set/100")).StatusCode == HttpStatusCode.BadRequest &&

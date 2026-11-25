@@ -1212,7 +1212,10 @@ internal static class ServerRuntime
                 new GmSocialManagement(repository, repository, owners, guildNpcCatalog, marriageCatalog, itemResources.Items, guildManagement.Publish),
                 raidStartConfiguration, new GmAppearanceManagement(repository, owners, itemResources.Items, itemResources.Skins, itemResources.GoldLimits, itemResources.EpicPieces),
                 new GmInventoryManagement(repository, owners, online,
-                    new InventoryService(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock), mailbox)), stop, capture, options,
+                    new InventoryService(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock), mailbox),
+                new Game.Mailbox.MailRewardService(repository, mailbox, request =>
+                    DevelopmentGm.PrepareMailReward(request, mailbox, itemResources.Items, itemResources.GoldLimits, (clock ?? TimeProvider.System).GetUtcNow())),
+                new GmStructuredCharacterManagement(repository, owners, progress, clock ?? TimeProvider.System).Write), stop, capture, options,
                 available => { rechargeWebAvailable = available; webReady.TrySetResult(); },
                 error => log.Write("client_web_failed", new { Address = options.ListenAddress, Port = options.RechargeWebPort,
                     Reason = error.GetType().Name, error.Message, Continuing = "Game listeners remain enabled" }),

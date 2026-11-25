@@ -17,6 +17,7 @@ internal enum ServerCommandKind
     InspectPreparation,
     SelfTest,
     SelfTestCore,
+    GmMailRewardTest,
     AccountStorageTest,
     CharacterDirectoryTest,
     CharacterProgressTest,
@@ -164,6 +165,8 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
             if (args.Length > 2 || args.Length == 2 && string.IsNullOrWhiteSpace(args[1])) throw new InvalidDataException("用法：DfoServer --selftest-guild-storage [私有JSON]");
             return new(ServerCommandKind.GuildStorageTest, args[1..]);
         }
+        if (args.Length == 2 && args[0] == "--selftest-gm-mail-rewards")
+            return new(ServerCommandKind.GmMailRewardTest, args[1..]);
         if (args.Length != 0 && args[0] == "--selftest-character-transfer")
         {
             if (args.Length > 2 || args.Length == 2 && string.IsNullOrWhiteSpace(args[1])) throw new InvalidDataException("用法：DfoServer --selftest-character-transfer [私有JSON]");
