@@ -87,15 +87,58 @@ internal sealed class ServerDatabaseSelection(AccountDatabase database, RuntimeD
     public void Dispose() => writerLease?.Dispose();
 }
 
-internal sealed class MariaDbRuntimeWriterLease(MySqlConnection connection, Action invalidate) : IDisposable
+internal sealed class MariaDbRuntimeWriterLease : IDisposable
 {
+    static readonly TimeSpan DefaultKeepAliveInterval = TimeSpan.FromSeconds(90);
+    readonly MySqlConnection connection;
+    readonly Action invalidate;
+    readonly TimeSpan keepAliveInterval;
+    readonly object gate = new();
+    readonly Timer timer;
     bool disposed;
+
+    internal MariaDbRuntimeWriterLease(MySqlConnection connection, Action invalidate, TimeSpan? keepAliveInterval)
+    {
+        this.connection = connection;
+        this.invalidate = invalidate;
+        this.keepAliveInterval = keepAliveInterval ?? DefaultKeepAliveInterval;
+        timer = new Timer(KeepAlive, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+        timer.Change(this.keepAliveInterval, Timeout.InfiniteTimeSpan);
+    }
+
+    void KeepAlive(object? state)
+    {
+        lock (gate)
+        {
+            if (disposed) return;
+            try
+            {
+                using var command = connection.CreateCommand();
+                command.CommandText = "SELECT 1";
+                _ = command.ExecuteScalar();
+            }
+            catch (Exception error) when (error is MySqlException or InvalidOperationException)
+            {
+                // 关停保活并使原写入身份失效。启动路径才有资格获取新租约。
+                invalidate();
+                Console.Error.WriteLine("MariaDB writer lease keepalive failed. Restart the game server to acquire a new lease.");
+                return;
+            }
+            // 一次只排队一次，关停时序与连接释放共用同一把锁。
+            timer.Change(keepAliveInterval, Timeout.InfiniteTimeSpan);
+        }
+    }
+
     public void Dispose()
     {
-        if (disposed) return;
-        disposed = true;
-        invalidate();
-        // 非池化连接关闭时同时释放 schema 锁与本次实例身份锁。
-        connection.Dispose();
+        lock (gate)
+        {
+            if (disposed) return;
+            disposed = true;
+            timer.Dispose();
+            invalidate();
+            // 非池化连接关闭时同时释放 schema 锁与本次实例身份锁。
+            connection.Dispose();
+        }
     }
 }

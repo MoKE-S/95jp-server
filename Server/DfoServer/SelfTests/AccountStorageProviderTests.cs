@@ -53,7 +53,10 @@ internal static class AccountStorageProviderTests
             Execute(admin, "GRANT SELECT,INSERT,UPDATE ON " + schema + ".accounts TO '" + user + "'@'%'");
             Execute(admin, "GRANT SELECT ON " + schema + ".__r95_account_schema TO '" + user + "'@'%'");
             if (new MariaDbAccountDatabase(settings.ConnectionString).IsFullGameSchema)
+            {
                 Execute(admin, "GRANT SELECT ON " + schema + ".__r95_runtime_writer TO '" + user + "'@'%'");
+                Execute(admin, "GRANT SELECT ON " + schema + ".retired_accounts TO '" + user + "'@'%'");
+            }
             settings.UserID = user; settings.Password = password;
             try
             {
@@ -75,6 +78,7 @@ internal static class AccountStorageProviderTests
                 }
                 if (database.IsFullGameSchema)
                 {
+                    await VerifyRuntimeWriterKeepAliveAsync(admin, settings.ConnectionString, settings.Database);
                     string runtimeRoot = Path.Combine(Path.GetTempPath(), "runtime-provider-maria-" + Guid.NewGuid().ToString("N"));
                     Directory.CreateDirectory(runtimeRoot);
                     try
@@ -187,6 +191,49 @@ internal static class AccountStorageProviderTests
         Console.WriteLine(JsonSerializer.Serialize(new { State = "account_storage_passed", Provider = configPath is null ? "SQLite" : "MariaDB",
             Assertions = TestCheck.Count - before, Milliseconds = (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds,
             RuntimeGameProviderSelected = false }));
+    }
+
+    static async Task VerifyRuntimeWriterKeepAliveAsync(MySqlConnection admin, string connectionString, string schema)
+    {
+        using var owner = admin.CreateCommand();
+        owner.CommandText = "SELECT IS_USED_LOCK(@name)";
+        owner.Parameters.AddWithValue("@name", MariaDbAccountDatabase.RuntimeWriterLockName(schema));
+        var noKeepAlive = new MariaDbAccountDatabase(connectionString, runtime: true);
+        using (noKeepAlive.AcquireRuntimeWriterLease(sessionWaitTimeoutSeconds: 3))
+        {
+            TestCheck.That(owner.ExecuteScalar() is not DBNull, "无短间隔保活的对照连接先持有租约");
+            await Task.Delay(TimeSpan.FromSeconds(5));
+            TestCheck.That(owner.ExecuteScalar() is DBNull, "三秒空闲超时会释放无保活租约");
+        }
+
+        var database = new MariaDbAccountDatabase(connectionString, runtime: true);
+        using (database.AcquireRuntimeWriterLease(TimeSpan.FromSeconds(1), sessionWaitTimeoutSeconds: 3))
+        {
+            long session = Convert.ToInt64(owner.ExecuteScalar());
+            TestCheck.That(session > 0 && session != admin.ServerThread, "三秒空闲超时夹具绑定原专用连接");
+            await Task.Delay(TimeSpan.FromSeconds(8));
+            TestCheck.That(Convert.ToInt64(owner.ExecuteScalar()) == session, "八秒后仍由原 MariaDB 连接持有命名锁");
+            var repository = new AuthenticationRepository(database);
+            var service = new AuthenticationService(repository, 100000);
+            string account = "writer" + Guid.NewGuid().ToString("N")[..12];
+            service.Create(account, "fixture-password");
+            TestCheck.That(repository.Find(account) is not null, "跨超时窗口后 BeginWrite 可提交真实数据并回读");
+
+            Execute(admin, "KILL CONNECTION " + session.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            await Task.Delay(TimeSpan.FromSeconds(3));
+            TestCheck.That(owner.ExecuteScalar() is DBNull, "强制断线后跨多次保活机会仍无持锁者");
+            using var work = database.Open();
+            TestCheck.Reject<InvalidOperationException>(() => { using var rejected = database.BeginWrite(work, "DeadLease"); },
+                "断线后旧实例仍然拒绝 BeginWrite");
+            var successor = new MariaDbAccountDatabase(connectionString, runtime: true);
+            using var next = successor.AcquireRuntimeWriterLease();
+            long successorSession = Convert.ToInt64(owner.ExecuteScalar());
+            TestCheck.That(successorSession > 0 && successorSession != session, "显式新实例可以取得独立租约");
+            TestCheck.Reject<InvalidOperationException>(() => { using var rejected = database.BeginWrite(work, "ReplacedLease"); },
+                "新实例取锁后旧实例仍拒绝 BeginWrite");
+        }
+        TestCheck.That(owner.ExecuteScalar() is DBNull, "释放保活租约后无持锁连接");
+        Console.WriteLine("PASS MariaDB writer keepalive: idle timeout 3s, heartbeat 1s, same session after 8s, write committed, KILL fenced");
     }
 
     static void RuntimeConfigurationContract()

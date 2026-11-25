@@ -226,13 +226,20 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
             throw new InvalidDataException("MariaDB运行实例锁行缺失");
     }
 
-    internal IDisposable AcquireRuntimeWriterLease()
+    internal IDisposable AcquireRuntimeWriterLease(TimeSpan? keepAliveInterval = null, int? sessionWaitTimeoutSeconds = null)
     {
         var connection = (MySqlConnection)Open();
         string name = RuntimeWriterLockName(Schema);
         try
         {
             using var command = connection.CreateCommand();
+            if (sessionWaitTimeoutSeconds is { } timeout)
+            {
+                command.CommandText = "SET SESSION wait_timeout = @seconds";
+                command.Parameters.AddWithValue("@seconds", timeout);
+                command.ExecuteNonQuery();
+                command.Parameters.Clear();
+            }
             command.CommandText = "SELECT GET_LOCK(@name,0)";
             command.Parameters.AddWithValue("@name", name);
             // Each running game process must be the sole writer for this schema. A busy lock refuses
@@ -259,7 +266,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
                     throw new InvalidOperationException("MariaDB运行实例身份获取失败");
                 Volatile.Write(ref runtimeWriterToken, token);
             }
-            return new MariaDbRuntimeWriterLease(connection, () => Volatile.Write(ref runtimeWriterToken, null));
+            return new MariaDbRuntimeWriterLease(connection, () => Volatile.Write(ref runtimeWriterToken, null), keepAliveInterval);
         }
         catch (MySqlException error)
         {
