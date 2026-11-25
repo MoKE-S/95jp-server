@@ -8,6 +8,7 @@ namespace DfoServer.Game.Dungeons;
 internal sealed record FormalDungeonReceipt(Character Character, long Generation, long SelectionEpoch,
     DungeonEntryPlan Entry, DungeonRunSnapshot Snapshot, DungeonMonsterPlan Monsters, uint MapSeed)
 {
+    public DfoServer.Game.Skills.DungeonSkillSwitchInput? SkillSwitchInput { get; init; }
     // 房间加载前的身份在本次访问内保持不变；业务Epoch仍随加载、死亡等提交推进。
     public DungeonRunIdentity? RoomLoadingIdentity { get; init; }
     public DungeonPracticeTransition? Practice { get; init; }

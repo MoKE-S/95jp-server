@@ -741,7 +741,8 @@ internal sealed partial class GameSession
         }
         else if (expected.Entry.Hope is { } hope)
         {
-            hopeRetry = DrawOperationHopeAdmission(expected.Character, hope.Catalog, dungeons, original.Draw, null);
+            hopeRetry = DrawOperationHopeAdmission(expected.Character, hope.Catalog, dungeons, original.Draw, null,
+                replaceAcceptance: true);
             if (hopeRetry is null)
             {
                 LastFormalDungeonRejection = "operation-hope-retry-admission";

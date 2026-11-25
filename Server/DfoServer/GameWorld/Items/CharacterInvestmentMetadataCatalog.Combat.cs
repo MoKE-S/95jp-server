@@ -11,8 +11,20 @@ internal sealed record CombatEffectRow(string Stat, string Mode, string Element,
     public bool Standing { get; init; }
     public bool RevisedOnly { get; init; }
     public bool ExcludedFromRework { get; init; }
+    public int? HighestElementWhiteGroup { get; init; }
+    public int WhiteSelector { get; init; } = -1;
     public int? MinimumUpgrade { get; init; }
     public int MaximumUpgrade { get; init; }
+
+    public bool StaticAttribute => Mode is "+" or "%" && Stat is "physical attack" or "magical attack" or
+        "equipment physical attack" or "equipment magical attack" or "separate attack" or "physical critical hit" or
+        "magical critical hit" or "all elemental attack" or "fire attack" or "water attack" or "dark attack" or
+        "light attack" or "unique increase damage" or "add increase damage" or "unique increase critical damage" or
+        "add increase critical damage" or "all attack bonus rate" or "skill attack bonus rate" or "add absolute damage buff";
+
+    public bool AppliesToStaticScore(int upgrade) => !ExcludedFromRework &&
+        (MinimumUpgrade is not { } minimum || upgrade >= minimum && upgrade <= MaximumUpgrade) &&
+        (!Conditional || Standing || MinimumUpgrade is not null || StaticAttribute && Value > 0);
 
     public bool AppliesToStandingScore(int upgrade) => !ExcludedFromRework &&
         (!Conditional || Standing || MinimumUpgrade is { } minimum && upgrade >= minimum && upgrade <= MaximumUpgrade);
@@ -127,17 +139,47 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
                 previous = null;
                 continue;
             }
-            if (section.Name == "then" && previous is { IsBlock: true } condition &&
-                StandingCondition(condition, section, out int? minimum, out int maximum))
+            if (section.Name == "then" && previous is { IsBlock: true } condition)
             {
                 int start = rows.Count;
                 Collect(section, rows, root, conditional);
+                bool highest = HighestElementWhiteCondition(condition, section, out int group);
+                bool standing = StandingCondition(condition, section, out int? minimum, out int maximum);
                 for (int at = start; at < rows.Count; at++)
-                    rows[at] = rows[at] with { Standing = minimum is null, MinimumUpgrade = minimum, MaximumUpgrade = maximum };
+                    if (highest) rows[at] = rows[at] with { Standing = true, HighestElementWhiteGroup = group };
+                    else if (standing) rows[at] = rows[at] with { Standing = minimum is null, MinimumUpgrade = minimum, MaximumUpgrade = maximum };
             }
             else Collect(section, rows, root, conditional);
             previous = section.Name == "if" && !conditional ? section : null;
         }
+    }
+
+    bool HighestElementWhiteCondition(PvfTokenSection condition, PvfTokenSection action, out int group)
+    {
+        group = 0;
+        if (!condition.IsBlock || !action.IsBlock || !condition.Values.IsEmpty || !action.Values.IsEmpty ||
+            condition.Children.Length != 2 || action.Children.Length != 3) return false;
+        var times = condition.Children.Where(row => row.Name == "time").ToArray();
+        var compares = condition.Children.Where(row => row.Name == "compare stat").ToArray();
+        if (times is not [var time] || compares is not [var compare] || time.IsBlock || !time.Children.IsEmpty ||
+            time.Values.Length != 3 || Number(time.Values[0]) is not (> 0 and <= 5000) || Number(time.Values[1]) != 1 ||
+            Number(time.Values[2]) != 0 && Number(time.Values[2]) != Number(time.Values[0]) ||
+            !compare.IsBlock || !compare.Values.IsEmpty || compare.Children is not [var targetStat] ||
+            targetStat.Name != "compare target stat" || targetStat.IsBlock || !targetStat.Children.IsEmpty ||
+            targetStat.Values.Length != 2 || Text(targetStat.Values[1]) != "maximum") return false;
+        string? element = Text(targetStat.Values[0]) switch
+        { "fire attack" => "fire", "water attack" => "water", "light attack" => "light", "dark attack" => "dark", _ => null };
+        var targets = action.Children.Where(row => row.Name == "target").ToArray();
+        var durations = action.Children.Where(row => row.Name == "equipment duration").ToArray();
+        var whites = action.Children.Where(row => row.Name == "add absolute damage buff").ToArray();
+        if (element is null || targets is not [var target] || durations is not [var duration] || whites is not [var white] ||
+            target.IsBlock || !target.Children.IsEmpty || target.Values.Length != 2 || Text(target.Values[0]) != "myself" ||
+            Number(target.Values[1]) != -1 || duration.IsBlock || !duration.Children.IsEmpty || duration.Values.Length != 1 ||
+            Number(duration.Values[0]) is not { } seconds || seconds != 0 && seconds < Number(time.Values[0]) ||
+            white.IsBlock || !white.Children.IsEmpty || white.Values.Length != 4 || white.Values[0].Type != 0 ||
+            Text(white.Values[1]) != element || Text(white.Values[2]) != "%" || Number(white.Values[3]) is not > 0) return false;
+        group = white.Values[0].Value;
+        return true;
     }
 
     bool StandingCondition(PvfTokenSection condition, PvfTokenSection action, out int? minimum, out int maximum)
@@ -212,6 +254,11 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
                 if (row.IsBlock || row.Values.Length != 1) throw Invalid();
                 rows.Add(new(row.Name[4..], "+", "", Amount(0), conditional) { RevisedOnly = true });
                 return;
+            case "add physical attack" or "add magical attack" or "add separate attack" or
+                "add equipment physical attack" or "add equipment magical attack" when root:
+                if (row.IsBlock || row.Values.IsEmpty || row.Values.Any(token => Number(token) is null)) throw Invalid();
+                rows.Add(new(row.Name[4..], "+", "", Amount(0), conditional) { RevisedOnly = true });
+                return;
             case var name when root && RootStats.Contains(name):
                 if (row.IsBlock || row.Values.IsEmpty) throw Invalid();
                 // 根属性允许资源中的数值向量，但不能越过坏字段寻找后续数值。
@@ -239,7 +286,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
                 double white = Amount(3);
                 // 合法的 + 为固定追加伤害，不属于百分比白字乘区；仍验证结构与数值。
                 if (Text(row.Values[2]) == "%")
-                    rows.Add(new(row.Name, "%", Text(row.Values[1])!, white, conditional));
+                    rows.Add(new(row.Name, "%", Text(row.Values[1])!, white, conditional) { WhiteSelector = row.Values[0].Value });
                 break;
         }
         CollectRows(row.Children, rows, root: false, conditional);

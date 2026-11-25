@@ -37,7 +37,8 @@ internal sealed partial class CharacterRepository
     {
         if (epicCollection is not { } catalog || plan.Reason is "gm_character_copy" or "gm_character_copy_references")
             return result;
-        var ids = written.Where(item => item.Position.List == InventoryListType.Main && item.Core.Kind == ItemKind.Equipment &&
+        var ids = written.Where(item => item.Position.List is InventoryListType.Main or InventoryListType.Equipment or
+                InventoryListType.PersonalCargo or InventoryListType.AccountCargo && item.Core.Kind == ItemKind.Equipment && !item.Core.IsRental &&
                 plan.BeforeIndex.FindUid(item.Uid)?.Core.ItemId != item.Core.ItemId)
             .Select(item => catalog.Resolve(item.Core.ItemId)).Where(id => id != 0 && !result.EpicCollection.Contains(id))
             .Distinct().ToArray();
@@ -67,15 +68,23 @@ internal sealed partial class CharacterRepository
         using var query = db.CreateCommand();
         query.Transaction = tx;
         string metadataKey = db is SqliteConnection ? "key" : "`key`";
-        query.CommandText = $"SELECT value FROM schema_metadata WHERE {metadataKey}='epic_collection_opening_v1'";
+        string openingKey = "epic_collection_opening_v2:" + catalog.OpeningRevision;
+        query.CommandText = $"SELECT value FROM schema_metadata WHERE {metadataKey}=@opening";
+        DirectoryBind(query, "@opening", openingKey);
         if (query.ExecuteScalar() is not null) return 0;
         string changed = db is SqliteConnection
             ? "(item_uid_before IS NOT item_uid_after OR item_id_before IS NOT item_id_after)"
             : "(NOT (item_uid_before <=> item_uid_after) OR NOT (item_id_before <=> item_id_after))";
+        string rental = db is SqliteConnection
+            ? "coalesce(json_extract(owned.item_core,'$.IsRental'),0)<>0"
+            : "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(owned.item_core,'$.IsRental')),'0') NOT IN ('false','0')";
+        query.Parameters.Clear();
         query.CommandText = $"""
-            SELECT account,item_id_after,created_at FROM inventory_audit_log
+            SELECT account,item_id_after,created_at FROM inventory_audit_log a
             WHERE list_type=0 AND item_kind_after=1 AND item_uid_after>0
               AND {changed}
+              AND NOT EXISTS (SELECT 1 FROM character_inventory_items owned
+                  WHERE owned.item_uid=a.item_uid_after AND owned.account=a.account AND {rental})
               AND action_name IN (
                 'reward_grant','reward_grant_core','dungeon_direct_pickup','dungeon_card_reward',
                 'raid_reward','clear_reward','special_dungeon_clear_reward','boss_rush_reward',
@@ -115,7 +124,8 @@ internal sealed partial class CharacterRepository
             insert.Parameters["@acquired"].Value = acquired;
             imported += insert.ExecuteNonQuery();
         }
-        query.CommandText = $"INSERT INTO schema_metadata({metadataKey},value) VALUES('epic_collection_opening_v1','complete')";
+        query.CommandText = $"INSERT INTO schema_metadata({metadataKey},value) VALUES(@opening,'complete')";
+        DirectoryBind(query, "@opening", openingKey);
         query.ExecuteNonQuery();
         tx.Commit();
         return imported;
@@ -130,23 +140,28 @@ internal sealed partial class CharacterRepository
         using var query = db.CreateCommand();
         query.Transaction = tx;
         string metadataKey = db is SqliteConnection ? "key" : "`key`";
-        query.CommandText = $"SELECT value FROM schema_metadata WHERE {metadataKey}='epic_collection_warehouse_opening_v1'";
+        string openingKey = "epic_collection_owned_opening_v2:" + catalog.OpeningRevision;
+        query.CommandText = $"SELECT value FROM schema_metadata WHERE {metadataKey}=@opening";
+        DirectoryBind(query, "@opening", openingKey);
         if (query.ExecuteScalar() is not null) return 0;
 
         string sameOwner = db is SqliteConnection ? "IS" : "<=>";
         string isNotRental = db is SqliteConnection
             ? "coalesce(json_extract(i.item_core,'$.IsRental'),0)=0"
             : "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(i.item_core,'$.IsRental')),'0') IN ('false','0')";
+        query.Parameters.Clear();
         query.CommandText = $"""
             SELECT s.account,json_extract(i.item_core,'$.ItemId')
             FROM character_inventory_slots s
             JOIN character_inventory_items i ON i.item_uid=s.item_uid AND i.account=s.account
                 AND i.character_id {sameOwner} s.character_id
-            WHERE s.list_type IN (@personal,@warehouse)
+            WHERE s.list_type IN (@main,@equipmentList,@personal,@warehouse)
                 AND json_extract(i.item_core,'$.Kind')=@equipment
                 AND {isNotRental}
             """;
         DirectoryBind(query, "@personal", (int)InventoryListType.PersonalCargo);
+        DirectoryBind(query, "@main", (int)InventoryListType.Main);
+        DirectoryBind(query, "@equipmentList", (int)InventoryListType.Equipment);
         DirectoryBind(query, "@warehouse", (int)InventoryListType.AccountCargo);
         DirectoryBind(query, "@equipment", (int)ItemKind.Equipment);
         var warehouseEntries = new HashSet<(string Account, int Item)>();
@@ -174,7 +189,8 @@ internal sealed partial class CharacterRepository
             imported += insert.ExecuteNonQuery();
         }
         query.Parameters.Clear();
-        query.CommandText = $"INSERT INTO schema_metadata({metadataKey},value) VALUES('epic_collection_warehouse_opening_v1','complete')";
+        query.CommandText = $"INSERT INTO schema_metadata({metadataKey},value) VALUES(@opening,'complete')";
+        DirectoryBind(query, "@opening", openingKey);
         query.ExecuteNonQuery();
         tx.Commit();
         return imported;

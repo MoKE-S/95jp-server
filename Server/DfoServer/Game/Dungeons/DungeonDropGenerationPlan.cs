@@ -2,6 +2,8 @@ using System.Collections.Immutable;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Items;
 
+using DfoServer.Game.Inventory.Models;
+
 namespace DfoServer.Game.Dungeons;
 
 // 正式生产者显式登记适用策略；材料、固定指定物及活动保证奖励默认不接装备掉率。
@@ -379,7 +381,7 @@ internal sealed class DungeonDropGenerationPlan
                 ExcludeLowMaterials && template is { Kind: ItemKind.Material, Rarity: 0 or 1 })
                 continue;
             // 保留原池权重：过期活动物品命中只冻结为空，不重抽、不续期，也不阻断其它奖励及死亡提交。
-            int expiresAt = template.Expiration.Resolve(now);
+            int expiresAt = template.Expiration.Resolve(now, stackable: ItemCore.IsStackableKind(template.Kind));
             if (expiresAt > 0 && expiresAt <= now.ToUnixTimeSeconds())
                 continue;
             if (trial.ItemCounts is { } counts) count = counts[template.Id];
@@ -387,7 +389,7 @@ internal sealed class DungeonDropGenerationPlan
             if (template is { Kind: GameWorld.Items.ItemKind.Equipment, Rarity: 4 } && trial.EpicReplacementItems is { } replacement)
             {
                 template = replacement.Select(Sample(replacement.TotalWeight));
-                expiresAt = template.Expiration.Resolve(now);
+                expiresAt = template.Expiration.Resolve(now, stackable: ItemCore.IsStackableKind(template.Kind));
                 if (expiresAt > 0 && expiresAt <= now.ToUnixTimeSeconds())
                     continue;
             }

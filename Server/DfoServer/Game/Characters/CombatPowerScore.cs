@@ -35,7 +35,7 @@ internal static class CombatPowerScore
     // 段位：武炼及以下取公开资料中的单职业样本档（阿修罗，2017），极尊/绝世/斗皇取95版本统一门槛（2018测试服报道）。
     public static readonly ImmutableArray<string> GradeNames = ["探索", "开拓", "无畏", "征服", "战绝", "英杰", "武炼", "极尊", "绝世", "斗皇"];
     public static readonly ImmutableArray<int> GradeThresholds = [0, 3500, 9000, 23000, 40000, 65000, 85000, 500000, 750000, 1200000];
-    static readonly ImmutableArray<int> ReworkGradeThresholds = [0, 3100, 8100, 23000, 52000, 65000, 130000, 180000, 280000, 380000];
+    static readonly ImmutableArray<int> ReworkGradeThresholds = [0, 3100, 8100, 23000, 52000, 65000, 130000, 1000000, 1800000, 2700000];
     // 装备自身分（百分点×100），按 PVF rarity：普通/高级/稀有/神器/史诗/勇者/传说。
     static readonly int[] RarityBp = [0, 50, 100, 150, 250, 150, 200];
     const int UpgradeBp = 10;        // 每级强化/增幅 +0.1%
@@ -69,6 +69,8 @@ internal static class CombatPowerScore
         double skillAttack = 1;
         double strengthRate = 0, intelligenceRate = 0, physicalRate = 0, magicalRate = 0, separateRate = 0;
         var whiteRows = new List<(string Element, double Value)>();
+        var highestWhiteGroups = new List<List<(string Element, double Value)>>();
+        var conditionalWhiteGroups = new List<List<(string Element, double Value)>>();
         bool reworked = rework is not null;
         int equipmentPoints = 0, avatarPoints = 0, talismanPoints = 0, runePoints = 0;
         var talismanSockets = new Dictionary<short, TalismanSocketColors>();
@@ -77,8 +79,14 @@ internal static class CombatPowerScore
         void Apply(IEnumerable<CombatEffectRow> rows, bool epicBead = false, int upgrade = 0)
         {
             if (epicBead) rows = rows.Where(row => row.Mode == "%" && row.Value > 0);
-            // 旧版归并条件阶梯，新版只纳入可判定为常驻的词条。
-            var effective = reworked ? rows.Where(row => row.AppliesToStandingScore(upgrade)) :
+            var highest = new Dictionary<int, List<(string Element, double Value)>>();
+            var conditionalWhite = new Dictionary<int, List<(string Element, double Value)>>();
+            var staticRows = rows.Where(row => row.AppliesToStaticScore(upgrade)).ToArray();
+            var effective = reworked ? staticRows.Where(row => !row.Conditional || row.Standing ||
+                    row.HighestElementWhiteGroup is not null || row.Stat == "add absolute damage buff")
+                .Concat(staticRows.Where(row => row.Conditional && !row.Standing && row.HighestElementWhiteGroup is null &&
+                    row.Stat != "add absolute damage buff").GroupBy(row => (row.Stat, row.Mode, row.Element))
+                    .Select(group => group.MaxBy(row => row.Value)!)) :
                 rows.Where(r => !r.Conditional && !r.RevisedOnly).Concat(rows.Where(r => r.Conditional && !r.RevisedOnly)
                 .GroupBy(r => (r.Stat, r.Mode, r.Element)).Select(g => g.MaxBy(r => r.Value)!));
             foreach (var row in effective)
@@ -108,9 +116,24 @@ internal static class CombatPowerScore
                     case "add increase critical damage": critAdd += value; break;
                     case "all attack bonus rate" when mode == "%": allAttack += value; break;
                     case "skill attack bonus rate" when mode == "%": skillAttack *= 1 + value / 100d; break;
-                    case "add absolute damage buff": whiteRows.Add((elem, value)); break;
+                    case "add absolute damage buff":
+                        if (reworked && row.HighestElementWhiteGroup is { } group)
+                        {
+                            if (!highest.TryGetValue(group, out var options)) highest.Add(group, options = []);
+                            options.Add((elem, value));
+                        }
+                        else if (reworked && row.Conditional && !row.Standing)
+                        {
+                            if (!conditionalWhite.TryGetValue(row.WhiteSelector, out var options))
+                                conditionalWhite.Add(row.WhiteSelector, options = []);
+                            options.Add((elem, value));
+                        }
+                        else whiteRows.Add((elem, value));
+                        break;
                 }
             }
+            highestWhiteGroups.AddRange(highest.Values);
+            conditionalWhiteGroups.AddRange(conditionalWhite.Values);
         }
 
         var setPieces = new Dictionary<int, int>();
@@ -178,7 +201,7 @@ internal static class CombatPowerScore
                 try
                 {
                     cardEffects = enchant(core.EnchantCardId, core.EnchantUpgrade);
-                    if (!epicBead) Apply(cardEffects);
+                    if (!epicBead || reworked) Apply(cardEffects, upgrade: core.Upgrade);
                 }
                 catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or FileNotFoundException or FormatException or OverflowException)
                 { partial = true; notes.Add(source + "/enchant_unavailable"); }
@@ -187,8 +210,16 @@ internal static class CombatPowerScore
             try
             {
                 var equipmentEffects = effects(bead.EquipmentId);
-                var keys = equipmentEffects.Where(row => !reworked || row.AppliesToStandingScore(core.Upgrade)).Select(EffectKey).ToHashSet();
-                Apply(equipmentEffects.Concat(cardEffects.Where(row => !keys.Contains(EffectKey(row)))), epicBead: true, upgrade: core.Upgrade);
+                if (reworked)
+                {
+                    var keys = cardEffects.Where(row => row.AppliesToStaticScore(core.Upgrade)).Select(EffectKey).ToHashSet();
+                    Apply(equipmentEffects.Where(row => !keys.Contains(EffectKey(row))), epicBead: true, upgrade: core.Upgrade);
+                }
+                else
+                {
+                    var keys = equipmentEffects.Select(EffectKey).ToHashSet();
+                    Apply(equipmentEffects.Concat(cardEffects.Where(row => !keys.Contains(EffectKey(row)))), epicBead: true, upgrade: core.Upgrade);
+                }
             }
             catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or FileNotFoundException or FormatException or OverflowException)
             { partial = true; notes.Add(source + "/epic_bead_unavailable"); }
@@ -243,7 +274,7 @@ internal static class CombatPowerScore
             try
             {
                 foreach (var tier in setTiers(id).Where(t => t.Threshold > equipped && t.Threshold <= required))
-                    Apply(tier.Rows, epicBead: true);
+                    Apply(tier.Rows, epicBead: !reworked);
             }
             catch (Exception error) when (error is InvalidDataException or KeyNotFoundException or FileNotFoundException or FormatException or OverflowException)
             { partial = true; notes.Add($"epic_bead_set:{id}/unavailable"); }
@@ -253,15 +284,23 @@ internal static class CombatPowerScore
         double attack = Math.Max(Math.Max(physical * (1 + physicalRate / 100), magical * (1 + magicalRate / 100)),
             separate * (1 + separateRate / 100));
         double crit = Math.Clamp(3 + Math.Max(physicalCrit, magicalCrit), 0, 100);
-        double bestElement = allElement + Elements.Max(e => element[e]);
+        double highestElement = Elements.Max(e => element[e]);
+        double bestElement = allElement + highestElement;
         double ElementFactor(double strengthValue) => 1.05 + 0.0045 * strengthValue;
+        double WhiteFactor(string elem) => elem == "all" ? 1 : reworked
+            ? Math.Max(0, 1 + (elem == "highest" ? bestElement : allElement + element.GetValueOrDefault(elem)) / 220)
+            : ElementFactor(allElement + element.GetValueOrDefault(elem));
+        foreach (var group in highestWhiteGroups)
+            foreach (var row in group)
+                if (element.GetValueOrDefault(row.Element) == highestElement) { whiteRows.Add(row); break; }
+        foreach (var group in conditionalWhiteGroups)
+            whiteRows.Add(group.MaxBy(row => row.Value * WhiteFactor(row.Element)));
         double white = 0, elementalWhite = 0;
         foreach (var (elem, value) in whiteRows)
             if (elem == "all") white += value;
             else
             {
-                double elementalStrength = allElement + element.GetValueOrDefault(elem);
-                elementalWhite += value * (reworked ? Math.Max(0, 1 + elementalStrength / 220) : ElementFactor(elementalStrength));
+                elementalWhite += value * WhiteFactor(elem);
             }
         white += elementalWhite;
         double yellow = yellowMax + yellowAdd;
@@ -284,11 +323,10 @@ internal static class CombatPowerScore
             double magicalCritical = Math.Clamp(3 + magicalCrit, 0, 100);
             double expected = ExpectedAttack(snapshot.Job, snapshot.GrowType, physicalAttack, magicalAttack, independent,
                 str, intel, physicalCritical, magicalCritical);
-            baseScore = Math.Max(0, expected) * Math.Max(0, 1 + bestElement / 220) * 0.12;
-            int gearPoints = equipmentPoints + talismanPoints + runePoints;
-            total = baseScore * (1 + white / 100) * (1 + yellow / 100) * (1 + critDamage / 100) *
-                Math.Max(0, 1 + allAttack / 100) * Math.Max(0, skillAttack) + gearPoints;
-            equipmentDetail = baseScore > 0 ? gearPoints / baseScore * 10000 : 0;
+            baseScore = Math.Max(0, expected) * Math.Max(0, 1 + bestElement / 300) * 0.15386;
+            total = (baseScore + equipmentPoints) * (1 + white / 100) * (1 + yellow / 100) * (1 + critDamage / 100) *
+                Math.Max(0, 1 + allAttack / 100) * Math.Max(0, skillAttack) + talismanPoints + runePoints;
+            equipmentDetail = baseScore > 0 ? equipmentPoints / baseScore * 10000 : 0;
             equipment = equipmentDetail / 100;
             revised = new(equipmentPoints, talismanPoints, runePoints, Clamp(allAttack * 100), Clamp(elementalWhite * 100),
                 Clamp(physicalAttack), Clamp(magicalAttack), Clamp(independent), Clamp(str), Clamp(intel), Clamp(bestElement),

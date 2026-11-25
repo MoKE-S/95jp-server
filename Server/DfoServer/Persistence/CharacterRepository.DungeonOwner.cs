@@ -179,8 +179,16 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         var energy = DfoServer.Game.Inventory.Services.QuickSlotEquipmentEnergy.Plan(expected, payment?.After ?? expected.Inventory,
             charge.QuickSlotEnergySource, fatigueBefore is not null && fatigueAfter is not null ? fatigueBefore.Remaining - fatigueAfter.Remaining : 0);
         if (energy is not null) payment = payment is null ? energy : payment.WithAfter(energy.After);
-        long revision = payment is { } items ? CommitInventoryInTransaction(db, tx, owner, expected, items).Revision : expected.Revision;
-        ReserveInTransaction(db, tx, owner, expected, revision, state, nextObjectKey, fatigueBefore, charge.Weekly);
+        var admitted = expected;
+        if (payment is { } items)
+        {
+            ValidateInventoryPlan(expected, items);
+            var current = RequireDungeonEntryCharacter(db, tx, owner, expected, expected.Revision, state, fatigueBefore,
+                reuseInventory: true);
+            admitted = CommitInventoryInTransaction(db, tx, owner, current, expected, items);
+        }
+        long revision = admitted.Revision;
+        ReserveInTransaction(db, tx, owner, admitted, revision, state, nextObjectKey, fatigueBefore, charge.Weekly);
         var practice = charge.Practice is { } admission ? CommitPracticeEntry(db, tx, owner, expected, admission) : null;
         CommitTagEvildomAdmission(db, tx, owner, expected, charge, checked(revision + 1));
         CommitImperialArenaAdmission(db, tx, owner, expected, charge, checked(revision + 1));
@@ -287,7 +295,9 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             }
             var frozenMemberships = System.Collections.Immutable.ImmutableArray.CreateRange(memberships);
             CommitEvildomWarEntryInTransaction(db, tx, reservations, result);
-            for (int i = 0; i < result.Length; i++) result[i] = result[i] with { GuildMemberships = frozenMemberships };
+            long enteredAt = reservations[0].Charge.BattlePassMissionClock.GetUtcNow().ToUnixTimeSeconds();
+            for (int i = 0; i < result.Length; i++)
+                result[i] = result[i] with { GuildMemberships = frozenMemberships, EnteredAt = enteredAt };
             return result;
     }
     public Character[] CommitPartyDungeonExit(IReadOnlyList<PartyDungeonExitReservation> reservations) =>
@@ -365,12 +375,10 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         return state;
     }
 
-    // 只参与调用方事务：复核准入前提（revision 允许已被同事务的入场票提交推进到 revision），推进 revision 与尝试号，
-    // 并按本次入场累加冒险团每周地下城列；任一步失败整笔回滚，重复提交不会多计。
-    void ReserveInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected, long revision,
-        CharacterDungeonState state, uint nextObjectKey, CharacterFatigueState? fatigue = null, WeeklyDungeonEntry? weekly = null)
+    Character RequireDungeonEntryCharacter(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected,
+        long revision, CharacterDungeonState state, CharacterFatigueState? fatigue, bool reuseInventory = false)
     {
-        var current = Require(db, tx, owner.Account, expected.Name);
+        var current = Require(db, tx, owner.Account, expected.Name, reuseInventory ? expected.Inventory : null);
         if (fatigue is not null && current.Fatigue != fatigue)
             throw new InvalidOperationException("入场疲劳的原owner已变化");
         if (current.Id != expected.Id || current.Revision != revision || current.DungeonState != state ||
@@ -378,6 +386,14 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             current.Position != expected.Position || !current.ActiveMainQuests.SequenceEqual(expected.ActiveMainQuests) ||
             !current.CompletedQuests.SequenceEqual(expected.CompletedQuests) || !SameLearning(current.Learning, expected.Learning))
             throw new InvalidOperationException("副本准入的角色或任务前提已变化");
+        return current;
+    }
+
+    // 扣费前核原资格，扣费后核本事务的实际提交快照，推进尝试号和周计数，任一步失败整笔回滚。
+    void ReserveInTransaction(DbConnection db, DbTransaction tx, AccountOwners.Lease owner, Character expected, long revision,
+        CharacterDungeonState state, uint nextObjectKey, CharacterFatigueState? fatigue = null, WeeklyDungeonEntry? weekly = null)
+    {
+        RequireDungeonEntryCharacter(db, tx, owner, expected, revision, state, fatigue);
         using var command = db.CreateCommand();
         command.Transaction = tx;
         command.CommandText = """

@@ -87,7 +87,7 @@ internal static class IndependentAttributePairTests
             That(!result.Accepted && result.Plan is null && receipt is null && rejection == reason &&
                 JsonSerializer.Serialize(role) == before, "实际资源材料不足、不匹配、安全锁和过期仍无消耗拒绝");
         }
-        foreach (int petId in new[] { 400990444, 400990445, 400990446, 400990447 })
+        foreach (int petId in new[] { 400990444, 400990445, 400990446, 400990447, 400990454, 400990455 })
         {
             var template = resources.Items.Get(petId);
             var pet = InventoryRewardGrantService.CreateItem(template, new(InventoryListType.Pet, 0), Core(petId)) with
@@ -97,7 +97,7 @@ internal static class IndependentAttributePairTests
                 new(new(InventoryListType.Main, 82), pet.Position, 0), Now.ToUnixTimeSeconds());
             That(result.Accepted && result.Plan!.After.Find(pet.Position)?.Core.EnchantCardId == 490705457 &&
                 result.Plan.After.Find(new(InventoryListType.Main, 82)) is null,
-                "现场319宝珠在四个PVF成年宠物白名单目标上均可右键安装，不依赖重掷策略");
+                "现场319宝珠在六个PVF成年宠物白名单目标上均可右键安装，不依赖重掷策略");
         }
         Character RerollRole(int targetId) => Role([new(1, new(InventoryListType.Main, 84), Core(TicketId) with { Value = 3 }),
             new(2, new(InventoryListType.Main, 82), Core(targetId))]);
@@ -338,7 +338,7 @@ internal static class IndependentAttributePairTests
                 Paths[row.Bead] = $"bead-{row.Bead}.stk";
                 Paths[row.Card] = $"card-{row.Card}.stk";
                 Effects[row.Card] = row.Effects;
-                Files["stackable/" + Paths[row.Bead]] = $"[stackable type]\n`[enchant waste]` 0\n[monster card id]\n{row.Card}\n[enchant index]\n0\n[bead limited usable item]\n400990444 400990445 400990446 400990447\n";
+                Files["stackable/" + Paths[row.Bead]] = $"[stackable type]\n`[enchant waste]` 0\n[monster card id]\n{row.Card}\n[enchant index]\n0\n[bead limited usable item]\n400990444 400990445 400990446 400990447 400990454 400990455\n";
                 Files["stackable/" + Paths[row.Card]] = "[stackable type]\n`[material expert job]` 1\n[string data]\n`card` `[creature]`\n[/string data]\n[enchant table]\n[enchant index]\n0\n" +
                     string.Join('\n', row.Effects.Select(effect => effect.Tag + "\n" + string.Join(' ', effect.IntegerValues))) +
                     "\n[/enchant index]\n[/enchant table]\n";
@@ -363,7 +363,7 @@ internal static class IndependentAttributePairTests
             Json = JsonSerializer.Serialize(new[] { new AttributePairConfiguration("golden-pet-bead", "golden-pet-bead.11x11.v1", true,
                 [new(BoosterId, AttributePairEntryKind.Booster), new(TicketId, AttributePairEntryKind.LimitCube)], Bases,
                 [.. Rows.Select(row => new AttributePairMapping(row.First, row.Second, row.Bead, row.Card, 0))],
-                [400990444, 400990445, 400990446, 400990447]) }, JsonOptions);
+                [400990444, 400990445, 400990446, 400990447, 400990454, 400990455]) }, JsonOptions);
             Policy = Parse(Json);
         }
 

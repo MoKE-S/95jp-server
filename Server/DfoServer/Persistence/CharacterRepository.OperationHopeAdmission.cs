@@ -19,11 +19,14 @@ internal sealed partial class CharacterRepository
             return;
         }
         var acceptance = admission.Acceptance;
+        var prior = admission.PreviousAcceptance;
         if (charge.DungeonId != 8523 || admission.SourceRevision != expected.Revision || charge.Identity.CharacterId != expected.Id ||
             expected.DungeonState is not { } previous || charge.Identity.TaskAttempt != previous.LastAttempt+1 ||
             acceptance.Slot >= 30 || acceptance.AcceptanceId == Guid.Empty || acceptance.ConditionState != 1 ||
-            expected.ActiveMainQuests.Any(row => row.Slot == acceptance.Slot || row.AcceptanceId == acceptance.AcceptanceId ||
-                admission.Catalog.Missions.ContainsKey(row.QuestId)) ||
+            prior is not null && (prior.AcceptanceId == Guid.Empty || !admission.Catalog.Missions.ContainsKey(prior.QuestId) ||
+                !expected.ActiveMainQuests.Contains(prior) || prior.Slot != acceptance.Slot || prior.AcceptanceId == acceptance.AcceptanceId) ||
+            expected.ActiveMainQuests.Any(row => row != prior && (row.Slot == acceptance.Slot || row.AcceptanceId == acceptance.AcceptanceId ||
+                admission.Catalog.Missions.ContainsKey(row.QuestId))) ||
             !admission.Catalog.Maps.ContainsKey(charge.MapId) ||
             OperationHopePlan.TryBind(admission.Catalog,acceptance.QuestId,admission.MazeOrdinal,expected.Level,charge.Identity,acceptance) is null)
             throw new InvalidDataException("希望任务必须来自本次原角色、空槽和可达资源候选");
@@ -42,6 +45,21 @@ internal sealed partial class CharacterRepository
             WHERE character_id=@id AND account=@account AND (instance_id=@instance OR acceptance_id=@acceptance)
             """;
         if (Convert.ToInt64(command.ExecuteScalar()) != 0) throw new InvalidOperationException("希望入场不能重用已领奖实例或接取");
+        if (prior is not null)
+        {
+            using var remove = db.CreateCommand();
+            remove.Transaction = tx;
+            GuildBind(remove, "@id", expected.Id);
+            GuildBind(remove, "@slot", prior.Slot);
+            GuildBind(remove, "@quest", prior.QuestId);
+            GuildBind(remove, "@acceptance", prior.AcceptanceId.ToString("N"));
+            GuildBind(remove, "@scalar", prior.ConditionState);
+            remove.CommandText = """
+                DELETE FROM character_active_main_quests
+                WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND acceptance_id=@acceptance AND condition_state=@scalar
+                """;
+            if (remove.ExecuteNonQuery() != 1) throw new InvalidOperationException("原希望任务接取已变化");
+        }
         command.CommandText = """
             INSERT INTO character_active_main_quests(character_id,slot,quest_id,condition_state,acceptance_id)
             VALUES(@id,@slot,@quest,1,@acceptance)

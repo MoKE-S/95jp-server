@@ -253,7 +253,7 @@ internal static partial class CollectBoxTcpTests
                 "首次补录实际取得史诗，重复启动不再写");
             fixture.Sql("""
                 CREATE TRIGGER epic_warehouse_marker_failure BEFORE INSERT ON schema_metadata
-                WHEN NEW.key='epic_collection_warehouse_opening_v1'
+                WHEN NEW.key LIKE 'epic_collection_owned_opening_v2:%'
                 BEGIN SELECT RAISE(ABORT,'warehouse rollback'); END
                 """);
             Reject<Microsoft.Data.Sqlite.SqliteException>(() => updated.BackfillEpicWarehouseCollection(),

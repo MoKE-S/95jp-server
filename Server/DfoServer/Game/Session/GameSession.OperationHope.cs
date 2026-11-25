@@ -78,18 +78,24 @@ internal sealed partial class GameSession
     }
 
     OperationHopeAdmission? DrawOperationHopeAdmission(Character character, OperationHopeCatalog catalog,
-        DungeonCatalog dungeons, Func<int, int>? draw, int? requiredMaze)
+        DungeonCatalog dungeons, Func<int, int>? draw, int? requiredMaze, bool replaceAcceptance = false)
     {
+        var previous = replaceAcceptance
+            ? character.ActiveMainQuests.Where(row => catalog.Missions.ContainsKey(row.QuestId)).ToArray()
+            : [];
+        if (previous.Length > 1) return null;
+        var prior = previous.SingleOrDefault();
         if (character.IsPvpPrivate || character.Level is < 95 or > 99 || character.DungeonState is null ||
-            character.ActiveMainQuests.Length >= 30 || character.ActiveMainQuests.Any(row => catalog.Missions.ContainsKey(row.QuestId)))
+            character.ActiveMainQuests.Length >= 30 && prior is null ||
+            character.ActiveMainQuests.Any(row => row != prior && catalog.Missions.ContainsKey(row.QuestId)))
             return null;
         int maze = requiredMaze ?? OperationHopePlan.ChooseMaze(catalog, draw);
         if (!catalog.Mazes.ContainsKey(maze) || OperationHopePlan.ChooseMission(catalog, maze, draw) is not { } questId)
             return null;
-        byte slot = Enumerable.Range(0, 30).Select(index => (byte)index)
+        byte slot = prior?.Slot ?? Enumerable.Range(0, 30).Select(index => (byte)index)
             .First(index => character.ActiveMainQuests.All(row => row.Slot != index));
         var acceptance = new ActiveMainQuest(slot, checked((ushort)questId), 1) { AcceptanceId = Guid.NewGuid() };
-        var admission = new OperationHopeAdmission(catalog, maze, acceptance, character.Revision);
+        var admission = new OperationHopeAdmission(catalog, maze, acceptance, character.Revision, prior);
         return DungeonEntryPlan.TryCreate(dungeons, character, 8523, 0, catalog.Difficulty, out _, out _,
             draw: _ => 0, quests: questCatalog, hope: admission) ? admission : null;
     }

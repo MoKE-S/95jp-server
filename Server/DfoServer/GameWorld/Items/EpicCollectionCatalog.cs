@@ -8,6 +8,7 @@ internal sealed class EpicCollectionCatalog
     readonly FrozenDictionary<int, byte> levels;
     readonly FrozenDictionary<(byte Level, string Name), int> byTemplate;
     internal IReadOnlyList<int> EntryIds { get; }
+    internal string OpeningRevision { get; }
     internal CollectBoxEntry? NativeBox { get; }
 
     internal static bool IsDisplayBox(CollectBoxEntry box) =>
@@ -34,7 +35,7 @@ internal sealed class EpicCollectionCatalog
         using var stream = typeof(EpicCollectionCatalog).Assembly.GetManifestResourceStream("DfoServer.Resources.epic-collection.txt")
             ?? throw new InvalidDataException("史诗收集目录缺失");
         using var reader = new StreamReader(stream);
-        var representatives = new List<ItemTemplate>(540);
+        var representatives = new List<ItemTemplate>(577);
         while (reader.ReadLine() is { } line)
         {
             var fields = line.Split(' ', StringSplitOptions.RemoveEmptyEntries);
@@ -47,10 +48,10 @@ internal sealed class EpicCollectionCatalog
                 throw new InvalidDataException($"史诗收集目录模板无效：{id}");
             representatives.Add(item);
         }
-        if (representatives.Count != 540)
+        if (representatives.Count != 577)
             throw new InvalidDataException("史诗收集目录件数不符");
 
-        foreach (var (level, count) in new (byte Level, int Count)[] { (85, 185), (90, 110), (95, 245) })
+        foreach (var (level, count) in new (byte Level, int Count)[] { (85, 185), (90, 147), (95, 245) })
         {
             if (representatives.Count(item => item.MinimumLevel == level) != count)
                 throw new InvalidDataException($"史诗收集目录分级件数不符：{level}");
@@ -66,6 +67,8 @@ internal sealed class EpicCollectionCatalog
                 throw new InvalidDataException($"史诗收集箱格位与发行目录不符：{index}");
         }
         EntryIds = representatives.OrderBy(item => item.MinimumLevel).ThenBy(item => item.Id).Select(item => item.Id).ToArray();
+        OpeningRevision = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(
+            string.Join('\n', EntryIds.Select(id => FormattableString.Invariant($"{items.Get(id).MinimumLevel} {id}"))))));
         levels = representatives.ToFrozenDictionary(item => item.Id, item => item.MinimumLevel);
         byTemplate = representatives.ToFrozenDictionary(item => (item.MinimumLevel, item.Name), item => item.Id);
     }

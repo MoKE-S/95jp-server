@@ -61,8 +61,8 @@ internal static class CombatPowerTests
                 (_, _) => [], _ => null, _ => [],
                 new(_ => null, _ => null, () => [new("fire attack", "+", "", 20)]));
             That(!reworked.Partial && reworked.Rework is { EquipmentPoints: 4400, Element: 120, Strength: 300, StrengthRateBp: 5000 } &&
-                reworked.Breakdown is { SkillAttackBp: 1000 },
-                "重算叠加收录及常驻属性，排除未证实的触发技攻");
+                reworked.Breakdown is { SkillAttackBp: 56000 },
+                "重算叠加收录、常驻属性及同组最高触发技攻");
             var frames = new List<string>();
             CharacterScoreProjection.Send(f.Session, capture, f.Calculate, _ => null,
                 (_, body, _, current) =>

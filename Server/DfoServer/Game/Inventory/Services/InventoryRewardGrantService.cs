@@ -42,7 +42,8 @@ internal static class InventoryRewardGrantService
             GenuineUpgrade = refinement,
             Durability = template.Kind == ItemKind.Avatar ? (ushort)0 : template.Durability,
             SealFlag = template.Kind != ItemKind.Creature && template.AttachType.Contains("[sealing]", StringComparison.OrdinalIgnoreCase) ? (byte)1 : (byte)0,
-            ExpireTime = template.Expiration.Resolve(utcNow ?? DateTimeOffset.UtcNow, shopExpiration, ignoreUsablePeriod)
+            ExpireTime = template.Expiration.Resolve(utcNow ?? DateTimeOffset.UtcNow, shopExpiration, ignoreUsablePeriod,
+                stackable: ItemCore.IsStackableKind(template.Kind))
         };
         if (template.Echon is { } echon)
         {

@@ -7,6 +7,52 @@ internal static class SkillSwitchInventoryPackets
 {
     public static byte[] Ack() => [];
 
+    public static byte[] DungeonEntry(DungeonSkillSwitchInput input, ulong requestNonce)
+    {
+        using var stream = new MemoryStream();
+        using var writer = new BinaryWriter(stream);
+        writer.Write("DSW1"u8);
+        writer.Write(input.CharacterId);
+        writer.Write(input.SkillId);
+        writer.Write(input.InstanceId.ToByteArray());
+        writer.Write(input.EnteredAt);
+        writer.Write(input.ExpertContractExpiresAt);
+        writer.Write(input.Job);
+        writer.Write(input.GrowType);
+        writer.Write(input.Level);
+        writer.Write(input.ActiveSkillContext);
+        writer.Write(input.EquipmentSlotFlags);
+        writer.Write(checked((byte)input.LearnedSkills.Length));
+        writer.Write(checked((byte)input.WornEquipment.Length));
+        writer.Write(checked((byte)input.RegisteredEquipment.Length));
+        writer.Write(checked((byte)input.QuickSlotEquipment.Length));
+        writer.Write(checked((byte)input.EquippedRunes.Length));
+        writer.Write(requestNonce);
+        foreach (var skill in input.LearnedSkills) { writer.Write(skill.Id); writer.Write(skill.Level); }
+        foreach (var item in input.WornEquipment) WriteDungeonItem(writer, item, checked((byte)item.Position.Index));
+        foreach (var item in input.RegisteredEquipment) WriteDungeonItem(writer, item.Item, item.Binding.EquipmentPart);
+        foreach (var item in input.QuickSlotEquipment) WriteDungeonItem(writer, item, checked((byte)item.Position.Index));
+        foreach (var item in input.EquippedRunes) WriteDungeonItem(writer, item, checked((byte)item.Position.Index));
+        return stream.ToArray();
+    }
+
+    static void WriteDungeonItem(BinaryWriter writer, InventoryItem item, byte part)
+    {
+        writer.Write(part);
+        writer.Write((byte)item.Position.List);
+        writer.Write(item.Uid);
+        writer.Write(item.Avatar is not null);
+        var core = item.Core with { ExpireTime = 0 };
+        if (item.Avatar is not null) core = core with { Value = 0 };
+        if (item.Creature is not null) core = core with { Marker16 = 0 };
+        ItemListProtocolWriter.Write(writer, item.Position.Index, core);
+        if (item.Avatar is not null)
+        {
+            ItemListProtocolWriter.WriteAvatarSockets(writer, item.Avatar);
+            ItemListProtocolWriter.WriteAvatarColors(writer, item.Avatar);
+        }
+    }
+
     public static byte[] Delta(
         SkillSwitchInventoryState state,
         InventorySnapshot inventory,

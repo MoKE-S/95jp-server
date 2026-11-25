@@ -13,11 +13,19 @@ internal sealed record ItemExpiration(long AbsoluteTime = 0, int Days = 0, int D
     public bool SupportsCreation => DailyDelete is 0 or 1 && (WeeklyDeleteDay is null or >= 0 and <= 6);
 
     // 资源保留远期原值；新实例的绝对和相对期限统一截到客户端安全上限。
-    public int Resolve(DateTimeOffset now, bool ignoreAbsoluteExpiration = false, bool ignoreUsablePeriod = false)
+    public int Resolve(DateTimeOffset now, bool ignoreAbsoluteExpiration = false, bool ignoreUsablePeriod = false,
+        bool stackable = false)
     {
         if (!SupportsCreation) throw new InvalidDataException("PVF周期删除声明尚不支持新建实例");
+        long periodStart = now.ToUnixTimeSeconds();
+        if (stackable && Days > 0 && !ignoreUsablePeriod && periodStart < MaximumUnixTime)
+        {
+            var local = now.ToOffset(TimeSpan.FromHours(8));
+            var boundary = new DateTimeOffset(local.Year, local.Month, local.Day, 6, 0, 0, local.Offset);
+            periodStart = (boundary <= now ? boundary.AddDays(1) : boundary).ToUnixTimeSeconds();
+        }
         int ordinary = Days > 0 && !ignoreUsablePeriod
-            ? (int)Math.Min(MaximumUnixTime, now.ToUnixTimeSeconds() + (long)Days * 86400)
+            ? (int)Math.Min(MaximumUnixTime, periodStart + (long)Days * 86400)
             : AbsoluteTime > 0 && !ignoreAbsoluteExpiration
                 ? (int)Math.Min(MaximumUnixTime, AbsoluteTime)
                 : Days > 0 || AbsoluteTime > 0 ? MaximumUnixTime : 0;
@@ -54,7 +62,8 @@ internal sealed record ItemExpiration(long AbsoluteTime = 0, int Days = 0, int D
             : Days > 0 || AbsoluteTime > 0 ? int.MaxValue : 0;
 
     // 兼容既有调用，只忽略绝对日期，不覆盖相对天数或永久物品。
-    public int ResolveShop(DateTimeOffset now) => Resolve(now, ignoreAbsoluteExpiration: true);
+    public int ResolveShop(DateTimeOffset now, bool stackable = false) =>
+        Resolve(now, ignoreAbsoluteExpiration: true, stackable: stackable);
 
     public static ItemExpiration Parse(PvfDocument text)
     {

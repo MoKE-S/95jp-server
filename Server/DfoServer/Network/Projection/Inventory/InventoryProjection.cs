@@ -422,7 +422,7 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
         }
         if (receipt.PreviousQuests is { } previous && !previous.SequenceEqual(current.ActiveMainQuests))
             await QuestProjection.ProgressAsync(context,previous,current,CanSend,"inventory_quest_conditions");
-        await SkillSwitchInventoryProjection.RefreshInventoryAsync(context, receipt, plan.Before);
+        await SkillSwitchInventoryProjection.RefreshInventoryAsync(context, receipt, plan);
 
         byte[] QuietList(GameConnectionContext connection, InventorySnapshot inventory, InventoryListType list) => list switch
         {

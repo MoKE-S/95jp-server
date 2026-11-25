@@ -113,7 +113,7 @@ internal sealed partial class GameSession
                     if (!BeginOperationHope(hope.Catalog, catalog, requiredMaze: hope.MazeOrdinal)) return null;
                 }
                 else if ((hopeRetry = DrawOperationHopeAdmission(retry.Character, hope.Catalog, catalog,
-                    owner.Execute(() => formalDungeon?.Draw), hope.MazeOrdinal)) is null)
+                    owner.Execute(() => formalDungeon?.Draw), hope.MazeOrdinal, replaceAcceptance: true)) is null)
                 {
                     LastFormalDungeonRejection = "operation-hope-retry-admission";
                     return null;
@@ -125,7 +125,7 @@ internal sealed partial class GameSession
         }
         else if (retry?.Entry.Hope is { } ownHope &&
             (hopeRetry = DrawOperationHopeAdmission(retry.Character, ownHope.Catalog, catalog,
-                owner.Execute(() => formalDungeon?.Draw), null)) is null)
+                owner.Execute(() => formalDungeon?.Draw), null, replaceAcceptance: true)) is null)
         {
             LastFormalDungeonRejection = "operation-hope-retry-admission";
             return null;
@@ -254,7 +254,8 @@ internal sealed partial class GameSession
         {
             PartyActors = instance.Members.OrderBy(member => member.Slot).Select(member => member.Actor.Character.Id).ToImmutableArray(),
             GuildMemberships = result.GuildMemberships,
-            PartySlot = instance.Members.Single(member => ReferenceEquals(member.Actor.Session, this)).Slot
+            PartySlot = instance.Members.Single(member => ReferenceEquals(member.Actor.Session, this)).Slot,
+            SkillSwitchInput = CaptureDungeonSkillSwitchInput(committed, plan.Dungeon, result.EnteredAt)
         };
         if (committed.Revision != installing.Entry.CharacterRevision)
         {

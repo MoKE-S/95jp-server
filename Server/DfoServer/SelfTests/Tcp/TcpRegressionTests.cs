@@ -251,6 +251,7 @@ internal static class TcpRegressionTests
             CollectBoxTests.RunResources(resources.Towns, resources.ItemResources);
             return Task.CompletedTask;
         }),
+        ("update-225-rules", (_, _, resources) => { Update225Tests.Run(resources); return Task.CompletedTask; }),
         ("collectbox", CollectBoxTcpTests.RunAsync),
         ("epic-production", EpicProductionTcpTests.RunAsync),
         ("epic-production-rules", (_, _, resources) =>

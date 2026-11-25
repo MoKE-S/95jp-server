@@ -25,6 +25,8 @@ internal sealed partial class GameSession
         ImmutableDictionary<ushort, DungeonDropGenerationPlan> DropPlans)
     {
         public uint NextObjectKey { get; set; }
+        public DfoServer.Game.Skills.DungeonSkillSwitchInput? SkillSwitchInput { get; init; }
+        public DfoServer.Game.Skills.DungeonSkillSwitchInput? StandbySkillSwitchInput { get; init; }
         public GuildTrainingSnapshot? GuildTraining { get; init; }
         public DungeonPracticeTransition? Practice { get; init; }
         public ImmutableArray<ushort> PartyActors { get; init; } = [];
@@ -1392,7 +1394,14 @@ internal sealed partial class GameSession
         }
         installing.Run.FreezeFatigueAcceleration(PremiumPcRoom ? accelerationPercent : 0);
         Selected = committed;
-        installing = installing with { VariousBuffEntryEffects = variousEntry.Active };
+        long enteredAt = (timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
+        var standby = installing.TagEvildomEntry?.Admission.Standby ?? installing.ImperialArenaEntry?.Admission.Standby;
+        installing = installing with
+        {
+            VariousBuffEntryEffects = variousEntry.Active,
+            SkillSwitchInput = CaptureDungeonSkillSwitchInput(committed, installing, enteredAt),
+            StandbySkillSwitchInput = standby is null ? null : CaptureDungeonSkillSwitchInput(standby, installing, enteredAt)
+        };
         transientVariousBuffs = variousEntry.Transient;
 
         formalDungeon = installing;
@@ -2044,6 +2053,7 @@ internal sealed partial class GameSession
             RoomLoadingIdentity = snapshot.Phase == SinglePlayerDungeonPhase.Loading
                 ? snapshot.Identity : dungeon.Run.LastLoadingFact?.Identity,
             PassiveItems = dungeon.Ground.CurrentPassiveItems(),
+            SkillSwitchInput = dungeon.SkillSwitchInput,
             MonsterAi = dungeon.Run.CurrentMonsterAi,
             HelperLanding = dungeon.Run.InitialHelperLanding,
             Practice = dungeon.Practice,

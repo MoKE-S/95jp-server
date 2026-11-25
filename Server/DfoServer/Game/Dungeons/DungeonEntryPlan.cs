@@ -382,7 +382,7 @@ internal sealed record DungeonEntryPlan(
                 QuestId = questId, ActiveQuestSlot = accepted?.Slot ?? byte.MaxValue,
                 QuestAcceptanceId = accepted?.AcceptanceId ?? Guid.Empty,
                 QuestAcceptances = hope is null ? character.ActiveMainQuests.ToImmutableArray() :
-                    character.ActiveMainQuests.ToImmutableArray().Add(hope.Acceptance), Hope = hope,
+                    WithHopeAcceptance(character.ActiveMainQuests.ToImmutableArray(), hope), Hope = hope,
                 BypassedQuestTerrain = bypassedTerrain,
                 HopeRewardProfession = hope is null ? null : (character.Job,character.GrowType),
                 EvildomWarProfession = shared.EvildomWarMode is null ? null : (character.Job, character.GrowType, character.Level),
@@ -851,12 +851,16 @@ internal sealed record DungeonEntryPlan(
         plan = WithEntryCost(plan, definition, hellParty || isReplay || grief is not null || definition.IsBossRushDungeon);
         if (hope is not null)
             plan = plan with { Hope = hope, HopeRewardProfession = (character.Job,character.GrowType), StartFatigue = checked((ushort)hope.Catalog.FatigueValue),
-                QuestAcceptances = plan.QuestAcceptances.Add(hope.Acceptance) };
+                QuestAcceptances = WithHopeAcceptance(plan.QuestAcceptances, hope) };
         plan = plan with { SpringTreasurePotential = SpringTreasureDropPolicy.IsPotential(definition, plan),
             SpringTreasureRecommended = SpringTreasureDropPolicy.IsRecommended(definition, plan, character.Level) };
         reason = "resource-plan-ready";
         return true;
     }
+
+    static ImmutableArray<ActiveMainQuest> WithHopeAcceptance(ImmutableArray<ActiveMainQuest> current, OperationHopeAdmission hope) =>
+        current.Where(row => hope.PreviousAcceptance is null || row.AcceptanceId != hope.PreviousAcceptance.AcceptanceId)
+            .Append(hope.Acceptance).OrderBy(row => row.Slot).ToImmutableArray();
 
     // #510/#511 入场票与入场一次性疲劳只用于普通入场；深渊派对、练习、比赛、回放、修炼场、职业体验及任务路线保持各自规则。
     static DungeonEntryPlan WithEntryCost(DungeonEntryPlan plan, DungeonDefinition definition, bool excluded)

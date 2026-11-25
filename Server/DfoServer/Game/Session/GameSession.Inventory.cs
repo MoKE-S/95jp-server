@@ -79,7 +79,9 @@ internal sealed partial class GameSession
     public DfoServer.Game.Currency.AccountWallet AccountWallet() => owner.Execute(() =>
         Selected?.Inventory.AccountWallet ?? repository.LoadAccountWallet(owner));
     public InventoryResult DeleteInventory(InventoryDeleteRequest request, InventoryService inventory) => MutateInventory(
-        character => inventory.Delete(character,request,preserveMaterials: PreservesDungeonConsumables),
+        character => Phase is SessionPhase.Loading or SessionPhase.Dungeon or SessionPhase.Settlement &&
+            request.List == InventoryListType.Equipment && request.Items.Any(item => IsTalismanEquipment(new(request.List, item.Slot)))
+            ? InventoryResult.Reject(1) : inventory.Delete(character,request,preserveMaterials: PreservesDungeonConsumables),
         requireTown: request.List is InventoryListType.PersonalCargo or InventoryListType.AccountCargo);
     public InventoryResult MoveInventory(InventoryMoveRequest request, InventoryService inventory)
     {
@@ -89,12 +91,16 @@ internal sealed partial class GameSession
         {
             if (!ReferenceEquals(captured.Selected, Selected) || captured.Phase != Phase || captured.SelectionEpoch != SelectionEpoch)
                 return InventoryResult.Reject(1);
+            if (Phase is SessionPhase.Loading or SessionPhase.Dungeon or SessionPhase.Settlement &&
+                request.Source != request.Destination && (IsTalismanEquipment(request.Source) || IsTalismanEquipment(request.Destination)))
+                return InventoryResult.Reject(1);
             var safety = request.Source.List == InventoryListType.Main && request.Destination.List == InventoryListType.AccountCargo
                 ? FindHelperAssetSafety(request.Source, 1) : null;
             if (safety is not null && (Selected is not { } selected || !CanUseHelperAssetSafety(safety, selected, request.Source, 1)))
                 return InventoryResult.Reject(1);
             var result = MutateInventory(character => inventory.Move(character, request, LoginWearRestatementWindowOpen,
-                allowQuickSlotEquipmentChange: Phase is SessionPhase.Town or SessionPhase.MapSelect),
+                allowQuickSlotEquipmentChange: Phase is SessionPhase.Town or SessionPhase.MapSelect,
+                saveAvatarPreset: Phase is SessionPhase.Town or SessionPhase.MapSelect),
                 requireTown: (request.Source.List is InventoryListType.PersonalCargo or InventoryListType.AccountCargo ||
                     request.Destination.List is InventoryListType.PersonalCargo or InventoryListType.AccountCargo) &&
                     !(CanAccessPortableCargo(request.Source.List) && CanAccessPortableCargo(request.Destination.List)));
@@ -102,6 +108,9 @@ internal sealed partial class GameSession
             return result;
         });
     }
+
+    static bool IsTalismanEquipment(InventorySlot slot) => slot.List == InventoryListType.Equipment &&
+        slot.Index is ItemSlotBoundService.TalismanEquipmentStart or ItemSlotBoundService.TalismanEquipmentEnd;
 
     public InventoryResult SortInventory(InventorySortRequest request, InventoryService inventory)
     {

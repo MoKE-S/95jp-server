@@ -45,10 +45,12 @@ internal static class SkillSwitchInventoryProjection
     public static async Task RefreshInventoryAsync(
         GameConnectionContext context,
         InventoryCommitReceipt receipt,
-        InventorySnapshot previousInventory)
+        InventoryPlan plan)
     {
         SkillSwitchInventoryState previous = receipt.PreviousSkillSwitchInventory;
         SkillSwitchInventoryState current = receipt.Character.SkillSwitchInventory;
+        if (previous.Same(current) && !current.TouchesAnyBinding(plan.ChangedSlots, plan.BeforeIndex, plan.AfterIndex)) return;
+        var previousInventory = plan.Before;
         bool CanSend() => context.Session.CanPublishInventory(receipt);
         if (previous.SkillId != current.SkillId)
         {

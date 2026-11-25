@@ -40,7 +40,7 @@ internal static class InventorySortService
             ? movable.GroupBy(item => item.Core.Kind).OrderBy(group => group.Key).SelectMany(group => Order(group, group.Key))
             : Order(movable, kind);
         short slot = range.Start;
-        foreach (var item in ordered)
+        foreach (var item in Coalesce(ordered, catalog))
         {
             while (planned.ContainsKey(new(list, slot)))
                 slot++;
@@ -91,6 +91,40 @@ internal static class InventorySortService
 
         bool InPage(InventoryItem item) => item.Position.List == list &&
             item.Position.Index >= range.Start && item.Position.Index <= range.End;
+    }
+
+    static List<InventoryItem> Coalesce(IEnumerable<InventoryItem> ordered, ItemCatalog catalog)
+    {
+        var result = new List<InventoryItem>();
+        var stacks = new Dictionary<int, List<int>>();
+        foreach (var item in ordered)
+        {
+            if (!item.Core.IsStackable || item.Core.EquipmentLockId != 0)
+            {
+                result.Add(item);
+                continue;
+            }
+            int remaining = item.Core.Count;
+            if (stacks.TryGetValue(item.Core.ItemId, out var destinations))
+            {
+                int limit = catalog.TryGet(item.Core.ItemId, out var template) ? template.StackLimit : 1;
+                foreach (int index in destinations)
+                {
+                    if (remaining == 0) break;
+                    var destination = result[index];
+                    if (!InventoryStackRuleService.CanShareStack(item.Core, destination.Core)) continue;
+                    int moved = Math.Min(remaining, Math.Max(0, limit - destination.Core.Count));
+                    result[index] = destination with { Core = destination.Core with { Value = checked(destination.Core.Value + moved) } };
+                    remaining -= moved;
+                }
+            }
+            if (remaining == 0) continue;
+            if (!stacks.TryGetValue(item.Core.ItemId, out destinations))
+                stacks.Add(item.Core.ItemId, destinations = []);
+            destinations.Add(result.Count);
+            result.Add(remaining == item.Core.Count ? item : item with { Core = item.Core with { Value = remaining } });
+        }
+        return result;
     }
 
     internal static int RarityRank(int rarity) => rarity switch

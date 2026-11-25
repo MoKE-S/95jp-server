@@ -96,6 +96,19 @@ internal sealed record SkillSwitchInventoryState(ushort SkillId, ImmutableArray<
         return retained.Length == Items.Length ? this : this with { Items = retained };
     }
 
+    public bool TouchesAnyBinding(IReadOnlyList<InventorySlot> slots, InventoryIndex before, InventoryIndex after)
+    {
+        if (Items.IsEmpty || slots.Count == 0) return false;
+        foreach (var slot in slots)
+        {
+            var old = before.Find(slot);
+            var current = after.Find(slot);
+            if (Items.Any(binding => old is not null && binding.ItemUid == old.Uid ||
+                current is not null && binding.ItemUid == current.Uid)) return true;
+        }
+        return false;
+    }
+
     public ImmutableArray<LocatedSkillSwitchItem> Locate(InventorySnapshot inventory)
     {
         Validate();
