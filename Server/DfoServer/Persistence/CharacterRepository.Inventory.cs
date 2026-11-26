@@ -786,22 +786,37 @@ internal sealed partial class CharacterRepository
         var written = new Dictionary<long, (InventoryItem Item, string Hash)>();
         using var command = db.CreateCommand();
         command.Transaction = transaction;
-        foreach (var slot in slots)
+        // 每批2个归属参数加至多399对位置参数，严格不超过800。
+        foreach (var group in slots.GroupBy(slot => (Table: PositionTable(slot), Shared: SharedSlot(slot))))
+        foreach (var batch in group.Chunk(399))
         {
-            BindSlot(slot);
-            command.CommandText = $"DELETE FROM {PositionTable(slot)} WHERE character_id {ownerEquals} @id AND account=@account AND list_type=@list AND slot_index=@slot";
+            BindOwner(group.Key.Shared);
+            var positions = new string[batch.Length];
+            for (int row = 0; row < batch.Length; row++)
+            {
+                DirectoryBind(command, "@list" + row, (byte)batch[row].List);
+                DirectoryBind(command, "@slot" + row, batch[row].Index);
+                positions[row] = $"(list_type=@list{row} AND slot_index=@slot{row})";
+            }
+            command.CommandText = $"DELETE FROM {group.Key.Table} WHERE character_id {ownerEquals} @id AND account=@account AND ({string.Join(" OR ", positions)})";
             command.ExecuteNonQuery();
         }
 
         var retained = after.Items.Where(item => item.Uid != 0).Select(item => item.Uid).ToHashSet();
         if (mailRetained is not null)
             retained.UnionWith(mailRetained);
-        foreach (var item in before.Items.Where(item => !retained.Contains(item.Uid)))
+        foreach (var group in before.Items.Where(item => !retained.Contains(item.Uid)).GroupBy(item => SharedSlot(item.Position)))
+        foreach (var batch in group.Chunk(798))
         {
-            BindSlot(item.Position);
-            DirectoryBind(command, "@uid", item.Uid);
-            command.CommandText = $"DELETE FROM character_inventory_items WHERE character_id {ownerEquals} @id AND account=@account AND item_uid=@uid";
-            if (command.ExecuteNonQuery() != 1)
+            BindOwner(group.Key);
+            var ids = new string[batch.Length];
+            for (int row = 0; row < batch.Length; row++)
+            {
+                ids[row] = "@uid" + row;
+                DirectoryBind(command, ids[row], batch[row].Uid);
+            }
+            command.CommandText = $"DELETE FROM character_inventory_items WHERE character_id {ownerEquals} @id AND account=@account AND item_uid IN ({string.Join(',', ids)})";
+            if (command.ExecuteNonQuery() != batch.Length)
                 throw new InvalidOperationException("物品删除失去所有权");
         }
 
@@ -873,9 +888,27 @@ internal sealed partial class CharacterRepository
                     "INSERT INTO inventory_creature_details(item_uid,detail) VALUES(@uid,@detail) ON DUPLICATE KEY UPDATE detail=VALUES(detail)";
                 command.ExecuteNonQuery();
             }
-            command.CommandText = $"INSERT INTO {PositionTable(item.Position)}(character_id,account,list_type,slot_index,item_uid) VALUES(@id,@account,@list,@slot,@uid)";
-            command.ExecuteNonQuery();
             written.Add(item.Uid, (item, HashJson(core, avatar, creature)));
+        }
+
+        // UID生成、详情回写及逐实例所有权检查完成后再安装位置；每行5参数，160行封顶。
+        foreach (var group in written.Values.GroupBy(row => PositionTable(row.Item.Position)))
+        foreach (var batch in group.Chunk(160))
+        {
+            command.Parameters.Clear();
+            var values = new string[batch.Length];
+            for (int row = 0; row < batch.Length; row++)
+            {
+                var item = batch[row].Item;
+                Add("@id" + row, SharedSlot(item.Position) ? DBNull.Value : characterId);
+                Add("@account" + row, DirectoryText(db, owner.Account));
+                Add("@list" + row, (byte)item.Position.List);
+                Add("@slot" + row, item.Position.Index);
+                Add("@uid" + row, item.Uid);
+                values[row] = $"(@id{row},@account{row},@list{row},@slot{row},@uid{row})";
+            }
+            command.CommandText = $"INSERT INTO {group.Key}(character_id,account,list_type,slot_index,item_uid) VALUES {string.Join(',', values)}";
+            command.ExecuteNonQuery();
         }
 
         InventorySnapshot result;
@@ -893,34 +926,43 @@ internal sealed partial class CharacterRepository
                 result.Validate();
             committedIndex = ReferenceEquals(after, plan.After) ? plan.AfterIndex : new InventoryIndex(result);
         }
-        foreach (var slot in slots)
+        // 不按容器或归属重排审计：逐批保留原slots顺序，每批40行、760参数。
+        foreach (var batch in slots.Chunk(40))
         {
-            var old = plan.BeforeIndex.Find(slot);
-            var current = committedIndex.Find(slot);
-            BindSlot(slot);
-            command.Parameters["@id"].Value = characterId; // 审计记录发起操作的角色，账号物品本身不归属该角色。
-            DirectoryBind(command, "@generation", owner.Generation);
-            DirectoryBind(command, "@action", reason);
-            Add("@oldUid", old?.Uid);
-            Add("@newUid", current?.Uid);
-            Add("@oldId", old?.Core.ItemId);
-            Add("@newId", current?.Core.ItemId);
-            Add("@oldValue", old?.Core.Value);
-            Add("@newValue", current?.Core.Value);
-            Add("@oldKind", old is null ? null : (byte)old.Core.Kind);
-            Add("@newKind", current is null ? null : (byte)current.Core.Kind);
-            Add("@oldCount", old?.Core.Count ?? 0);
-            Add("@newCount", current?.Core.Count ?? 0);
-            Add("@countDelta", (current?.Core.Count ?? 0) - (old?.Core.Count ?? 0));
-            Add("@oldHash", Hash(old));
-            Add("@newHash", Hash(current));
+            command.Parameters.Clear();
+            var values = new string[batch.Length];
+            for (int row = 0; row < batch.Length; row++)
+            {
+                var slot = batch[row];
+                var old = plan.BeforeIndex.Find(slot);
+                var current = committedIndex.Find(slot);
+                Add("@account" + row, DirectoryText(db, owner.Account));
+                Add("@id" + row, characterId); // 审计发起角色不随账号仓库的NULL归属变化。
+                Add("@generation" + row, owner.Generation);
+                Add("@action" + row, reason);
+                Add("@list" + row, (byte)slot.List);
+                Add("@slot" + row, slot.Index);
+                Add("@oldUid" + row, old?.Uid);
+                Add("@newUid" + row, current?.Uid);
+                Add("@oldId" + row, old?.Core.ItemId);
+                Add("@newId" + row, current?.Core.ItemId);
+                Add("@oldValue" + row, old?.Core.Value);
+                Add("@newValue" + row, current?.Core.Value);
+                Add("@oldKind" + row, old is null ? null : (byte)old.Core.Kind);
+                Add("@newKind" + row, current is null ? null : (byte)current.Core.Kind);
+                Add("@oldCount" + row, old?.Core.Count ?? 0);
+                Add("@newCount" + row, current?.Core.Count ?? 0);
+                Add("@countDelta" + row, (current?.Core.Count ?? 0) - (old?.Core.Count ?? 0));
+                Add("@oldHash" + row, Hash(old));
+                Add("@newHash" + row, Hash(current));
+                values[row] = $"(@account{row},@id{row},@generation{row},@action{row},@list{row},@slot{row},@oldUid{row},@newUid{row},@oldId{row},@newId{row},@oldValue{row},@newValue{row},@oldKind{row},@newKind{row},@oldCount{row},@newCount{row},@countDelta{row},@oldHash{row},@newHash{row})";
+            }
             command.CommandText = """
                 INSERT INTO inventory_audit_log(account,character_id,generation,action_name,list_type,slot_index,
                   item_uid_before,item_uid_after,item_id_before,item_id_after,value_before,value_after,
                   item_kind_before,item_kind_after,count_before,count_after,count_delta,core_hash_before,core_hash_after)
-                VALUES(@account,@id,@generation,@action,@list,@slot,@oldUid,@newUid,@oldId,@newId,@oldValue,@newValue,
-                  @oldKind,@newKind,@oldCount,@newCount,@countDelta,@oldHash,@newHash);
-                """;
+                VALUES
+                """ + string.Join(',', values);
             command.ExecuteNonQuery();
         }
 
@@ -931,11 +973,18 @@ internal sealed partial class CharacterRepository
         static string PositionTable(InventorySlot slot) => DfoServer.Game.Titles.TitleBookService.IsBook(slot.List)
             ? "character_title_book_slots" : "character_inventory_slots";
 
-        void BindSlot(InventorySlot slot)
+        static bool SharedSlot(InventorySlot slot) => slot.List is InventoryListType.AccountCargo or InventoryListType.AccountCommon;
+
+        void BindOwner(bool shared)
         {
             command.Parameters.Clear();
-            DirectoryBind(command, "@id", slot.List is InventoryListType.AccountCargo or InventoryListType.AccountCommon ? DBNull.Value : characterId);
+            DirectoryBind(command, "@id", shared ? DBNull.Value : characterId);
             DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
+        }
+
+        void BindSlot(InventorySlot slot)
+        {
+            BindOwner(SharedSlot(slot));
             DirectoryBind(command, "@list", (byte)slot.List);
             DirectoryBind(command, "@slot", slot.Index);
         }

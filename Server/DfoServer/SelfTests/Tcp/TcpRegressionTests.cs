@@ -29,6 +29,7 @@ internal static class TcpRegressionTests
         }),
         ("internal-avatar-display", (_, root, resources) => InternalAvatarDisplayTests.RunAsync(root, resources)),
         ("sender-batch", (_, _, _) => GameSenderBudgetTests.RunAsync()),
+        ("sql-batch-storage", (_, root, resources) => SqlBatchStorageTests.RunAsync(root, resources)),
         ("support-companions", async (_, _, resources) =>
         {
             ServerDefaultsUpgradeTests.RunCore();
@@ -947,6 +948,7 @@ internal static class TcpRegressionTests
         "internal-avatar-display",
         "battle-outfits",
         "sender-batch",
+        "sql-batch-storage",
         "premium-contract-rules",
         "premium-login",
         "support-companions",

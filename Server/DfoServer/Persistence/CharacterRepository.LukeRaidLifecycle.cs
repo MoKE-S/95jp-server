@@ -31,36 +31,39 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
         IntegerParameter(command, "@entryEpoch"); IntegerParameter(command, "@rewardEpoch");
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM character_raid_reward_receipts WHERE instance_id=@instance AND raid_type<>@type)";
         if (Convert.ToInt32(command.ExecuteScalar()) != 0) throw new InvalidDataException("卢克终结不能覆盖其它类型实例");
+        var rows = ReadPhaseRows();
+        var pending = candidate.Members.Select(member => (Member: member, Row: rows.GetValueOrDefault((member.Character, member.Account))))
+            .Where(row => row.Row is { State: 0, Receipt: null } stored && row.Member.Present && stored.Source == candidate.Source)
+            .Select(row => (row.Member, Row: row.Row!)).ToArray();
+        var clears = ReadCounts(candidate.FinalPhase ? pending : [], clear: true);
+        var eligibility = ReadCounts(pending.Where(row => row.Member.CommittedRuns >= candidate.Policy.MinimumCommittedRuns &&
+            (!candidate.FinalPhase || clears.GetValueOrDefault((row.Member.Character, row.Member.Account, row.Row.EntryEpoch)) < candidate.WeeklyClearLimit)).ToArray(), clear: false);
         var result = ImmutableArray.CreateBuilder<RaidPhaseEligibility>(candidate.Members.Length);
         var materials = new Dictionary<string, ImmutableSortedDictionary<int, AccountMaterialBalance>>(StringComparer.Ordinal);
         foreach (var member in candidate.Members)
         {
             var frozenRewards = candidate.RewardsFor(member.Character);
             command.Parameters["@id"].Value = member.Character; command.Parameters["@account"].Value = member.Account;
-            command.CommandText = $"SELECT state,source,entry_epoch,reward_epoch,{prefix}_event,{prefix}_anchor,{prefix}_receipt FROM character_raid_runs WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=@type";
             int state = -1; string? source = null;
             long entryEpoch = 0, rewardEpoch = 0;
-            using (var reader = command.ExecuteReader())
+            if (rows.TryGetValue((member.Character, member.Account), out var stored))
             {
-                if (reader.Read())
+                state = stored.State; source = stored.Source; entryEpoch = stored.EntryEpoch; rewardEpoch = stored.RewardEpoch;
+                command.Parameters["@entryEpoch"].Value = entryEpoch; command.Parameters["@rewardEpoch"].Value = rewardEpoch;
+                if (stored.Receipt is not null)
                 {
-                    state = reader.GetInt32(0); source = DirectoryName(reader, 1); entryEpoch = reader.GetInt64(2); rewardEpoch = reader.GetInt64(3);
-                    command.Parameters["@entryEpoch"].Value = entryEpoch; command.Parameters["@rewardEpoch"].Value = rewardEpoch;
-                    if (!reader.IsDBNull(6))
-                    {
-                        var previous = JsonSerializer.Deserialize<RaidPhaseEligibility>(DirectoryName(reader, 6))
-                            ?? throw new InvalidDataException("卢克已提交阶段回执为空");
-                        bool sameOffers = AntonRaidBattle.SameLukeOffers(previous.Offers, frozenRewards.Offers);
-                        bool reducedOffers = !sameOffers && candidate.SongLimit is not null &&
-                            RaidSongQuota.IsOfferReduction(previous.Offers, frozenRewards.Offers);
-                        if (source != candidate.Source || DirectoryName(reader, 4) != candidate.Event.ToString("N") || reader.GetInt64(5) != candidate.Anchor.ToUnixTimeSeconds() ||
-                            previous.Instance != candidate.Instance || previous.RaidType != candidate.RaidType || previous.Phase != candidate.Phase ||
-                            previous.Event != candidate.Event || previous.Anchor != candidate.Anchor.ToUnixTimeSeconds() ||
-                            previous.Character != member.Character || previous.Week != candidate.Week || previous.Source != frozenRewards.Source ||
-                            !(sameOffers || reducedOffers))
-                            throw new InvalidDataException("卢克阶段终结事件或来源发生变化");
-                        result.Add(previous); continue;
-                    }
+                    var previous = JsonSerializer.Deserialize<RaidPhaseEligibility>(stored.Receipt)
+                        ?? throw new InvalidDataException("卢克已提交阶段回执为空");
+                    bool sameOffers = AntonRaidBattle.SameLukeOffers(previous.Offers, frozenRewards.Offers);
+                    bool reducedOffers = !sameOffers && candidate.SongLimit is not null &&
+                        RaidSongQuota.IsOfferReduction(previous.Offers, frozenRewards.Offers);
+                    if (source != candidate.Source || stored.Event != candidate.Event.ToString("N") || stored.Anchor != candidate.Anchor.ToUnixTimeSeconds() ||
+                        previous.Instance != candidate.Instance || previous.RaidType != candidate.RaidType || previous.Phase != candidate.Phase ||
+                        previous.Event != candidate.Event || previous.Anchor != candidate.Anchor.ToUnixTimeSeconds() ||
+                        previous.Character != member.Character || previous.Week != candidate.Week || previous.Source != frozenRewards.Source ||
+                        !(sameOffers || reducedOffers))
+                        throw new InvalidDataException("卢克阶段终结事件或来源发生变化");
+                    result.Add(previous); continue;
                 }
             }
             bool present = state == 0 && member.Present && source == candidate.Source;
@@ -69,8 +72,7 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
                 !present ? "admission-abandoned" : "eligible";
             if (counts)
             {
-                command.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND state=2 AND clear_week=@week AND entry_epoch=@entryEpoch AND instance_id<>@instance";
-                if (Convert.ToInt32(command.ExecuteScalar()) >= candidate.WeeklyClearLimit)
+                if (clears.GetValueOrDefault((member.Character, member.Account, entryEpoch)) >= candidate.WeeklyClearLimit)
                 { counts = false; present = false; reason = "weekly-clear-limit"; }
             }
             bool eligible = present;
@@ -78,14 +80,7 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
             { eligible = false; reason = "phase-participation"; }
             if (eligible)
             {
-                // SQLite 提取标量后按类型比较；MariaDB 不得把带引号的数字计入资格。
-                string eligibleValue = $"json_extract({prefix}_receipt,'$.Eligible')";
-                string weekValue = $"json_extract({prefix}_receipt,'$.Week')";
-                string priorEligible = $"{eligibleValue}=1 AND {weekValue}=@week";
-                if (db is not SqliteConnection)
-                    priorEligible = $"JSON_TYPE({eligibleValue}) IN ('BOOLEAN','INTEGER','DOUBLE') AND JSON_TYPE({weekValue}) IN ('BOOLEAN','INTEGER','DOUBLE') AND {priorEligible}";
-                command.CommandText = $"SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND instance_id<>@instance AND reward_epoch=@rewardEpoch AND {priorEligible}";
-                if (Convert.ToInt32(command.ExecuteScalar()) >= candidate.Policy.WeeklyEligibilityLimit)
+                if (eligibility.GetValueOrDefault((member.Character, member.Account, rewardEpoch)) >= candidate.Policy.WeeklyEligibilityLimit)
                 { eligible = false; reason = "phase-eligibility-limit"; }
             }
             var offers = frozenRewards.Offers;
@@ -126,5 +121,69 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
                 candidate.GuildParties, candidate.Anchor.ToUnixTimeSeconds());
         tx.Commit();
         return new(result.ToImmutable());
+
+        Dictionary<(ushort Character, string Account), StoredLukePhase> ReadPhaseRows()
+        {
+            var found = new Dictionary<(ushort, string), StoredLukePhase>();
+            // 当前政策人数远小于798；同时用角色主键前缀限定范围，避免仅按instance全表扫描。
+            foreach (var batch in candidate.Members.Select(member => member.Character).Distinct().Chunk(798))
+            {
+                using var query = db.CreateCommand(); query.Transaction = tx;
+                GuildBind(query, "@instance", instance); GuildBind(query, "@type", (byte)candidate.RaidType);
+                var ids = new string[batch.Length];
+                for (int row = 0; row < batch.Length; row++)
+                {
+                    ids[row] = "@member" + row;
+                    GuildBind(query, ids[row], batch[row]);
+                }
+                // MariaDB稳定本次实例行的state/source/epoch；SQLite原写事务已串行保护。
+                query.CommandText = $"SELECT character_id,account,state,source,entry_epoch,reward_epoch,{prefix}_event,{prefix}_anchor,{prefix}_receipt FROM character_raid_runs WHERE instance_id=@instance AND raid_type=@type AND character_id IN ({string.Join(',', ids)}) ORDER BY character_id" +
+                    (db is SqliteConnection ? "" : " FOR UPDATE");
+                using var reader = query.ExecuteReader();
+                while (reader.Read())
+                    found.Add((checked((ushort)reader.GetInt32(0)), DirectoryName(reader, 1)),
+                        new(reader.GetInt32(2), DirectoryName(reader, 3), reader.GetInt64(4), reader.GetInt64(5),
+                            reader.IsDBNull(6) ? null : DirectoryName(reader, 6), reader.IsDBNull(7) ? null : reader.GetInt64(7),
+                            reader.IsDBNull(8) ? null : DirectoryName(reader, 8)));
+            }
+            return found;
+        }
+
+        Dictionary<(ushort Character, string Account, long Epoch), int> ReadCounts(
+            (LukePhaseMember Member, StoredLukePhase Row)[] members, bool clear)
+        {
+            var found = new Dictionary<(ushort, string, long), int>();
+            string epoch = clear ? "entry_epoch" : "reward_epoch";
+            string eligibleValue = $"json_extract({prefix}_receipt,'$.Eligible')";
+            string weekValue = $"json_extract({prefix}_receipt,'$.Week')";
+            string predicate = $"{eligibleValue}=1 AND {weekValue}=@week";
+            if (db is not SqliteConnection)
+                predicate = $"JSON_TYPE({eligibleValue}) IN ('BOOLEAN','INTEGER','DOUBLE') AND JSON_TYPE({weekValue}) IN ('BOOLEAN','INTEGER','DOUBLE') AND {predicate}";
+            // 3个公共参数加每位3个身份/代次参数，每批265位共798参数。
+            foreach (var batch in members.Chunk(265))
+            {
+                using var query = db.CreateCommand(); query.Transaction = tx;
+                GuildBind(query, "@instance", instance); GuildBind(query, "@type", (byte)candidate.RaidType);
+                GuildBind(query, "@week", candidate.Week);
+                var keys = new string[batch.Length];
+                for (int row = 0; row < batch.Length; row++)
+                {
+                    GuildBind(query, "@id" + row, batch[row].Member.Character);
+                    GuildBind(query, "@account" + row, batch[row].Member.Account);
+                    GuildBind(query, "@epoch" + row, clear ? batch[row].Row.EntryEpoch : batch[row].Row.RewardEpoch);
+                    keys[row] = $"(character_id=@id{row} AND account=@account{row} AND {epoch}=@epoch{row})";
+                }
+                query.CommandText = $"SELECT character_id,account,{epoch},count(*) FROM character_raid_runs WHERE raid_type=@type AND instance_id<>@instance AND " +
+                    (clear ? "state=2 AND clear_week=@week" : predicate) +
+                    $" AND ({string.Join(" OR ", keys)}) GROUP BY character_id,account,{epoch}";
+                using var reader = query.ExecuteReader();
+                while (reader.Read())
+                    found.Add((checked((ushort)reader.GetInt32(0)), DirectoryName(reader, 1), reader.GetInt64(2)), Convert.ToInt32(reader.GetValue(3)));
+            }
+            return found;
+        }
     }
+
+    sealed record StoredLukePhase(int State, string Source, long EntryEpoch, long RewardEpoch,
+        string? Event, long? Anchor, string? Receipt);
 }
