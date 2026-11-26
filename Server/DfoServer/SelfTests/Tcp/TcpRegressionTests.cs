@@ -69,6 +69,17 @@ internal static class TcpRegressionTests
         ("battle-pass-period-utc", BattlePassOnlinePeriodTcpTests.UtcAsync),
         ("fiendwar-raid-flow", FiendwarRaidTcpTests.RunAsync),
         ("fiendwar-board-rules", (_, _, resources) => FiendwarBattlefieldTests.RunBoardProjectionAsync(resources.Archive)),
+        ("fiendwar-tick-rules", async (_, _, resources) =>
+        {
+            var archive = resources.Archive;
+            string path = DfoServer.GameWorld.Raids.RaidCatalog.Load(archive).Find(2)!.Path;
+            var tokens = archive.ReadTokens(path);
+            var symbols = archive.ReadTokens(path + ".symbol");
+            var team = DfoServer.GameWorld.Raids.FiendwarScript.Parse(path, tokens, symbols, archive.ResolveString);
+            var guide = DfoServer.GameWorld.Raids.FiendwarScript.ParseGuide(path, tokens, symbols, archive.ResolveString);
+            FiendwarBattlefieldTests.RunResources(team);
+            await FiendwarBattlefieldTests.RunTimerProjectionAsync(team, guide);
+        }),
         ("fiendwar-facility-rules", (_, _, resources) => FiendwarBattlefieldTests.RunFacilitiesAsync(resources.Archive)),
         ("fiendwar-neutral-rules", (_, _, resources) =>
         {
@@ -905,6 +916,14 @@ internal static class TcpRegressionTests
             await TownPresenceIndexTests.RunAsync(resources.Towns);
             await TownPresenceTcpTests.RunAsync(options, root, resources);
         }),
+        ("town-projection-rules", async (_, _, resources) =>
+        {
+            await TownPresenceConcurrencyTests.RunAsync();
+            await TownPresenceIndexTests.RunAppearanceAsync(resources.Towns,
+                new DfoServer.GameWorld.Events.AdventurerBenefitCatalog(resources.Archive));
+            TownTravelTests.Run(resources.Towns, DfoServer.Development.CharacterPreparation.Load(resources.Archive), resources.Archive);
+            await global::DfoServer.TownTravelPublicationTests.RunAsync(resources.Towns, resources.Characters, resources.ItemResources);
+        }),
         ("gm-events", GmEventTcpTests.RunAsync),
         ("server-event-publication", (_, _, resources) => global::DfoServer.TownTravelPublicationTests.RunServerEventPublicationAsync(resources)),
         ("gm-web-accept", GmWebAcceptTcpTests.RunAsync)
@@ -942,6 +961,8 @@ internal static class TcpRegressionTests
         "champion-policy",
         "fiendwar-reward-rules",
         "fiendwar-board-rules",
+        "fiendwar-tick-rules",
+        "town-projection-rules",
         "fiendwar-facility-rules",
         "fiendwar-neutral-rules",
         "fiendwar-recovery-movie",

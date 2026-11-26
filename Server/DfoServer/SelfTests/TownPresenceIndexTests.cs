@@ -13,7 +13,7 @@ using DfoServer.Network.Projection;
 
 namespace DfoServer;
 
-internal static class TownPresenceIndexTests
+internal static partial class TownPresenceIndexTests
 {
     sealed class Peer : IAsyncDisposable
     {

@@ -27,6 +27,11 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
         public long Serial { get; set; } = serial;
         public RaidTownScope Scope { get; set; } = RaidTownScope.Public;
         public ChannelIdentity Channel => Scene.Channel;
+        public AppearanceBodies? Appearance { get; set; }
+        public Character? AppearanceSource { get; set; }
+        public long AppearanceSecond { get; set; }
+        public bool AppearancePcRoom { get; set; }
+        public ushort AppearanceReturning { get; set; }
     }
 
     readonly object gate = new();
@@ -71,15 +76,46 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
     }
     readonly record struct Bodies(ReadOnlyMemory<byte> Actor, ReadOnlyMemory<byte> State, ReadOnlyMemory<byte> Position,
         ReadOnlyMemory<byte> Area, ReadOnlyMemory<byte> GuildAura, IReadOnlyList<byte[]> EchonSets);
+    readonly record struct AppearanceBodies(ReadOnlyMemory<byte> Actor, ReadOnlyMemory<byte> State,
+        ReadOnlyMemory<byte> GuildAura, IReadOnlyList<byte[]> EchonSets);
+
+    // 只忽略移动提交改变的位置、返回点和revision；其它Actor输入变化必须重建。
+    static bool SameAppearance(Character before, Character after) =>
+        before.Id == after.Id && before.Name == after.Name && before.Job == after.Job &&
+        before.GrowType == after.GrowType && before.Level == after.Level &&
+        before.Emotion == after.Emotion && before.CloneTitleItemId == after.CloneTitleItemId &&
+        before.BlacklistCount == after.BlacklistCount && before.VisibilityFlags == after.VisibilityFlags &&
+        before.ExpertJobType == after.ExpertJobType && before.ExpertJobExperience == after.ExpertJobExperience &&
+        before.IsPvpPrivate == after.IsPvpPrivate && ReferenceEquals(before.Inventory, after.Inventory) &&
+        ReferenceEquals(before.Learning, after.Learning) && ReferenceEquals(before.Skills, after.Skills) &&
+        ReferenceEquals(before.Guild, after.Guild) && ReferenceEquals(before.Marriage, after.Marriage) &&
+        ReferenceEquals(before.Disguise, after.Disguise) && ReferenceEquals(before.DungeonState, after.DungeonState);
+
     Bodies Capture(Member source, bool clearGuildAura = false)
     {
         var c = source.Character;
-        ReadOnlyMemory<byte> guildAura = c.Guild?.Appearance.HasAura == true || clearGuildAura
-            ? TownPackets.GuildAura(c) : default;
-        return new(TownPackets.Actor(c, source.PvpGrade, source.Channel, (clock ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds(), source.AdventureName,
-            premiumPcRoom: debugSettings?.PremiumPcRoom == true, returningAdventurerType: debugSettings?.AdventurerBenefits?.ReturningUntil(source.Owner.Account, (clock ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds()) > 0 ? (ushort)1 : (ushort)0, marriage: marriage), TownPackets.ActorState(c.Id),
-            TownPackets.Position(c, false, source.ScaledSpeed), TownPackets.Position(c, true),
-            guildAura, DfoServer.Network.Builders.Inventory.EchonEquipmentPackets.Snapshot(c));
+        long second = (clock ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
+        bool pcRoom = debugSettings?.PremiumPcRoom == true;
+        ushort returning = debugSettings?.AdventurerBenefits?.ReturningUntil(source.Owner.Account, second) > 0 ? (ushort)1 : (ushort)0;
+        // Actor的期限消费者均取整数秒；跨秒重建覆盖礼遇、黑钻、皮肤、变身和回归到期。
+        // 缓存仅归当前Member，旧包体保持只读，队列仍持有完整补实体快照并按原规则计费。
+        if (source.Appearance is not { } appearance || source.AppearanceSecond != second ||
+            source.AppearancePcRoom != pcRoom || source.AppearanceReturning != returning ||
+            source.AppearanceSource is not { } previous || !SameAppearance(previous, c))
+        {
+            appearance = new(TownPackets.Actor(c, source.PvpGrade, source.Channel, second, source.AdventureName,
+                premiumPcRoom: pcRoom, returningAdventurerType: returning, marriage: marriage), TownPackets.ActorState(c.Id),
+                c.Guild?.Appearance.HasAura == true ? TownPackets.GuildAura(c) : default,
+                DfoServer.Network.Builders.Inventory.EchonEquipmentPackets.Snapshot(c));
+            source.Appearance = appearance;
+            source.AppearanceSource = c;
+            source.AppearanceSecond = second;
+            source.AppearancePcRoom = pcRoom;
+            source.AppearanceReturning = returning;
+        }
+        return new(appearance.Actor, appearance.State, TownPackets.Position(c, false, source.ScaledSpeed),
+            TownPackets.Position(c, true), clearGuildAura && appearance.GuildAura.IsEmpty ? TownPackets.GuildAura(c) : appearance.GuildAura,
+            appearance.EchonSets);
     }
     RemoteTownActor Projection(Member source, Member target, Bodies bodies) =>
         new(source.Character.Id, source.Serial, bodies.Actor, bodies.State, bodies.Position, CaptureVisibility(source, target))
@@ -90,9 +126,6 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
         if (marriage is null || !clear && source.Character.Marriage?.Active != true) return;
         target.Sender.Post(0, 1016, marriage.Body(source.Character), "town_peer_marriage", CaptureVisibility(source, target));
     }
-
-    // 只枚举当前场景，固定接收者快照后入队。
-    Member[] Peers(Member source) => scenes[source.Scene].Where(member => !ReferenceEquals(member, source)).ToArray();
 
     void RemoveCore(GameConnectionSender sender, byte[]? departureEffect = null, byte[]? prepareEffect = null, byte[]? destinationArea = null,
         IReadOnlySet<ushort>? preserveActors = null)
@@ -107,7 +140,7 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
             scenes.Remove(departed.Scene);
         sender.InvalidateScene();
         // 取消回调在异步执行时也按精确成员身份清理。
-        foreach (var target in scene.ToArray())
+        foreach (var target in scene)
             target.Sender.Leave(departed.Character.Id, departed.Serial, departureEffect,
                 departureEffect is null ? null : () => departed.Owner.IsCurrent, prepareEffect, destinationArea,
                 hideActor: preserveActors?.Contains(target.Character.Id) == true);
@@ -130,12 +163,12 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
             if (!scenes.TryGetValue(joined.Scene, out var scene))
                 scenes.Add(joined.Scene, scene = []);
             scene.Add(joined);
-            var peers = Peers(joined);
-            if (peers.Length == 0)
+            if (scene.Count == 1)
                 return true;
             var bodies = Capture(joined);
-            foreach (var peer in peers)
+            foreach (var peer in scene)
             {
+                if (ReferenceEquals(peer, joined)) continue;
                 sender.Enter(Projection(peer, joined, Capture(peer)));
                 peer.Sender.Enter(Projection(joined, peer, bodies));
                 PublishMarriage(peer, joined);
@@ -166,12 +199,15 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
             // 实时速度只归本次场景成员，不加入角色位置或持久化快照。
             source.ScaledSpeed = scaledSpeed;
             if (!changed) return true;
-            var peers = Peers(source);
-            if (peers.Length == 0)
+            var scene = scenes[source.Scene];
+            if (scene.Count == 1)
                 return true;
             var bodies = Capture(source);
-            foreach (var target in peers)
+            foreach (var target in scene)
+            {
+                if (ReferenceEquals(target, source)) continue;
                 target.Sender.Move(Projection(source, target, bodies));
+            }
             return true;
         }
     });
@@ -197,18 +233,21 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
             bool clearMarriage = source.Character.Marriage?.Active == true && character.Marriage?.Active != true;
             bool clearGuildAura = source.Character.Guild?.Appearance.HasAura == true && character.Guild?.Appearance.HasAura != true;
             source.Character = character;
+            source.Appearance = null;
             if (!broadcast) return true;
-            var peers = Peers(source);
-            if (peers.Length == 0)
+            var scene = scenes[source.Scene];
+            if (scene.Count == 1)
                 return true;
             if (marriageOnly)
             {
-                foreach (var target in peers) PublishMarriage(source, target, clearMarriage);
+                foreach (var target in scene)
+                    if (!ReferenceEquals(target, source)) PublishMarriage(source, target, clearMarriage);
                 return true;
             }
             var bodies = Capture(source, clearGuildAura);
-            foreach (var target in peers)
+            foreach (var target in scene)
             {
+                if (ReferenceEquals(target, source)) continue;
                 target.Sender.Refresh(Projection(source, target, bodies));
                 PublishMarriage(source, target, clearMarriage);
             }
@@ -237,7 +276,7 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
         if (previous.Count == 0)
             scenes.Remove(source.Scene);
         else
-            foreach (var target in previous.ToArray())
+            foreach (var target in previous)
                 target.Sender.Leave(source.Character.Id, source.Serial, hideActor: true);
         // 同town/area不能借异区23隐藏实体；阶段隔离只隐藏地图实体，不销毁队伍引用。
         var cleared = source.Sender.ClearScene(SceneActorClear.Hide);
@@ -247,15 +286,16 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
         source.Scope = scope;
         source.Serial = ++serial;
         source.Character = character;
+        source.Appearance = null;
         if (!scenes.TryGetValue(next, out var scene))
             scenes.Add(next, scene = []);
         scene.Add(source);
-        var peers = Peers(source);
-        if (peers.Length == 0)
+        if (scene.Count == 1)
             return true;
         var bodies = Capture(source);
-        foreach (var peer in peers)
+        foreach (var peer in scene)
         {
+            if (ReferenceEquals(peer, source)) continue;
             source.Sender.Enter(Projection(peer, source, Capture(peer)));
             peer.Sender.Enter(Projection(source, peer, bodies));
             PublishMarriage(peer, source);
@@ -287,8 +327,9 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
         lock (gate)
         {
             if (!members.TryGetValue(sender, out var source) || !ReferenceEquals(source.Owner, owner)) return false;
-            foreach (var target in Peers(source))
-                if (recipient?.Invoke(source.Character, target.Character) != false)
+            // 持成员锁期间仅同步入有界队列；发送器以CancelAsync异步清理，不重入修改scene。
+            foreach (var target in scenes[source.Scene])
+                if (!ReferenceEquals(target, source) && recipient?.Invoke(source.Character, target.Character) != false)
                     target.Sender.Post(0, opcode, body, action, CaptureVisibility(source, target, recipient));
             return true;
         }

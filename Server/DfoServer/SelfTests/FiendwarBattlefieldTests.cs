@@ -22,6 +22,7 @@ internal static partial class FiendwarBattlefieldTests
         var start = DateTimeOffset.FromUnixTimeSeconds(1793410200);
         var instance = Guid.NewGuid();
         var initial = engine.Create(instance, start, 9527).State;
+        VerifyDueSelection(initial, start);
         That(initial.Instance == instance && initial.Deadline - start == TimeSpan.FromHours(1) && initial.Symbols["[fiendwar init]"] == 1,
             "漩涡启动规则真实执行，总60分钟不放缓");
         That(initial.Areas.Where(row => row.Value.Enemy is not null).Select(row => row.Key).Order().SequenceEqual(new[] { 14, 16, 18 }) &&

@@ -102,12 +102,7 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
         // 原timer与拥塞意图共用时间轴；迟到tick仍从各自真实End/Due开始后继周期。
         // 暂停项留在表内但不进入候选，避免原End已过时被反复选中空转。待移动/待产Due仍按原拥塞重试。
         int budget = 32768;
-        while (current.Timers.Where(row => row.Value.FrozenRemaining is null)
-            .Select(row => (At: row.Value.End, Type: 0, Id: (long)row.Key.Area, Key: row.Key.Kind))
-            .Concat(current.PendingMoves.Values.Select(row => (At: row.Due, Type: 1, Id: row.Serial, Key: "")))
-            .Concat(current.PendingProduction.Values.Select(row => (At: row.Due, Type: 2, Id: (long)row.Lane, Key: "")))
-            .Where(row => row.At <= now).OrderBy(row => row.At).ThenBy(row => row.Type)
-            .ThenBy(row => row.Key, StringComparer.Ordinal).ThenBy(row => row.Id).Take(1).ToArray() is [var expired])
+        while (TrySelectNextDue(current, now, out var expired))
         {
             if (--budget == 0) throw new InvalidOperationException("漩涡计时推进超过预算");
             FiendwarFieldChange change;
@@ -145,6 +140,38 @@ internal sealed class FiendwarBattlefield(FiendwarScript script, FiendwarPacing 
         }
         if (!ReferenceEquals(current, source)) current = current with { Revision = source.Revision + 1 };
         return new(current, effects.ToImmutable());
+    }
+
+    internal static bool TrySelectNextDue(FiendwarFieldState state, DateTimeOffset now,
+        out (DateTimeOffset At, int Type, long Id, string Key) next)
+    {
+        bool found = false;
+        (DateTimeOffset At, int Type, long Id, string Key) best = default;
+        foreach (var row in state.Timers)
+            if (row.Value.FrozenRemaining is null)
+                Consider(row.Value.End, 0, row.Key.Area, row.Key.Kind);
+        foreach (var row in state.PendingMoves)
+            Consider(row.Value.Due, 1, row.Value.Serial, "");
+        foreach (var row in state.PendingProduction)
+            Consider(row.Value.Due, 2, row.Value.Lane, "");
+        next = best;
+        return found;
+
+        void Consider(DateTimeOffset at, int type, long id, string key)
+        {
+            if (at > now) return;
+            // 严格沿原At、Type、Ordinal Key、Id顺序选最小项；相等时保留原枚举中的首项。
+            if (found)
+            {
+                int order = at.CompareTo(best.At);
+                if (order == 0) order = type.CompareTo(best.Type);
+                if (order == 0) order = StringComparer.Ordinal.Compare(key, best.Key);
+                if (order == 0) order = id.CompareTo(best.Id);
+                if (order >= 0) return;
+            }
+            best = (at, type, id, key);
+            found = true;
+        }
     }
 
     public FiendwarFieldChange Occupy(FiendwarFieldState source, int area, bool occupied, DateTimeOffset now)

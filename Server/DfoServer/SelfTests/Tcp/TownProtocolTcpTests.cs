@@ -18,8 +18,8 @@ internal static partial class TownProtocolTcpTests
         var serverEvents = new ServerEventService(new ServerEventRepository(fixture.Database));
         using (var peer = Open(fixture))
         {
-            peer.Send(1723);
-            peer.Expect(1, 1723, []);
+            peer.Send(1723, new byte[17]);
+            peer.Expect(1, 1723, [1, 0, 0, 0, 0]);
             foreach (ushort opcode in new ushort[]
             {
                 1748,
