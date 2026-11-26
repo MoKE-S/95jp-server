@@ -50,6 +50,7 @@ public FatigueBatteryFillResult FillFatigueBatteries(AccountOwners.Lease owner, 
         var rows = new List<(ushort Id, long Revision, int Level)>();
         using (var query = db.CreateCommand())
         {
+            query.Transaction = tx;
             query.CommandText = "SELECT id,revision,level FROM characters WHERE account=@account ORDER BY id";
             GuildBind(query, "@account", owner.Account);
             using var reader = query.ExecuteReader();
@@ -57,7 +58,7 @@ public FatigueBatteryFillResult FillFatigueBatteries(AccountOwners.Lease owner, 
         }
         if (rows.Count == 0) throw new InvalidDataException("账号没有角色");
         var before = rows.Select(row => new FatigueBatteryFillCharacter(row.Id, row.Revision,
-            ReadFatigue(db, row.Id, null) ?? throw new InvalidDataException("角色缺少疲劳状态"))).ToArray();
+            ReadFatigue(db, row.Id, tx) ?? throw new InvalidDataException("角色缺少疲劳状态"))).ToArray();
         if (expected is not null && !before.Any(row => row.Id == expected.Id && row.Revision == expected.Revision && row.Fatigue == expected.Fatigue))
             throw new InvalidOperationException("填满蓄电池的在线角色快照已变化");
         var after = before.Select((row, index) =>
