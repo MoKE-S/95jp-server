@@ -256,6 +256,7 @@ internal static class PremiumContractTcpTests
         {
             using var failed = Open(fixture);
             failed.Select(sourceRosterSlot, inventoryNotices: [(1, 713)], premiumContracts: lateRetained, expertContract: lateRetained && type == 27);
+            failed.Barrier(); // 先逐字节验完本基线首次限次刷新，再单独核验SQL失败断线无额外成功包。
             if (lateRetained)
             {
                 AssertExactPremium(failed.PremiumInfo);

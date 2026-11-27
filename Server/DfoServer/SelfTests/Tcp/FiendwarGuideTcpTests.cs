@@ -224,25 +224,47 @@ internal static class FiendwarGuideTcpTests
                 That(!cardsShown && beforeSkip == fixture.Snapshot(
                     "SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id),
                     "缺失电影确认时，演出期限之前不提前翻牌或发奖");
-                clock.Advance(1); Read();
-                That(cardsShown && cardChoices.SetEquals(new byte[] { 1, 0 }) && beforeSkip == fixture.Snapshot(
-                    "SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id),
-                    "引导缺失659一时按原20秒演出期限开放两类牌，实际资产仍等待660领取");
+                var session = Session();
+                That(session.CommandGate.Wait(TimeSpan.FromSeconds(5)), "引导截止前上条探针已结束，不抢自动奖励命令门");
+                session.CommandGate.Release();
+                clock.Advance(1);
+                That(SpinWait.SpinUntil(() => fixture.Query(
+                    "SELECT count(*) FROM character_raid_reward_receipts WHERE character_id=$p0 AND raid_type=2", peer.Id) is [[2L]],
+                    TimeSpan.FromSeconds(10)), "引导在20秒截止无需659或手动660便自动落库两类奖励");
+                That(SpinWait.SpinUntil(() => session.RaidCombatView()?.State == Game.Raids.AntonRaidBattleState.Completed,
+                    TimeSpan.FromSeconds(10)), "引导自动发奖已确认并进入原Completed收尾");
+                Read();
+                That(resultShown && victoryShown, "自动完成保留原结果和成功演出，不把Completed当成可交互空牌页");
             }
-            peer.Send(659, [1]);
-            var completedMovie = Read();
-            That(completedMovie.Any(row => row is { Kind: 1, Opcode: 659, Body: [1] }) && cardsShown &&
-                cardChoices.SetEquals(new byte[] { 1, 0 }), "引导真实电影完成后1523四及两种600空选择表开放翻牌");
+            else
+            {
+                peer.Send(659, [1]);
+                var completedMovie = Read();
+                That(completedMovie.Any(row => row is { Kind: 1, Opcode: 659, Body: [1] }) && cardsShown &&
+                    cardChoices.SetEquals(new byte[] { 1, 0 }), "引导真实电影完成后1523四及两种600空选择表开放翻牌");
+            }
+            byte selectedCard = route == 0 ? (byte)0 : (byte)3;
             foreach (byte kind in new byte[] { 1, 0 })
             {
-                peer.Send(660, [kind, 3]);
+                string BeforeClaim() => fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", peer.Id) +
+                    fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id") +
+                    fixture.Snapshot("SELECT * FROM inventory_audit_log WHERE character_id=$p0 ORDER BY audit_id", peer.Id);
+                string beforeClaim = BeforeClaim();
+                peer.Send(660, [kind, selectedCard]);
                 var claimed = Read();
+                if (route == 0)
+                {
+                    That(claimed.Any(row => row is { Kind: 1, Opcode: 660, Body: [1] }) &&
+                        !claimed.Any(row => row is { Kind: 0, Opcode: 600 }) && BeforeClaim() == beforeClaim,
+                        "引导自动发奖后迟到660只确认，不重开旧牌面或增加库存、余额、审计");
+                    continue;
+                }
                 int ack = claimed.FindIndex(row => row is { Kind: 1, Opcode: 660, Body: [1] });
                 var display = claimed.SingleOrDefault(row => row is { Kind: 0, Opcode: 600 });
                 That(ack >= 0 && display is not null && claimed.IndexOf(display) < ack && display.Body[0] == kind &&
-                    display.Body[1] == 1 && U16(display.Body, 2) == peer.Id && display.Body[4] == 3 &&
+                    display.Body[1] == 1 && U16(display.Body, 2) == peer.Id && display.Body[4] == selectedCard &&
                     display.Body[5] > 0 && display.Body.Length == 6 + 16 * display.Body[5],
-                    "引导独立原奖励非零卡位实际领取，原16B产物展示先于660成功");
+                    "引导手动非零卡位领取，原16B产物展示先于660成功");
                 if (kind == 0)
                 {
                     byte expectedCode = display!.Body[5] == 2 || U32(display.Body, 7) == 10309041 || U16(display.Body, 11) == 20 ? (byte)1 : (byte)0;
@@ -255,15 +277,15 @@ internal static class FiendwarGuideTcpTests
                 string receipts = fixture.Snapshot("SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id);
                 string assets = fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", peer.Id) +
                     fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id");
-                peer.Send(660, [kind, 3]);
+                peer.Send(660, [kind, selectedCard]);
                 That(Read().Any(row => row is { Kind: 1, Opcode: 660, Body: [1] }) && receipts ==
                     fixture.Snapshot("SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id) && assets ==
                     fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", peer.Id) +
                         fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id"),
                     "引导重复660只重放原卡位，不重复资产或收据");
-                if (kind == 1) Move(33, 1, accepted: false);
+                if (route != 0 && kind == 1) Move(33, 1, accepted: false);
             }
-            VerifyWaitingExit();
+            VerifyWaitingExit(selectedCard);
             peer.Send(665, BitConverter.GetBytes(peer.Id)); Read();
             if (route == 0)
             {
@@ -301,7 +323,7 @@ internal static class FiendwarGuideTcpTests
 
         FiendwarFailureTcpTests.Run(fixture, resources, clock);
 
-        void VerifyWaitingExit()
+        GameSession Session()
         {
             const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
             var host = typeof(TcpTestFixture).GetField("runtimeHost", flags)!.GetValue(fixture)!;
@@ -309,7 +331,11 @@ internal static class FiendwarGuideTcpTests
                 .OfType<DfoServer.Network.Protocol.GameProtocolHandler>().Single();
             var directory = typeof(DfoServer.Network.Protocol.GameProtocolHandler).GetFields(flags).Select(field => field.GetValue(protocol))
                 .OfType<OnlineSessionDirectory>().Single();
-            var session = directory.Find("fwguide")!;
+            return directory.Find("fwguide")!;
+        }
+        void VerifyWaitingExit(byte selectedCard)
+        {
+            var session = Session();
             var actor = session.ReadLukeDisconnectActorHint()!;
             var battle = session.CurrentRaidBattle(actor)!;
             var finalView = battle.View;
@@ -334,7 +360,7 @@ internal static class FiendwarGuideTcpTests
                 fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id");
             foreach (byte kind in new byte[] { 1, 0 })
             {
-                peer.Send(660, [kind, 3]);
+                peer.Send(660, [kind, selectedCard]);
                 That(Read().Any(row => row is { Kind: 1, Opcode: 660, Body: [1] }), "引导合法出图后重放本人原660成功收据");
             }
             That(receipts == fixture.Snapshot("SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id) &&

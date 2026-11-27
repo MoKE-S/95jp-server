@@ -938,6 +938,7 @@ internal static class ServerRuntime
         IGameCommandModule[] modules =
         [
             new SessionHandler(projection, log),
+            new ChannelFollowHandler(online),
             new NpcFavorHandler(new NpcFavorService(npcFavor, towns, clock), inventoryProjection, log),
             // 客户端保活：0x04FE/0x06BB 每 10 秒一次，服务端必须回同 opcode 帧（见 KeepaliveHandler）。
             new KeepaliveHandler(log),

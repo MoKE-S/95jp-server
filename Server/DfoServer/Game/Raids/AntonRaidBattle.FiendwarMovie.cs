@@ -10,7 +10,7 @@ internal sealed partial class AntonRaidBattle
     {
         if (!HasFiendwarMovieBarrierLocked() || current.State != AntonRaidBattleState.Reward ||
             current.ClockFaulted || LukeMovieBarrierReadyLocked()) return null;
-        _ = LukeRewardRemainingLocked();
+        EnsureLukeRewardAnchorLocked();
         int seconds = script.Headers.Single(row => row.Tag == "[movie end time]").Values.Max(row => row.Number);
         return TimeSpan.FromTicks(Math.Max(0, (TimeSpan.FromSeconds(seconds) -
             lukeClock.GetElapsedTime(lukeRewardAnchor!.Value)).Ticks));

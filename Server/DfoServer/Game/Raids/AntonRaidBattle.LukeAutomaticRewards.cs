@@ -19,9 +19,23 @@ internal sealed partial class AntonRaidBattle
     internal bool PreyRewardDue
     { get { lock (gate) return HasPreyAutomaticRewards && LukeRewardRemainingLocked() == TimeSpan.Zero; } }
 
+    void EnsureLukeRewardAnchorLocked()
+    {
+        if (lukeRewardPhase == current.Phase) return;
+        lukeRewardPhase = current.Phase;
+        lukeRewardAnchor = lukeClock.GetTimestamp();
+    }
+
     // 普雷结果窗会锁存完整团队表；首个真实演出完成后交付全团权益，各人演出和终局另行确认。
     TimeSpan? LukeRewardRemainingLocked()
     {
+        // 保留原grace入口的阶段/故障门禁，漩涡仅缩短已密封Reward阶段的自动交付期限。
+        if (current.ClockFaulted || current.State != AntonRaidBattleState.Reward) return null;
+        if (Kind == RaidKind.Fiendwar && HasFiendwarMovieBarrierLocked())
+        {
+            if (fiendwarMovieElapsed || LukeMovieBarrierReadyLocked()) return TimeSpan.Zero;
+            return FiendwarMovieRemainingLocked();
+        }
         var grace = LukeRewardGraceRemainingLocked();
         if (grace is null) return null;
         // 普通普雷一阶段没有原生翻牌请求；全部正式Run退场后直接履行原资格，再进入下一阶段。
@@ -38,8 +52,7 @@ internal sealed partial class AntonRaidBattle
     {
         if (lukeFlow is null && !(Kind == RaidKind.Fiendwar && HasFiendwarMovieBarrierLocked()) && !HasPreyAutomaticRewards ||
             current.ClockFaulted || current.State != AntonRaidBattleState.Reward) return null;
-        if (lukeRewardPhase != current.Phase)
-        { lukeRewardPhase = current.Phase; lukeRewardAnchor = lukeClock.GetTimestamp(); }
+        EnsureLukeRewardAnchorLocked();
         int movie = script.Headers.Single(row => row.Tag == "[movie end time]").Values.Max(row => row.Number);
         return TimeSpan.FromTicks(Math.Max(0, (TimeSpan.FromSeconds(checked(movie + 120)) -
             lukeClock.GetElapsedTime(lukeRewardAnchor!.Value)).Ticks));

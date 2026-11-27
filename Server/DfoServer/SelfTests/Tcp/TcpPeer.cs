@@ -360,6 +360,7 @@ internal sealed partial class TcpPeer : IDisposable
     public WirePacket Expect(byte kind, ushort opcode, byte[]? body = null)
     {
         var packet = Read();
+        if (opcode != 550 && TryReadInitialRaidLimitRefresh(packet)) packet = Read();
         int countUpdates = 0;
         while (opcode != 1016 && packet is { Kind: 0, Opcode: 1016 })
         {
@@ -509,6 +510,22 @@ internal sealed partial class TcpPeer : IDisposable
 
     // 已显式校验悲叹状态的选图用例使用同一真实账本断言，不交给27的兼容读取再次猜测前置包。
     public void ExpectAltarEnterCounts() => ReadDungeonEnterCounts(Read());
+
+    // 6873019f新增的首次团本开关投影会重发本人限次；仅接收与已核验初始化逐字节相同的一组。
+    internal bool TryReadInitialRaidLimitRefresh(WirePacket first)
+    {
+        if (initialRaidLimitsRead || first is not { Kind: 0, Opcode: 550 } || EnterCounts.Length == 0 ||
+            !first.Body.AsSpan().SequenceEqual(EnterCounts[0])) return false;
+        initialRaidLimitsRead = true;
+        for (int index = 0; index < EnterCounts.Length; index++)
+        {
+            var packet = index == 0 ? first : Read();
+            TestCheck.That(packet is { Kind: 0, Opcode: 550 }, "首次团本限次刷新必须连续且完整");
+            TestCheck.Bytes(packet.Body, EnterCounts[index], "首次团本限次刷新与本人初始化一致");
+        }
+        return true;
+    }
+    bool initialRaidLimitsRead;
 
     void ReadDungeonEnterCounts(WirePacket first)
     {
@@ -669,7 +686,7 @@ internal sealed partial class TcpPeer : IDisposable
         }
         if (packet is { Kind: 0, Opcode: 550 })
         {
-            ReadDungeonEnterCounts(packet);
+            if (!TryReadInitialRaidLimitRefresh(packet)) ReadDungeonEnterCounts(packet);
             packet = Read();
         }
         TestCheck.That(packet.Kind == 1 && packet.Opcode == 1347,
@@ -1335,6 +1352,7 @@ internal sealed partial class TcpPeer : IDisposable
         KnightShieldDeckBody = [];
         CollectBoxes = [];
         DungeonEnterCounts = [];
+        initialRaidLimitsRead = false;
         for (int index = 2; index < afterCargo; index++)
         {
             if (index == 5) foreach (var set in echonSets ?? []) Expect(0, 1282, set);

@@ -592,7 +592,7 @@ internal static class LukeRaidStartTcpTests
 
     static WirePacket Until(TcpPeer peer,byte kind,ushort opcode)
     {
-        for(int index=0;index<256;index++){var packet=peer.Read();if(packet.Kind==kind&&packet.Opcode==opcode)return packet;Validate(packet);}
+        for(int index=0;index<256;index++){var packet=peer.Read();if(packet.Kind==kind&&packet.Opcode==opcode)return packet;if(peer.TryReadInitialRaidLimitRefresh(packet))continue;Validate(packet);}
         throw new InvalidOperationException("Luke通知超出有界预算");
     }
     static void Drain(TcpPeer peer,Action<WirePacket>? inspect=null)
@@ -601,6 +601,7 @@ internal static class LukeRaidStartTcpTests
         for(int index=0;index<256;index++)
         {
             var packet=peer.Read();if(packet is {Kind:1,Opcode:1278}){Bytes(packet.Body,[1],"后续连接仍健康");return;}
+            if(peer.TryReadInitialRaidLimitRefresh(packet))continue;
             Validate(packet);inspect?.Invoke(packet);
         }
         throw new InvalidOperationException("Luke旁路排空超出有界预算");

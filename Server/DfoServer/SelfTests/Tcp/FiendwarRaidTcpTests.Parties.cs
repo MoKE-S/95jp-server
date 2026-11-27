@@ -597,18 +597,41 @@ internal static partial class FiendwarRaidTcpTests
             }
             if (count == 8)
             {
-                clock.Advance(20);
-                foreach (var peer in peers) Drain(peer);
-                for (var wait = Stopwatch.StartNew(); wait.Elapsed < TimeSpan.FromSeconds(5) && !peers.All(peer => movieCards.Contains(peer.Id) &&
-                    movieChoices.Contains((peer.Id, 1)) && movieChoices.Contains((peer.Id, 0)));)
+                // 屏障ACK可先于命令门释放；先等上条请求真正收尾，截止回调期间不再发探针抢门。
+                foreach (var session in Sessions(peers.ToArray()))
                 {
-                    foreach (var peer in peers) Drain(peer);
+                    That(session.CommandGate.Wait(TimeSpan.FromSeconds(5)), "自动发奖截止前原命令已结束");
+                    session.CommandGate.Release();
                 }
-                That(peers.All(peer => movieCards.Contains(peer.Id) && movieChoices.Contains((peer.Id, 1)) && movieChoices.Contains((peer.Id, 0))),
-                    "整团电影确认缺失时原演出期限也可开放两类牌面");
+                clock.Advance(20);
+                That(SpinWait.SpinUntil(AutomaticRewardsCommitted, TimeSpan.FromSeconds(10)),
+                    "八人不发送659确认或手动660，到20秒即全部提交两类奖励，不多等120秒");
+                That(SpinWait.SpinUntil(() => Sessions(peers.ToArray()).All(session =>
+                    session.RaidCombatView()?.State == AntonRaidBattleState.Completed), TimeSpan.FromSeconds(10)),
+                    "自动发奖全员确认后沿原完成态收尾");
+                foreach (var peer in peers) Drain(peer);
             }
             foreach (var peer in peers)
             {
+                if (count == 8)
+                {
+                    string RewardsAndAssets() => fixture.Snapshot("SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id) +
+                        fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", peer.Id) +
+                        fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id") +
+                        fixture.Snapshot("SELECT * FROM inventory_audit_log WHERE character_id=$p0 ORDER BY audit_id", peer.Id);
+                    string beforeReplay = RewardsAndAssets();
+                    foreach (byte kind in new byte[] { 1, 0 })
+                    {
+                        // 超时自动沿原Card0冻结；迟到的同牌手动请求仅重放已提交回执。
+                        peer.Send(660, [kind, 0]);
+                        var replay = Drain(peer);
+                        That(replay.Any(row => row is { Kind: 1, Opcode: 660, Body: [1] }) &&
+                            !replay.Any(row => row is { Kind: 0, Opcode: 600 }) &&
+                            RewardsAndAssets() == beforeReplay, "超时后手动重放两类奖励，收据、库存、余额和审计完全不增加");
+                    }
+                    VerifyWaitingExit(peer);
+                    continue;
+                }
                 That(fixture.Query("SELECT count(*) FROM character_raid_reward_receipts WHERE character_id=$p0 AND raid_type=2", peer.Id) is [[0L]],
                     "本人未领奖拒绝前确认原漩涡回执为零，peerId=" + peer.Id);
                 ExitWaiting(peer, accepted: false);
@@ -636,8 +659,9 @@ internal static partial class FiendwarRaidTcpTests
                         "首人本人两类奖励写出后即可出图，不代领、不等待其余三人的电影与翻牌");
             }
             foreach (var peer in peers) Drain(peer);
-            That(peers.All(peer => movieCards.Contains(peer.Id) && movieChoices.Contains((peer.Id, 1)) && movieChoices.Contains((peer.Id, 0))),
-                "全员真实电影确认后1523四和两种600空选择表到达原角色");
+            if (count != 8)
+                That(peers.All(peer => movieCards.Contains(peer.Id) && movieChoices.Contains((peer.Id, 1)) && movieChoices.Contains((peer.Id, 0))),
+                    "全员真实电影确认后1523四和两种600空选择表到达原角色");
             That(peers.All(peer => fixture.Query("SELECT count(*) FROM character_raid_reward_receipts WHERE character_id=$p0 AND raid_type=2", peer.Id) is [[2L]]),
                 "同框架1/4/8人实际各领取两类末期奖励");
             foreach (var peer in peers)
@@ -654,6 +678,9 @@ internal static partial class FiendwarRaidTcpTests
             Console.WriteLine("PASS fiendwar native encounter roster=" + count);
         }
         finally { foreach (var peer in peers) peer.Dispose(); }
+
+        bool AutomaticRewardsCommitted() => peers.All(peer => fixture.Query(
+            "SELECT count(*) FROM character_raid_reward_receipts WHERE character_id=$p0 AND raid_type=2", peer.Id) is [[2L]]);
 
         void ClaimRewards(TcpPeer peer)
         {
@@ -768,7 +795,7 @@ internal static partial class FiendwarRaidTcpTests
                 fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id");
             foreach (byte kind in new byte[] { 1, 0 })
             {
-                peer.Send(660, [kind, 3]);
+                peer.Send(660, [kind, count == 8 ? (byte)0 : (byte)3]);
                 That(Drain(peer).Any(row => row is { Kind: 1, Opcode: 660, Body: [1] }), "合法出图后仍可重放本人原660收据");
             }
             That(receipts == fixture.Snapshot("SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", peer.Id) &&
