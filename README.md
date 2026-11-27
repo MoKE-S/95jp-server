@@ -203,3 +203,31 @@ dotnet run --project Server/DfoServer -c Debug --no-build -- --packet-capture
 | 提示已有 `stop.request` | 确认旧实例已退出，再移除本实例 `Logs/stop.request` 后启动 |
 
 提交问题时附上所用命令、运行平台、错误文本和必要日志片段，不上传账号凭据或玩家数据库。
+
+---
+
+## AI 协作、二开指南与 FAQ
+
+### 配套三仓全景（`server95` 独立组织）
+- **游戏服务端（本仓）**：`https://gitee.com/server95/game-server.git` — 95 服务端（MariaDB 219/15）、玩家公网入口与客户端 `23104` 端口服务
+- **登录器**：`https://gitee.com/server95/launcher.git` — Windows 单文件登录器与 `Dfo95Shield` 原生透明解密护盾
+- **GM 桌面端**：`https://gitee.com/server95/gm-tool.git` — 远程管理工具、PVF 双盐加解密与登录器一键打包
+
+### 给 AI 助手 / 二开者的协作约定
+1. **PVF 双盐保护接口入口**：
+   - 配置与校验：`Server/DfoServer/ServerOptions.cs`、`Server/DfoServer/Application/ServerCommand.cs`；
+   - 接口实现：`Server/DfoServer/Network/Management/GmWebServer.PvfKey.cs`（路由 `POST /client/pvf/key`，复用客户端口 `23104`，无需新增 NAT 映射；管理口直接返回 `404`）；
+   - 定点自测：`Server/DfoServer/SelfTests/GmWebServerTests.PvfKey.cs`（49 项断言）。
+2. **线上切服与改动铁律**：
+   - 严禁未经物理冷备直接改线上库或回灌旧玩家库；不将真实 `DFO_PVF_SERVER_SALT`、数据库密码或 TLS 私钥写入仓库、日志或回执；
+   - 每次修改服务端后，必须保证 Release 构建 0 警告 0 错误，并通过受影响模块的定点自测。
+
+### PVF 加密部署与排障 FAQ
+- **Q1：服务端怎么开启 PVF 双盐密钥下发？需要新开端口吗？**
+  - **不需要新开任何 NAT 端口**，直接复用客户端网页端口 `23104`。只需通过 `0600` 权限私有环境文件向服务端进程注入两个环境变量：
+    - `DFO_PVF_SERVER_SALT=<64位十六进制>`（需与 GM 工具加密 `Script.pvf` 时使用的 `ServerSalt` 完全一致；不配置时接口返回 `404 not_configured` 保持兼容；格式非法会启动 fail-fast 退出码 `2`）；
+    - `DFO_PVF_ALLOW_PLAINTEXT=true|false`（默认 `false`，强制仅允许加密 PVF；灰度过渡期设为 `true` 可同时兼容旧明文客户端与新加密客户端）。
+- **Q2：服务端本身读取的 `Script.pvf` 需要加密吗？**
+  - **不需要**。服务端继续加载原版明文 `Script.pvf`，仅玩家客户端侧使用加密版 `Script.pvf` + 配套单文件登录器。
+- **Q3：如何快速核实线上 `/client/pvf/key` 路由已生效？**
+  - 用任意错误凭据向 `http://<服地址>:23104/client/pvf/key` 发一次 POST：若返回 `401 Unauthorized` 且响应头含 `Cache-Control: no-store` 即代表新接口已生效；若返回 `403` 说明跑的还是未合入 Phase 3 的旧版服务端。
