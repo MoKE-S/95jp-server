@@ -58,4 +58,7 @@ internal sealed record RaidPhaseEligibility(Guid Instance, RaidKind RaidType, in
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AntonPhaseQuestProgress? AntonQuestProgress { get; init; }
+    // 每阶段首次提交时冻结；不回写入场世代，避免取消限制抹掉同局更早阶段的正式消耗。
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool QuotaExempt { get; init; }
 }

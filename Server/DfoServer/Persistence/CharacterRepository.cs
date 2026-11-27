@@ -36,6 +36,7 @@ internal sealed partial class CharacterRepository(AccountDatabase database, DfoS
         (promotionClock ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds()));
     public DfoServer.GameWorld.Adventure.AdventureCatalog? AdventureCatalog => adventureCatalog;
     public FatigueBatteryCatalog? FatigueBatteryCatalog => growthCatalog?.FatigueBattery;
+    public DfoServer.Game.Raids.RaidLimitSettings RaidLimits { get; } = new();
     public Character[] List(AccountOwners.Lease owner) => owner.Execute(() =>
     {
         using var db = database.Open();

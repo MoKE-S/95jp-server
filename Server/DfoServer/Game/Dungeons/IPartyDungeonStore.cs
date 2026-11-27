@@ -21,6 +21,7 @@ internal sealed record PartyDungeonEntryCommit(Character Character, ImmutableArr
 {
     public ImmutableArray<DfoServer.Game.Guild.GuildDungeonMembership> GuildMemberships { get; init; } = [];
     public long EnteredAt { get; init; }
+    public bool QuotaExempt { get; init; }
 }
 internal sealed record PartyDungeonExitReservation(AccountOwners.Lease Owner, Character Expected, Location Position, InventoryPlan? Inventory)
 {

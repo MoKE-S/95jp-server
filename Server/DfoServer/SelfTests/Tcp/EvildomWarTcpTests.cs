@@ -249,10 +249,10 @@ internal static class EvildomWarTcpTests
                 long quotaBefore = unlimited || scenario == "ticket-solo" ? 1 : 0;
                 bool HasBattleCharge(TcpPeer peer) =>
                     fixture.Query("SELECT used FROM character_fatigue WHERE character_id=$p0", peer.Id) is [[long fatigue]] && fatigue == 30 * entries &&
-                    fixture.Query("SELECT used FROM character_weekly_dungeon WHERE character_id=$p0 AND slot=7", peer.Id) is [[long weekly]] && weekly == entries &&
+                    fixture.Query("SELECT COALESCE((SELECT used FROM character_weekly_dungeon WHERE character_id=$p0 AND slot=7),0)", peer.Id) is [[long weekly]] && weekly == (unlimited ? 0 : entries) &&
                     fixture.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=5428", peer.Id)
-                        is [[long day, long week]] && day == entries + quotaBefore && week == entries + quotaBefore * 2;
-                That(peers.All(HasBattleCharge), "每场每人扣30疲劳并记5428日周次数和冒险团周统计");
+                        is [[long day, long week]] && day == (unlimited ? quotaBefore : entries + quotaBefore) && week == (unlimited ? quotaBefore * 2 : entries + quotaBefore * 2);
+                That(peers.All(HasBattleCharge), "每场每人扣30疲劳；不限次时保持原5428日周及冒险团额度，正常模式计次");
                 leader.Send(16, selection);
                 All();
                 foreach (var peer in peers) { peer.Send(37, new byte[8]); All(peer); }

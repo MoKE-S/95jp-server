@@ -127,9 +127,11 @@ internal sealed partial class CharacterRepository
     DungeonIncountCommit? CommitDungeonIncountInTransaction(DbConnection db, DbTransaction tx,
         AccountOwners.Lease owner, Character expected, int dungeon, DungeonIncountPeriod now,
         DungeonIncountRow? row, InventoryPlan? consumption, ImmutableArray<AccountIncountCharge> account,
-        bool increment, bool check = true)
+        bool increment, bool check = true, RaidLimitSnapshot? limitSnapshot = null)
     {
-        var charges = account.IsDefault ? [] : account;
+        bool unlimited = (limitSnapshot ?? RaidLimits.Current).DungeonUnlimited(dungeon);
+        if (unlimited) { row = null; increment = false; check = false; }
+        var charges = unlimited || account.IsDefault ? [] : account;
         var usage = ReadDungeonIncount(db, tx, expected.Id, owner.Account, dungeon, now);
         if (check && row is not null && !DungeonIncountPolicy.CanEnter(row, usage)) return null;
         var used = charges.Select(charge => ReadAccountIncount(db, tx, owner.Account, charge.Dungeon, charge.Period)).ToArray();
@@ -171,7 +173,7 @@ internal sealed partial class CharacterRepository
                 GuildBind(command, "@used", Math.Min(checked(used[index] + 1), 1000000));
                 command.ExecuteNonQuery();
             }
-        return new DungeonIncountCommit(character, usage);
+        return new DungeonIncountCommit(character, usage) { QuotaExempt = unlimited };
     }
 
     // 账号级刷新地下城入场次数：覆盖所有按次限进的副本与所有重置节奏。

@@ -57,6 +57,7 @@ internal sealed partial class CharacterRepository
             using (var reader = query.ExecuteReader())
                 while (reader.Read())
                 {
+                    if (RaidLimits.DungeonUnlimited(reader.GetInt32(0))) continue;
                     counts.Add(new(reader.GetInt32(0), new(reader.GetInt32(1), reader.GetInt32(3)),
                         new(reader.GetInt32(2), reader.GetInt32(4), reader.GetInt32(6), reader.GetInt32(8)),
                         new(reader.GetInt32(5), reader.GetInt32(7))));
@@ -65,12 +66,13 @@ internal sealed partial class CharacterRepository
             query.CommandText = """
                 SELECT r.raid_type,r.clear_week,count(*) FROM character_raid_runs r
                 WHERE r.character_id=@id AND r.account=@account AND r.state=2 AND r.clear_week>=@oldestWeek
+                  AND r.reward_epoch<>9223372036854775807 AND COALESCE(CAST(json_extract(COALESCE(r.phase1_receipt,r.phase0_receipt),'$.QuotaExempt') AS CHAR),'false') NOT IN ('true','1')
                   AND r.entry_epoch=COALESCE((SELECT q.entry_epoch FROM account_raid_quota_epochs q WHERE q.account=r.account AND q.raid_type=r.raid_type),0)
                 GROUP BY r.raid_type,r.clear_week
                 """;
             using var raidReader = query.ExecuteReader();
             while (raidReader.Read())
-                if (raidReader.GetInt32(0) is >= 0 and < 4) raids.Add(new(raidReader.GetInt32(0), raidReader.GetInt32(1), raidReader.GetInt32(2)));
+                if (raidReader.GetInt32(0) is >= 0 and < 4 && !RaidLimits.Unlimited((DfoServer.Game.Raids.RaidKind)raidReader.GetInt32(0))) raids.Add(new(raidReader.GetInt32(0), raidReader.GetInt32(1), raidReader.GetInt32(2)));
         }
         var dazzleProgress = expected is null ? null : ReadDazzlementTowerProgress(db, tx, owner.Account, expected.Id);
         return new SelectionContentsState(level, usage, despair, grief, counts.ToImmutable(), raids.ToImmutable(), ReadDazzlementTower(db, tx, owner.Account), dazzleProgress);

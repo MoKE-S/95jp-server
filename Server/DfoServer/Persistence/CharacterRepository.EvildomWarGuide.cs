@@ -16,6 +16,7 @@ internal sealed partial class CharacterRepository : IEvildomWarGuideStore
         var current = Require(db, tx, owner.Account, expected.Name);
         if (current.Id != expected.Id || current.Revision != expected.Revision)
             throw new InvalidOperationException("魔界引导绑定的原角色已变化");
+        if (RaidLimits.Current.EvildomWar) return true;
         using var command = db.CreateCommand(); command.Transaction = tx;
         GuildBind(command, "@account", owner.Account);
         GuildBind(command, "@week", week);

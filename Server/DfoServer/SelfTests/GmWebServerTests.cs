@@ -18,8 +18,9 @@ internal static partial class GmWebServerTests
         internal readonly Infrastructure.MonsterAiConfiguration MonsterAi = new(Path.GetDirectoryName(audit)!);
         internal readonly Infrastructure.DungeonDropConfiguration DropControl = new(Path.GetDirectoryName(audit)!);
         internal Infrastructure.RaidStartConfiguration? RaidStart;
-        public object ReadRuntimeConfiguration(string name) => name == "raid-start" ? RaidStart!.Read() : name == "monster-ai" ? MonsterAi.Read() : DropControl.Read();
-        public object SaveRuntimeConfiguration(string name, long revision, JsonElement configuration) => name == "raid-start" ? RaidStart!.Save(revision, configuration) : name == "monster-ai"
+        internal Infrastructure.RaidLimitConfiguration? RaidLimits;
+        public object ReadRuntimeConfiguration(string name) => name == "raid-limits" ? RaidLimits!.Read() : name == "raid-start" ? RaidStart!.Read() : name == "monster-ai" ? MonsterAi.Read() : DropControl.Read();
+        public object SaveRuntimeConfiguration(string name, long revision, JsonElement configuration) => name == "raid-limits" ? RaidLimits!.Save(revision, configuration) : name == "raid-start" ? RaidStart!.Save(revision, configuration) : name == "monster-ai"
             ? MonsterAi.Save(revision, configuration) : DropControl.Save(revision, configuration);
         internal Infrastructure.GmAccountManagement? AccountManagement;
         internal readonly List<(string Account, string Name, string Operation, int CharacterId, long Revision, long? PvpRevision, int Level, int? Rating, int? PowerTitle)> ProgressWrites = [];

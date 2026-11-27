@@ -28,12 +28,13 @@ internal sealed partial class CharacterRepository
               AND COALESCE(phase1_anchor,phase0_anchor) < @day+86400 THEN 1 ELSE 0 END),0),
               COALESCE(SUM(CASE WHEN clear_week=@week THEN 1 ELSE 0 END),0)
             FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND state=2
-              AND entry_epoch=@entry
+              AND entry_epoch=@entry AND reward_epoch<>9223372036854775807 AND COALESCE(CAST(json_extract(COALESCE(phase1_receipt,phase0_receipt),'$.QuotaExempt') AS CHAR),'false') NOT IN ('true','1')
               AND (clear_week=@week OR COALESCE(phase1_anchor,phase0_anchor) >= @day)
             """;
         var result = ImmutableArray.CreateBuilder<RaidClearCount>(periods.Length);
         foreach (var period in periods)
         {
+            if (RaidLimits.Unlimited((RaidKind)period.Type)) { result.Add(new(period.Type, 0, 0)); continue; }
             query.Parameters["@type"].Value = period.Type; query.Parameters["@week"].Value = period.Week;
             query.Parameters["@day"].Value = period.DayStart;
             query.Parameters["@entry"].Value = ReadRaidQuotaEpochs(db, tx, owner.Account, (RaidKind)period.Type).Entry;

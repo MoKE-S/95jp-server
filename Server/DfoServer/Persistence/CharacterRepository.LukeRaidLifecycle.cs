@@ -31,13 +31,14 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
         IntegerParameter(command, "@entryEpoch"); IntegerParameter(command, "@rewardEpoch");
         command.CommandText = "SELECT EXISTS(SELECT 1 FROM character_raid_reward_receipts WHERE instance_id=@instance AND raid_type<>@type)";
         if (Convert.ToInt32(command.ExecuteScalar()) != 0) throw new InvalidDataException("卢克终结不能覆盖其它类型实例");
+        bool configuredUnlimited = RaidLimits.Unlimited(candidate.RaidType);
         var rows = ReadPhaseRows();
         var pending = candidate.Members.Select(member => (Member: member, Row: rows.GetValueOrDefault((member.Character, member.Account))))
             .Where(row => row.Row is { State: 0, Receipt: null } stored && row.Member.Present && stored.Source == candidate.Source)
             .Select(row => (row.Member, Row: row.Row!)).ToArray();
         var clears = ReadCounts(candidate.FinalPhase ? pending : [], clear: true);
         var eligibility = ReadCounts(pending.Where(row => row.Member.CommittedRuns >= candidate.Policy.MinimumCommittedRuns &&
-            (!candidate.FinalPhase || clears.GetValueOrDefault((row.Member.Character, row.Member.Account, row.Row.EntryEpoch)) < candidate.WeeklyClearLimit)).ToArray(), clear: false);
+            (!candidate.FinalPhase || clears.GetValueOrDefault((row.Member.Character, row.Member.Account, row.Row.EntryEpoch)) < candidate.WeeklyClearLimit || configuredUnlimited || row.Row.RewardEpoch == RaidLimitSettings.ExemptEpoch)).ToArray(), clear: false);
         var result = ImmutableArray.CreateBuilder<RaidPhaseEligibility>(candidate.Members.Length);
         var materials = new Dictionary<string, ImmutableSortedDictionary<int, AccountMaterialBalance>>(StringComparer.Ordinal);
         foreach (var member in candidate.Members)
@@ -70,7 +71,8 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
             bool counts = present && candidate.FinalPhase;
             string reason = state < 0 ? "admission-missing" : source != candidate.Source ? "admission-source-changed" :
                 !present ? "admission-abandoned" : "eligible";
-            if (counts)
+            bool unlimited = configuredUnlimited || rewardEpoch == RaidLimitSettings.ExemptEpoch;
+            if (counts && !unlimited)
             {
                 if (clears.GetValueOrDefault((member.Character, member.Account, entryEpoch)) >= candidate.WeeklyClearLimit)
                 { counts = false; present = false; reason = "weekly-clear-limit"; }
@@ -78,7 +80,7 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
             bool eligible = present;
             if (eligible && member.CommittedRuns < candidate.Policy.MinimumCommittedRuns)
             { eligible = false; reason = "phase-participation"; }
-            if (eligible)
+            if (eligible && !unlimited)
             {
                 if (eligibility.GetValueOrDefault((member.Character, member.Account, rewardEpoch)) >= candidate.Policy.WeeklyEligibilityLimit)
                 { eligible = false; reason = "phase-eligibility-limit"; }
@@ -99,7 +101,7 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
                     AccountMaterialService.RaidWeek(candidate.Anchor));
             }
             var receipt = new RaidPhaseEligibility(candidate.Instance, candidate.RaidType, candidate.Phase, candidate.Event,
-                candidate.Anchor.ToUnixTimeSeconds(), member.Character, counts, eligible, reason, frozenRewards.Source, candidate.Week, offers);
+                candidate.Anchor.ToUnixTimeSeconds(), member.Character, counts, eligible, reason, frozenRewards.Source, candidate.Week, offers) { QuotaExempt = unlimited };
             result.Add(receipt);
             // 缺行不能补造；删角后Import同id仍无原instance能力。已放弃行只记拒绝结果，不重新激活。
             if (state < 0) continue;
@@ -156,7 +158,7 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
             string epoch = clear ? "entry_epoch" : "reward_epoch";
             string eligibleValue = $"json_extract({prefix}_receipt,'$.Eligible')";
             string weekValue = $"json_extract({prefix}_receipt,'$.Week')";
-            string predicate = $"{eligibleValue}=1 AND {weekValue}=@week";
+            string predicate = $"{eligibleValue}=1 AND {weekValue}=@week AND COALESCE(CAST(json_extract({prefix}_receipt,'$.QuotaExempt') AS CHAR),'false') NOT IN ('true','1')";
             if (db is not SqliteConnection)
                 predicate = $"JSON_TYPE({eligibleValue}) IN ('BOOLEAN','INTEGER','DOUBLE') AND JSON_TYPE({weekValue}) IN ('BOOLEAN','INTEGER','DOUBLE') AND {predicate}";
             // 3个公共参数加每位3个身份/代次参数，每批265位共798参数。
@@ -174,7 +176,7 @@ internal sealed partial class CharacterRepository : ILukeRaidLifecycleStore
                     keys[row] = $"(character_id=@id{row} AND account=@account{row} AND {epoch}=@epoch{row})";
                 }
                 query.CommandText = $"SELECT character_id,account,{epoch},count(*) FROM character_raid_runs WHERE raid_type=@type AND instance_id<>@instance AND " +
-                    (clear ? "state=2 AND clear_week=@week" : predicate) +
+                    (clear ? "state=2 AND reward_epoch<>9223372036854775807 AND COALESCE(CAST(json_extract(COALESCE(phase1_receipt,phase0_receipt),'$.QuotaExempt') AS CHAR),'false') NOT IN ('true','1') AND clear_week=@week" : predicate) +
                     $" AND ({string.Join(" OR ", keys)}) GROUP BY character_id,account,{epoch}";
                 using var reader = query.ExecuteReader();
                 while (reader.Read())

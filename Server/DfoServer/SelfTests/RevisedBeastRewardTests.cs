@@ -150,14 +150,14 @@ internal static class RevisedBeastRewardTests
         long Scalar(string sql){using var db=Open();using var cmd=db.CreateCommand();cmd.CommandText=sql;return Convert.ToInt64(cmd.ExecuteScalar());}
         SqliteConnection Open(){var db=new SqliteConnection("Data Source="+path+";Pooling=False;Foreign Keys=True");db.Open();return db;}
     }
-    static RevisedBeastRewardPlan Plan(Character role,SinglePlayerDungeonRun run,bool annePaid=false)
+    internal static RevisedBeastRewardPlan Plan(Character role,SinglePlayerDungeonRun run,bool annePaid=false)
     {
         var rules=run.Entry.RevisedBeastEncounter!;
         var rewards=run.RevisedBeastTerminal!.Success ? ImmutableArray.Create(new InventoryReward(rules.HierroRewardItem,1)) :
             ImmutableArray<InventoryReward>.Empty;
         return new(role,run.RevisedBeastTerminal!,run.Entry.DungeonId,run.Entry.Difficulty,RewardInventory(role,rewards),rewards,new(20261101,20261029),2,4);
     }
-    static RevisedBeastStageRewardPlan StagePlan(Character role,SinglePlayerDungeonRun run)
+    internal static RevisedBeastStageRewardPlan StagePlan(Character role,SinglePlayerDungeonRun run)
     {
         var rewards=ImmutableArray.Create(new InventoryReward(run.Entry.RevisedBeastEncounter!.AnneRewardItem,1));
         return new(role,run.RevisedBeastAnneStage!,RewardInventory(role,rewards),rewards,new(20261101,20261029),2,4);

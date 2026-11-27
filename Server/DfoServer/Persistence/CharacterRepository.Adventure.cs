@@ -113,7 +113,7 @@ internal sealed partial class CharacterRepository
                 AND COALESCE(r.phase1_anchor,r.phase0_anchor)<@dayStart+86400 THEN 1 ELSE 0 END),
               SUM(CASE WHEN r.clear_week=CASE r.raid_type
                 WHEN 1 THEN @lukeWeek WHEN 2 THEN @fiendWeek ELSE @preyWeek END THEN 1 ELSE 0 END)
-            FROM character_raid_runs r WHERE r.account=@account AND r.state=2 AND r.raid_type IN (1,2,3)
+            FROM character_raid_runs r WHERE r.account=@account AND r.state=2 AND r.reward_epoch<>9223372036854775807 AND COALESCE(CAST(json_extract(COALESCE(r.phase1_receipt,r.phase0_receipt),'$.QuotaExempt') AS CHAR),'false') NOT IN ('true','1') AND r.raid_type IN (1,2,3)
               AND r.entry_epoch=COALESCE((SELECT q.entry_epoch FROM account_raid_quota_epochs q
                 WHERE q.account=r.account AND q.raid_type=r.raid_type),0)
               AND (r.clear_week=CASE r.raid_type WHEN 1 THEN @lukeWeek WHEN 2 THEN @fiendWeek ELSE @preyWeek END
@@ -124,6 +124,7 @@ internal sealed partial class CharacterRepository
             while (reader.Read())
                 if (usage.TryGetValue(checked((ushort)reader.GetInt64(0)), out var row))
                 {
+                    if (RaidLimits.Unlimited((RaidKind)reader.GetInt32(1))) continue;
                     int slot = 3 - reader.GetInt32(1);
                     row.Day[slot] = checked(Convert.ToInt32(reader.GetValue(2)));
                     row.Week[slot] = checked(Convert.ToInt32(reader.GetValue(3)));

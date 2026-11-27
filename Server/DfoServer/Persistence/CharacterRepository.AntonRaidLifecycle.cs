@@ -37,12 +37,14 @@ internal sealed partial class CharacterRepository : IAntonRaidLifecycleStore
         foreach (var member in candidate.Members)
         {
             command.Parameters["@id"].Value = member.Character; command.Parameters["@account"].Value = member.Account;
-            command.CommandText = $"SELECT state,source,entry_epoch,{prefix}_receipt,phase0_receipt FROM character_raid_runs WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=0";
+            command.CommandText = $"SELECT state,source,entry_epoch,{prefix}_receipt,phase0_receipt,reward_epoch FROM character_raid_runs WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=0";
             int state;
+            bool unlimited = RaidLimits.Unlimited(RaidKind.Anton);
             using (var reader = command.ExecuteReader())
             {
                 if (!reader.Read() || DirectoryName(reader, 1) != member.Policy.Source)
                     throw new InvalidDataException("安徒恩阶段缺少原666身份或来源已变化");
+                unlimited |= reader.GetInt64(5) == RaidLimitSettings.ExemptEpoch;
                 state = reader.GetInt32(0); command.Parameters["@entryEpoch"].Value = reader.GetInt64(2);
                 if (!reader.IsDBNull(3))
                 {
@@ -59,9 +61,9 @@ internal sealed partial class CharacterRepository : IAntonRaidLifecycleStore
                 if (candidate.Phase == 1 && reader.IsDBNull(4)) throw new InvalidDataException("安徒恩最终通关缺少阶段0回执");
             }
             bool eligible = !candidate.TimedOut && state == 0;
-            if (eligible && candidate.Phase == 1)
+            if (eligible && candidate.Phase == 1 && !unlimited)
             {
-                command.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=0 AND state=2 AND clear_week=@week AND entry_epoch=@entryEpoch AND instance_id<>@instance";
+                command.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=0 AND state=2 AND reward_epoch<>9223372036854775807 AND COALESCE(CAST(json_extract(COALESCE(phase1_receipt,phase0_receipt),'$.QuotaExempt') AS CHAR),'false') NOT IN ('true','1') AND clear_week=@week AND entry_epoch=@entryEpoch AND instance_id<>@instance";
                 eligible = Convert.ToInt32(command.ExecuteScalar()) < RaidRewardRules.WeeklyClearLimit;
             }
             bool counts = eligible && candidate.Phase == 1;
@@ -69,6 +71,7 @@ internal sealed partial class CharacterRepository : IAntonRaidLifecycleStore
                 candidate.Anchor.ToUnixTimeSeconds(), member.Character, counts, eligible,
                 candidate.TimedOut ? "phase-timeout" : eligible ? "eligible" : "admission-abandoned-or-weekly-limit", member.Policy.Source, candidate.Week, member.Policy.Offers)
             {
+                QuotaExempt = unlimited,
                 AntonQuestProgress = eligible && snapshots.SingleOrDefault(row => row.Character == member.Character) is { } snapshot
                     ? CommitAntonQuestProgress(db, tx, candidate.Phase, snapshot) : null
             };

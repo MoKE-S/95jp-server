@@ -17,7 +17,8 @@ internal readonly record struct DungeonIncountUsage(int DailyUsed, int WeeklyUse
 internal readonly record struct DungeonIncountPeriod(int Day, int Week);
 internal readonly record struct StoredDungeonIncount(int Dungeon, DungeonIncountPeriod Period, DungeonIncountUsage Usage);
 internal readonly record struct DungeonEnterCount(uint Dungeon, byte Daily, byte Weekly);
-internal sealed record DungeonIncountCommit(Character Character, DungeonIncountUsage Usage);
+internal sealed record DungeonIncountCommit(Character Character, DungeonIncountUsage Usage)
+{ public bool QuotaExempt { get; init; } }
 // 账号次数一次记账：副本、当前周期键（每日为日键，每周为周起始日键）、上限；Check=false 为 [enter add incount dungeon index] 连带记次，不做拒绝判断。
 internal readonly record struct AccountIncountCharge(int Dungeon, int Period, int Limit, bool Check);
 
@@ -70,7 +71,7 @@ internal static class DungeonIncountPolicy
         new(storedPeriod.Day == now.Day ? stored.DailyUsed : 0, storedPeriod.Week == now.Week ? stored.WeeklyUsed : 0,
             storedPeriod.Day == now.Day ? stored.DailyExtra : 0, storedPeriod.Week == now.Week ? stored.WeeklyExtra : 0);
 
-    // 不限模式保持客户端已有的正数额度展示，实际已用次数仍写原账本。
+    // Unlimited只决定准入与正数投影；是否扣正式次数由原入场事务冻结并返回。
     public static int DailyRemaining(DungeonIncountRow row, DungeonIncountUsage usage) =>
         row.Unlimited ? row.Limit : Math.Max(0, checked(row.Limit + usage.DailyExtra) - usage.DailyUsed);
     // 无周上限（第二值 <=0）：第二个 u8 回填日剩余，使 min(+0x6C68,+0x6C7C) 仍等于日剩余。

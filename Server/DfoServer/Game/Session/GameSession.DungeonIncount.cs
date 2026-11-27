@@ -79,7 +79,7 @@ internal sealed partial class GameSession
 
     DungeonIncountRow? IncountRow(uint dungeon) =>
         incounts is not null && dungeon <= int.MaxValue && incounts.Find((int)dungeon) is { Limit: > 0 } row
-            ? incounts.Dimension?.Contains((int)dungeon) == true && Selected is { } character
+            ? repository.RaidLimits?.DungeonUnlimited(row.CountKey) == true ? row with { Unlimited = true } : incounts.Dimension?.Contains((int)dungeon) == true && Selected is { } character
                 ? row with { Limit = row.Limit + DimensionEntryTicketService.Extra(character.Inventory, IncountNow()) } : row : null;
 
     // 进入 dungeon 要记的账号次数：自身（Check）+ [enter add incount dungeon index] 连带副本（只记不拦）。
@@ -100,7 +100,7 @@ internal sealed partial class GameSession
                 var usage = repository.LoadDungeonIncount(owner, character.Id, row.CountKey,
                     DungeonIncountPolicy.Period(now, incounts.WeeklyResetDay(row.CountKey)));
                 // 两祭坛由专用入场账本投影；通用账本从不扣这两项，不能随后以满次数覆盖真实剩余。
-                var viewRow = incounts.Dimension?.Contains(row.CountKey) == true
+                var viewRow = repository.RaidLimits?.DungeonUnlimited(row.CountKey) == true ? row with { Unlimited = true } : incounts.Dimension?.Contains(row.CountKey) == true
                     ? row with { Limit = row.Limit + DimensionEntryTicketService.Extra(character.Inventory, IncountNow()) } : row;
                 result.AddRange(DungeonIncountPolicy.Views(viewRow, usage)
                     .Where(count => count.Dungeon is not (11006 or 11007)));
@@ -128,12 +128,13 @@ internal sealed partial class GameSession
         int id = (int)dungeonId;
         var row = rowOverride ?? IncountRow(dungeonId);
         var period = IncountPeriod(row?.CountKey ?? id);
-        if (row is not null && !DungeonIncountPolicy.CanEnter(row, usageOverride ?? repository.LoadDungeonIncount(owner, expected.Id, row.CountKey, period)))
+        bool unlimited = repository.RaidLimits?.DungeonUnlimited(id) == true;
+        if (!unlimited && row is not null && !DungeonIncountPolicy.CanEnter(row, usageOverride ?? repository.LoadDungeonIncount(owner, expected.Id, row.CountKey, period)))
         {
             rejection = "dungeon-incount-exhausted";
             return null;
         }
-        var account = AccountCharges(id);
+        var account = unlimited ? [] : AccountCharges(id);
         if (account.Any(charge => charge.Check && repository.LoadAccountDungeonIncount(owner, charge.Dungeon, charge.Period) >=
             checked(charge.Limit + repository.LoadAccountDungeonIncountExtra(owner, charge.Dungeon, charge.Period))))
         {

@@ -21,6 +21,7 @@ internal sealed class ServiceDayProjection(GameConnectionContext context, Server
     int? missionDay;
     long missionEpoch = -1;
     (long Epoch, long Revision)? quotaPublished;
+    DfoServer.Game.Raids.RaidLimitSnapshot? raidLimitsPublished;
     public async Task<bool> PublishAsync()
     {
         if (!context.Session.CanAdvanceServiceDay()) return false;
@@ -81,6 +82,17 @@ internal sealed class ServiceDayProjection(GameConnectionContext context, Server
         if (context.DailyAttendance is { } attendance) await attendance.RefreshAsync();
         if (context.MonsterMockBattle is { } mockBattle) await mockBattle.RefreshAsync();
         town.PublishLukeChannelCards(context);
+        var limitSnapshot = context.Session.RaidLimitsSnapshot;
+        if (!ReferenceEquals(raidLimitsPublished, limitSnapshot))
+        {
+            bool CurrentLimits() => ReferenceEquals(context.Session.RaidLimitsSnapshot, limitSnapshot) && context.Owner.IsCurrent;
+            RaidClearProjection.Refresh(context, CurrentLimits);
+            foreach (var count in context.Session.EnterCounts())
+                await context.Notify(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Remaining(count),
+                    "raid_limits_count_refresh", CurrentLimits);
+            await town.RefreshRevisedBeastCountsAsync(context, CurrentLimits);
+            raidLimitsPublished = limitSnapshot;
+        }
         var quota = (Epoch: context.Session.SelectionEpoch, Revision: context.Session.QuotaDisplayRevision);
         if (quotaPublished is { } previousQuota && previousQuota.Epoch == quota.Epoch && previousQuota.Revision != quota.Revision)
             await town.RefreshRevisedBeastCountsAsync(context, () => context.Session.SelectionEpoch == quota.Epoch &&

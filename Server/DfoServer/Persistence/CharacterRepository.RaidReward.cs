@@ -56,6 +56,13 @@ internal sealed partial class CharacterRepository : IRaidRewardStore
         var runQuota = ReadRaidRunQuotaEpochs(db, tx, owner.Account, expected.Id, prepared.Instance, prepared.RaidType);
         if (runQuota is null && (prepared.RaidType != RaidKind.Anton || AntonResourceRewards.IsFormalSource(prepared.Source))) return null;
         long rewardEpoch = runQuota?.Reward ?? ReadRaidQuotaEpochs(db, tx, owner.Account, prepared.RaidType).Reward;
+        // 读取首次签发的阶段归属；后来关开配置不能把同一阶段重签为另一种额度。
+        string phaseReceipt = prepared.Phase == 0 ? "phase0_receipt" : "phase1_receipt";
+        command.CommandText = $"SELECT {phaseReceipt} FROM character_raid_runs WHERE character_id=@id AND account=@account AND instance_id=@instance AND raid_type=@type";
+        string? frozen = DirectoryScalarText(command.ExecuteScalar());
+        bool unlimited = rewardEpoch == RaidLimitSettings.ExemptEpoch ||
+            frozen is not null && JsonSerializer.Deserialize<RaidPhaseEligibility>(frozen)?.QuotaExempt == true;
+        if (unlimited) rewardEpoch = RaidLimitSettings.ExemptEpoch;
         GuildBind(command, "@rewardEpoch", rewardEpoch);
         // 产品规格KB-20261026T064659-c2fb533dc5：每角色每周2次，周四06:00。
         // 用完最终奖励次数后，另一实例的第一阶段也不能继续领奖；同一实例的后续牌种不再占一次。
@@ -63,7 +70,7 @@ internal sealed partial class CharacterRepository : IRaidRewardStore
         if (prepared.RaidType == RaidKind.Anton)
         {
             command.CommandText += " AND raid_type=0";
-            if (Convert.ToInt32(command.ExecuteScalar()) >= RaidRewardRules.WeeklyClearLimit) return null;
+            if (!unlimited && Convert.ToInt32(command.ExecuteScalar()) >= RaidRewardRules.WeeklyClearLimit) return null;
             if (AntonResourceRewards.IsFormalSource(prepared.Source))
             {
                 if (prepared.Phase is not (0 or 1) || prepared.FinalPhase != (prepared.Phase == 1)) return null;

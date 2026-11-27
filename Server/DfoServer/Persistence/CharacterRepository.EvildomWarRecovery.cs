@@ -73,8 +73,8 @@ internal sealed partial class CharacterRepository : IEvildomWarStore
                     throw new InvalidOperationException("魔界支付合同不支持额外账号费或物品费");
                 var before = r.Expected.Fatigue; var paid = results[i].Character.Fatigue;
                 var payment = new EvildomWarPayment(r.Charge.Identity, seat.Slot, seat.BusinessDay, count.Dungeon, count.Period,
-                    r.Charge.Weekly, checked((ushort)((before?.Remaining ?? 0) - (paid?.Remaining ?? 0))),
-                    checked((ushort)((paid?.Used ?? 0) - (before?.Used ?? 0))));
+                    results[i].QuotaExempt ? null : r.Charge.Weekly, checked((ushort)((before?.Remaining ?? 0) - (paid?.Remaining ?? 0))),
+                    checked((ushort)((paid?.Used ?? 0) - (before?.Used ?? 0)))) { QuotaExempt = results[i].QuotaExempt };
                 GuildBind(command, "@payment", JsonSerializer.Serialize(payment));
                 command.CommandText = """
                     INSERT INTO character_evildom_war_seats(character_id,account,battle_id,binding_token,payment_json,latest_instance)
@@ -267,8 +267,8 @@ using var command = WarCommand(db, tx, owner.Account, characterId, before.Battle
                   weekly_used=CASE WHEN week=@week THEN MAX(0,weekly_used-1) ELSE weekly_used END
                 WHERE character_id=@id AND account=@account AND dungeon=@dungeon
                 """ : "UPDATE character_dungeon_incount SET\n  daily_used=CASE WHEN day=@day THEN GREATEST(0,daily_used-1) ELSE daily_used END,\n  weekly_used=CASE WHEN week=@week THEN GREATEST(0,weekly_used-1) ELSE weekly_used END\nWHERE character_id=@id AND account=@account AND dungeon=@dungeon");
-            command.ExecuteNonQuery();
-            if (payment.Weekly is { } weekly)
+            if (!payment.QuotaExempt) command.ExecuteNonQuery();
+            if (!payment.QuotaExempt && payment.Weekly is { } weekly)
             {
                 GuildBind(command, "@panelWeek", weekly.Week); GuildBind(command, "@slot", weekly.Slot);
                 command.CommandText = (db is SqliteConnection ? """

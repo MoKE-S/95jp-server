@@ -52,6 +52,7 @@ internal sealed partial class CharacterRepository
                 GuildBind(insert, "@account", account); GuildBind(insert, "@type", (byte)type); insert.ExecuteNonQuery();
             }
             long next = checked(epoch + 1);
+            if (next == RaidLimitSettings.ExemptEpoch) throw new InvalidDataException("正式额度世代已耗尽");
             using var update = db.CreateCommand(); update.Transaction = tx;
             update.CommandText = axis == RaidQuotaAxis.Entry
                 ? "UPDATE account_raid_quota_epochs SET entry_epoch=@next WHERE account=@account AND raid_type=@type AND entry_epoch=@old AND reward_epoch=@reward"

@@ -15,7 +15,8 @@ internal interface IRevisedBeastRewardStore
 internal sealed record RevisedBeastRecord(uint Points, uint ElapsedSeconds);
 internal sealed record RevisedBeastCounts(uint DailyEntriesUsed, uint WeeklyEntriesUsed, byte DailyRewards, byte WeeklyRewards);
 internal sealed record RevisedBeastCountsReceipt(Character Character, long Generation, long SelectionEpoch,
-    DungeonIncountPeriod Period, RevisedBeastCounts Counts);
+    DungeonIncountPeriod Period, RevisedBeastCounts Counts)
+{ public DfoServer.Game.Raids.RaidLimitSnapshot? Limits { get; init; } }
 internal sealed record RevisedBeastRewardPlan(Character Expected, RevisedBeastTerminal Terminal, uint DungeonId, byte Difficulty,
     InventoryPlan Inventory, ImmutableArray<InventoryReward> Rewards, DungeonIncountPeriod Period,
     int DailyLimit, int WeeklyLimit);

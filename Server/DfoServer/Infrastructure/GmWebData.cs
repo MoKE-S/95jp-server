@@ -19,7 +19,7 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
     MonsterAiConfiguration? monsterAi = null, DungeonDropConfiguration? dropControl = null,
     GmAccountManagement? accountManagement = null, GmProgressManagement? progressManagement = null, GmSocialManagement? socialManagement = null,
     RaidStartConfiguration? raidStartConfiguration = null, GmAppearanceManagement? appearanceManagement = null,
-    GmInventoryManagement? inventoryManagement = null, MailRewardService? mailRewards = null, Func<string, string, string, int, long, object>? structuredCharacter = null) : IGmWebData
+    GmInventoryManagement? inventoryManagement = null, MailRewardService? mailRewards = null, Func<string, string, string, int, long, object>? structuredCharacter = null, RaidLimitConfiguration? raidLimits = null) : IGmWebData
 {
     public GmAudit Audit => audit;
     public object ManageStructuredCharacter(string operation, string account, string name, int characterId, long value) =>
@@ -84,6 +84,7 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
         "monster-ai" when monsterAi is not null => monsterAi.Read(),
         "drop-control" when dropControl is not null => dropControl.Read(),
         "raid-start" when raidStartConfiguration is not null => raidStartConfiguration.Read(),
+        "raid-limits" when raidLimits is not null => raidLimits.Read(),
         _ => throw new InvalidOperationException("当前服务没有装配此运行配置")
     };
     public object SaveRuntimeConfiguration(string name, long expectedRevision, JsonElement configuration) => name switch
@@ -91,6 +92,7 @@ internal sealed class GmWebData(ServerOptions options, DateTimeOffset startedAt,
         "monster-ai" when monsterAi is not null => monsterAi.Save(expectedRevision, configuration),
         "drop-control" when dropControl is not null => dropControl.Save(expectedRevision, configuration),
         "raid-start" when raidStartConfiguration is not null => raidStartConfiguration.Save(expectedRevision, configuration),
+        "raid-limits" when raidLimits is not null => raidLimits.Save(expectedRevision, configuration),
         _ => throw new InvalidOperationException("当前服务没有装配此运行配置")
     };
 

@@ -7,6 +7,7 @@ internal static class TcpRegressionTests
 {
     static readonly (string Name, Func<ServerOptions, string, TcpTestResources, Task> Run)[] Groups =
     [
+        ("raid-limits", async (_, root, resources) => { RaidLimitTests.Run(resources, root); await GmWebServerTests.RunRaidLimitsAsync(Path.Combine(root, "http")); }),
         ("raid-clear-announcements", async (_, _, _) => { RaidClearAnnouncementTests.RunCore(); await RaidClearAnnouncementTests.RunTransportAsync(); }),
         ("raid-clear-anton", (_, root, resources) => { AntonRaidTimerTests.Run(Path.Combine(root, "raid-clear-anton", "game.db"), resources); return Task.CompletedTask; }),
         ("gm-benefit-partner", async (options, root, resources) =>
@@ -969,7 +970,7 @@ internal static class TcpRegressionTests
         "fiendwar-neutral-rules",
         "fiendwar-recovery-movie",
         "fiendwar-shared-limits",
-        "fiendwar-quota-consumption",
+        "fiendwar-quota-consumption", "raid-limits",
         "settings-snapshot-rules",
         "equipment-power-rules",
         "frame-crc-rules",

@@ -13,6 +13,7 @@ internal static class SelfTestRunner
 {
     public static async Task RunCoreAsync(string? songPvfPath = null, bool loadSongPvf = true)
     {
+        RaidLimitConfigurationTests.RunCore();
         Testing.RaidClearAnnouncementTests.RunCore();
         NativePeerConnectionTests.RunCore();
         DevelopmentProficiencyTests.RunCore();

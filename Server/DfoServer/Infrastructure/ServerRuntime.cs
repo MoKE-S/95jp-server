@@ -296,8 +296,10 @@ internal static class ServerRuntime
         var epicProductionProjection=new EpicProductionProjection(clock);
         var collectBoxProjection = new CollectBoxProjection(itemResources.CollectBoxes, clock,
             itemResources.EpicCollection, itemResources.EpicCollectionNativeBox);
-        var incounts = LoadIncounts(pvf, options.EvildomWarUnlimited);
-        if (incounts?.Find(5428) is { Unlimited: true })
+        var raidLimits = new RaidLimitConfiguration(options.DataDirectory, repository.RaidLimits, options.EvildomWarUnlimited);
+        raidLimits.Reload();
+        var incounts = LoadIncounts(pvf, false);
+        if (repository.RaidLimits.Current.EvildomWar)
             log.Write("startup", new { Stage = "Evildom War entry quota", State = "complete", Unlimited = true });
         var ticketRewardLimits = incounts is null ? null : ClearRewardLimitCatalog.Load(pvf);
         var weaponSkinService = new InventorySkinStorageService(itemResources.Items, itemResources.Skins,
@@ -1215,7 +1217,7 @@ internal static class ServerRuntime
                     new InventoryService(itemResources.Items, itemResources.GoldLimits, itemResources.EpicPieces, itemResources.Contracts, clock), mailbox),
                 new Game.Mailbox.MailRewardService(repository, mailbox, request =>
                     DevelopmentGm.PrepareMailReward(request, mailbox, itemResources.Items, itemResources.GoldLimits, (clock ?? TimeProvider.System).GetUtcNow())),
-                new GmStructuredCharacterManagement(repository, owners, progress, clock ?? TimeProvider.System).Write), stop, capture, options,
+                new GmStructuredCharacterManagement(repository, owners, progress, clock ?? TimeProvider.System).Write, raidLimits), stop, capture, options,
                 available => { rechargeWebAvailable = available; webReady.TrySetResult(); },
                 error => log.Write("client_web_failed", new { Address = options.ListenAddress, Port = options.RechargeWebPort,
                     Reason = error.GetType().Name, error.Message, Continuing = "Game listeners remain enabled" }),

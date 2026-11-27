@@ -11,13 +11,13 @@ internal static partial class GmWebServer
     {
         app.MapGet("/api/configurations/{name}", (string name) =>
         {
-            if (name is not ("monster-ai" or "drop-control" or "raid-start")) return Bad("未知运行配置");
+            if (name is not ("monster-ai" or "drop-control" or "raid-start" or "raid-limits")) return Bad("未知运行配置");
             try { return Results.Json(new { ok = true, data = data.ReadRuntimeConfiguration(name) }); }
             catch (Exception error) when (error is InvalidOperationException or InvalidDataException or JsonException or IOException or UnauthorizedAccessException) { return Bad(error.Message); }
         });
         app.MapPost("/api/configurations/{name}", (HttpContext http, string name, ConfigurationBody body) =>
         {
-            if (name is not ("monster-ai" or "drop-control" or "raid-start")) return Bad("未知运行配置");
+            if (name is not ("monster-ai" or "drop-control" or "raid-start" or "raid-limits")) return Bad("未知运行配置");
             if (body.Confirm != true || body.ExpectedRevision is not >= 0 || body.Configuration.ValueKind != JsonValueKind.Object)
                 return Bad("请重新读取配置并确认保存");
             try
@@ -31,6 +31,8 @@ internal static partial class GmWebServer
             {
                 data.Audit.Append(new(DateTimeOffset.Now, Operator(http), "configuration", name,
                     "保存运行配置", false, "", "", error.Message));
+                if (name == "raid-limits" && error is InvalidOperationException)
+                    return Results.Json(new { ok = false, error = error.Message }, statusCode: StatusCodes.Status409Conflict);
                 return Bad(error.Message);
             }
         });

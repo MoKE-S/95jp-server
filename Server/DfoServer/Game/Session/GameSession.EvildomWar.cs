@@ -81,7 +81,7 @@ internal sealed partial class GameSession
     {
         if (incounts?.Find(catalog.IncountDungeon) is not { } row || row.Limit != catalog.DailyLimit || row.WeeklyLimit != catalog.WeeklyLimit)
             return "incount-resource-unavailable";
-        if (!DungeonIncountPolicy.CanEnter(row, repository.LoadDungeonIncount(owner, character.Id, row.CountKey, IncountPeriod(row.CountKey))))
+        if (repository.RaidLimits?.Current.EvildomWar != true && !DungeonIncountPolicy.CanEnter(row, repository.LoadDungeonIncount(owner, character.Id, row.CountKey, IncountPeriod(row.CountKey))))
             return "incount-exhausted";
         if (!InfiniteFatigue && FatigueForClient(character).Remaining < catalog.NeedFatigue)
             return "fatigue-required";

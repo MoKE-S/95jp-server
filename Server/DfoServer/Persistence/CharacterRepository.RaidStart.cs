@@ -17,7 +17,7 @@ internal sealed partial class CharacterRepository : IRaidStartStore
         using var tx = AccountDatabase.ReadSnapshot(db);
         var quota = ReadRaidQuotaEpochs(db, tx, actor.Owner.Account, RaidKind.Fiendwar);
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=2 AND state=2 AND clear_week=@week AND entry_epoch=@entry";
+        query.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=2 AND state=2 AND reward_epoch<>9223372036854775807 AND COALESCE(CAST(json_extract(COALESCE(phase1_receipt,phase0_receipt),'$.QuotaExempt') AS CHAR),'false') NOT IN ('true','1') AND clear_week=@week AND entry_epoch=@entry";
         GuildBind(query, "@id", actor.Character);
         GuildBind(query, "@account", actor.Owner.Account);
         GuildBind(query, "@week", FiendwarRewards.Cycle.Key(now));
@@ -39,15 +39,16 @@ internal sealed partial class CharacterRepository : IRaidStartStore
             using var db = database.Open();
             using var write = database.BeginWrite(db, "CharacterRepository.CommitRaidStart");
             using var tx = write.Transaction;
+            bool unlimited = RaidLimits.Unlimited(kind);
             foreach (var reservation in reservations)
                 if (reservation.SingleBinding is { } single)
                 {
                     if (kind != RaidKind.Prey || single.Group.Id != 3)
                         throw new InvalidDataException("攻坚单人绑定与原模式不符");
-                    BindSingleDungeonInTransaction(db, tx, reservation.Actor.Owner, reservation.Expected, single);
+                    if (!unlimited) BindSingleDungeonInTransaction(db, tx, reservation.Actor.Owner, reservation.Expected, single);
                 }
             if (kind == RaidKind.Luke || reservations.Any(row => row.Lifecycle is not null))
-                AdmitRaidLifecycle(db, tx, instance, reservations, kind);
+                AdmitRaidLifecycle(db, tx, instance, reservations, kind, unlimited);
             if (kind == RaidKind.Fiendwar)
                 AdmitFiendwarRecovery(db, tx, instance, reservations, definition.Resources.Script.EntryCost
                     ?? throw new InvalidDataException("漩涡开战缺少原门票声明"));
@@ -58,7 +59,7 @@ internal sealed partial class CharacterRepository : IRaidStartStore
             tx.Commit();
             return committed.ToImmutable();
         });
-    static void AdmitRaidLifecycle(DbConnection db, DbTransaction tx, Guid instance, IReadOnlyList<RaidStartReservation> rows, RaidKind kind)
+    static void AdmitRaidLifecycle(DbConnection db, DbTransaction tx, Guid instance, IReadOnlyList<RaidStartReservation> rows, RaidKind kind, bool unlimited)
     {
         var admission = rows[0].Lifecycle;
         if (admission is null || string.IsNullOrWhiteSpace(admission.Source) || admission.At.ToUnixTimeSeconds() < 0 ||
@@ -77,14 +78,15 @@ internal sealed partial class CharacterRepository : IRaidStartStore
         GuildBind(command, "@week", (object?)admission.Week ?? DBNull.Value);
         foreach (var row in rows)
         {
-            var quota = ReadRaidQuotaEpochs(db, tx, row.Actor.Owner.Account, kind);
+            var quota = unlimited ? new RaidQuotaEpochs(RaidLimitSettings.ExemptEpoch, RaidLimitSettings.ExemptEpoch)
+                : ReadRaidQuotaEpochs(db, tx, row.Actor.Owner.Account, kind);
             var membership = ReadDungeonGuildMembership(db, tx, row.Expected.Id);
             command.Parameters["@id"].Value = row.Expected.Id; command.Parameters["@account"].Value = row.Actor.Owner.Account;
             GuildBind(command, "@guild", membership.GuildId);
             GuildBind(command, "@joined", membership.JoinedAtUnix);
-            if (admission.WeeklyLimit is { } limit)
+            if (!unlimited && admission.WeeklyLimit is { } limit)
             {
-                command.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND state=2 AND clear_week=@week AND entry_epoch=@entryEpoch";
+                command.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND state=2 AND reward_epoch<>9223372036854775807 AND COALESCE(CAST(json_extract(COALESCE(phase1_receipt,phase0_receipt),'$.QuotaExempt') AS CHAR),'false') NOT IN ('true','1') AND clear_week=@week AND entry_epoch=@entryEpoch";
                 command.Parameters["@entryEpoch"].Value = quota.Entry;
                 int completed = Convert.ToInt32(command.ExecuteScalar());
                 if (completed >= limit)
@@ -92,7 +94,7 @@ internal sealed partial class CharacterRepository : IRaidStartStore
                 if (admission.FiendwarGuideRoute is { } route && (kind != RaidKind.Fiendwar || route != Math.Min(1, completed)))
                     throw new RaidLifecycleRejectedException("fiendwar-guide-route-changed");
             }
-            if (admission.FiendwarGuideRoute is not null)
+            if (!unlimited && admission.FiendwarGuideRoute is not null)
             {
                 // 名额与门票、入场生命周期共用事务；历史世代绑定保留。
                 command.CommandText = "SELECT EXISTS(SELECT 1 FROM account_fiendwar_guides WHERE account=@account AND character_id=@id AND week=@week AND entry_epoch=@entryEpoch)";
@@ -108,7 +110,7 @@ internal sealed partial class CharacterRepository : IRaidStartStore
                     command.Parameters.RemoveAt("@slot");
                 }
             }
-            if (admission.DailyAccountLimit is { } daily)
+            if (!unlimited && admission.DailyAccountLimit is { } daily)
             {
                 if (kind is not (RaidKind.Prey or RaidKind.Fiendwar) || daily <= 0) throw new InvalidDataException("攻坚账号日入场策略不完整");
                 // 沿本服业务日UTC+8 06:00；失败和中途离团也已真实入场，不退回日次数。
@@ -120,7 +122,7 @@ internal sealed partial class CharacterRepository : IRaidStartStore
                     throw new RaidLifecycleRejectedException(kind.ToString().ToLowerInvariant() + "-daily-account-enter-limit");
                 if (kind == RaidKind.Fiendwar)
                 {
-                    command.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND state=2 AND entry_epoch=@entryEpoch AND COALESCE(phase0_anchor,0) >= @day AND COALESCE(phase0_anchor,0) < @day+86400";
+                    command.CommandText = "SELECT count(*) FROM character_raid_runs WHERE character_id=@id AND account=@account AND raid_type=@type AND state=2 AND reward_epoch<>9223372036854775807 AND COALESCE(CAST(json_extract(COALESCE(phase1_receipt,phase0_receipt),'$.QuotaExempt') AS CHAR),'false') NOT IN ('true','1') AND entry_epoch=@entryEpoch AND COALESCE(phase0_anchor,0) >= @day AND COALESCE(phase0_anchor,0) < @day+86400";
                     if (Convert.ToInt32(command.ExecuteScalar()) >= 1) throw new RaidLifecycleRejectedException("fiendwar-daily-character-clear-limit");
                 }
                 command.Parameters.RemoveAt("@day");

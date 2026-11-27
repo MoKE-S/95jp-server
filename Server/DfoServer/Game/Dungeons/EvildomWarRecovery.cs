@@ -43,7 +43,11 @@ internal sealed record EvildomWarCheckpoint(EvildomWarView View, EvildomWarCompl
 }
 internal sealed record EvildomWarSeatEntry(EvildomWarView Before, Guid BindingToken, byte Slot, int BusinessDay, bool FirstPayment);
 internal sealed record EvildomWarPayment(DungeonRunIdentity FirstRun, byte Slot, int BusinessDay,
-    int CountDungeon, DungeonIncountPeriod CountPeriod, WeeklyDungeonEntry? Weekly, ushort RemainingConsumed, ushort UsedAdded);
+    int CountDungeon, DungeonIncountPeriod CountPeriod, WeeklyDungeonEntry? Weekly, ushort RemainingConsumed, ushort UsedAdded)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool QuotaExempt { get; init; }
+}
 internal sealed record EvildomWarRecovery(EvildomWarCheckpoint Checkpoint, EvildomWarPayment Payment,
     Guid BindingToken, DateTimeOffset? ReconnectUntil);
 internal sealed record EvildomWarRefund(Character Character, int Seats);

@@ -20,19 +20,21 @@ internal sealed partial class GameSession
         {
             // 选角初始化先发布HUD，随后才MarkReady；只读次数也须在此阶段投影。
             if (Selected is not { } character) return null;
+            var limits = RaidLimitsSnapshot;
             var period=DungeonIncountPolicy.Period(IncountNow());
             var entry=repository.LoadDungeonIncount(owner,character.Id,RevisedBeastSelection.FirstDungeon,period);
             var reward=store.LoadRevisedBeastRewardUsage(owner,character.Id,period);
-            var counts=new RevisedBeastCounts(checked((uint)Math.Max(0,entry.DailyUsed)),
-                checked((uint)Math.Max(0,entry.WeeklyUsed)),
-                checked((byte)Math.Max(0,rules.DailyRewardLimit-reward.DailyUsed)),
-                checked((byte)Math.Max(0,rules.WeeklyRewardLimit-reward.WeeklyUsed)));
-            return new RevisedBeastCountsReceipt(character,owner.Generation,SelectionEpoch,period,counts);
+            bool unlimited = limits?.RevisedBeast == true;
+            var counts=new RevisedBeastCounts(checked((uint)Math.Max(0,unlimited ? 0 : entry.DailyUsed)),
+                checked((uint)Math.Max(0,unlimited ? 0 : entry.WeeklyUsed)),
+                checked((byte)Math.Max(0,rules.DailyRewardLimit-(unlimited ? 0 : reward.DailyUsed))),
+                checked((byte)Math.Max(0,rules.WeeklyRewardLimit-(unlimited ? 0 : reward.WeeklyUsed))));
+            return new RevisedBeastCountsReceipt(character,owner.Generation,SelectionEpoch,period,counts) { Limits = limits };
         });
     }
 
     public bool CanPublishRevisedBeastCounts(RevisedBeastCountsReceipt receipt) => owner.Execute(() =>
-        BeastChannel.IsEntry(ChannelEntry) && owner.Generation==receipt.Generation && SelectionEpoch==receipt.SelectionEpoch &&
+        ReferenceEquals(receipt.Limits, RaidLimitsSnapshot) && BeastChannel.IsEntry(ChannelEntry) && owner.Generation==receipt.Generation && SelectionEpoch==receipt.SelectionEpoch &&
         ReferenceEquals(Selected,receipt.Character) && DungeonIncountPolicy.Period(IncountNow())==receipt.Period);
 
     public RevisedBeastStageReceipt? SettleRevisedBeastAnne(ItemCatalog items,GoldLimitCatalog gold,EpicPieceCatalog pieces)

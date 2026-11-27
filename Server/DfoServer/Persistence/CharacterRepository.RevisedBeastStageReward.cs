@@ -3,6 +3,7 @@ using System.Text.Json;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
+using DfoServer.Game.Raids;
 namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
@@ -43,11 +44,13 @@ internal sealed partial class CharacterRepository
         if (current.Id != expected.Id || current.Revision != expected.Revision ||
             current.DungeonState?.LastAttempt != plan.Stage.Identity.TaskAttempt)
             throw new InvalidOperationException("改版魔兽结算角色或实例尝试已变化");
-        GuildBind(command, "@day",plan.Period.Day); GuildBind(command, "@week",plan.Period.Week);
+        bool unlimited = RaidLimits.Current.RevisedBeast;
+        GuildBind(command, "@day",unlimited ? RaidLimitSettings.ExemptPeriod : plan.Period.Day);
+        GuildBind(command, "@week",unlimited ? RaidLimitSettings.ExemptPeriod : plan.Period.Week);
         command.CommandText="SELECT coalesce(sum(CASE WHEN day_key=@day THEN awarded ELSE 0 END),0),coalesce(sum(CASE WHEN week_key=@week THEN awarded ELSE 0 END),0) FROM (SELECT * FROM character_revised_beast_rewards UNION ALL SELECT * FROM character_revised_beast_stage_rewards) rewards WHERE character_id=@id AND account=@account AND (day_key=@day OR week_key=@week)";
         bool grant;
         using (var reader=command.ExecuteReader())
-        { reader.Read(); grant=reader.GetInt64(0)<plan.DailyLimit && reader.GetInt64(1)<plan.WeeklyLimit; }
+        { reader.Read(); grant=unlimited || reader.GetInt64(0)<plan.DailyLimit && reader.GetInt64(1)<plan.WeeklyLimit; }
         if (grant) current=CommitInventoryInTransaction(db,tx,owner,current,expected,plan.Inventory);
         foreach(var (name,value) in new (string,object)[]{
             ("@attempt",plan.Stage.Identity.TaskAttempt),("@epoch",plan.Stage.Identity.Epoch),("@dungeon",run.Entry.DungeonId),

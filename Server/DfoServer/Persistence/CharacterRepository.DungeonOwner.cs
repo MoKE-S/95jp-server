@@ -281,17 +281,19 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             var result = new PartyDungeonEntryCommit[reservations.Count];
             var memberships = new DfoServer.Game.Guild.GuildDungeonMembership[reservations.Count];
             fatigue = new DungeonTransientFatigue?[reservations.Count];
+            var quotaSettings = RaidLimits.Current;
             for (int i = 0; i < reservations.Count; i++)
             {
                 var r = reservations[i];
                 var count = r.Incount;
                 var counted = count is null ? null : CommitDungeonIncountInTransaction(db, tx, r.Owner, r.Expected,
-                    count.Dungeon, count.Period, count.Row, null, count.Account, count.Increment, check: true);
+                    count.Dungeon, count.Period, count.Row, null, count.Account, count.Increment, check: true, limitSnapshot: quotaSettings);
                 if (count is not null && counted is null) throw new InvalidOperationException("组队成员入场次数已变化");
-                var character = CommitDungeonEntryInTransaction(db, tx, r.Owner, r.Expected, r.NextObjectKey, r.Charge, out fatigue[i], counted?.Usage);
+                var character = CommitDungeonEntryInTransaction(db, tx, r.Owner, r.Expected, r.NextObjectKey, counted?.QuotaExempt == true ? r.Charge with { Weekly = null } : r.Charge, out fatigue[i], counted?.Usage);
                 memberships[i] = character.GuildMembership!;
                 result[i] = new(character.Character, r.Charge.Dimension is null && counted is not null && count is { Increment: true, Row: { } row }
-                    ? [.. DungeonIncountPolicy.EntryViews(row, counted.Usage, r.Charge.Hope is not null)] : []);
+                    ? [.. DungeonIncountPolicy.EntryViews(counted.QuotaExempt ? row with { Unlimited = true } : row, counted.Usage, r.Charge.Hope is not null)] : [])
+                    { QuotaExempt = counted?.QuotaExempt == true };
             }
             var frozenMemberships = System.Collections.Immutable.ImmutableArray.CreateRange(memberships);
             CommitEvildomWarEntryInTransaction(db, tx, reservations, result);
