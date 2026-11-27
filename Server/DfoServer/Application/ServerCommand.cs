@@ -62,6 +62,8 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --gm-web-port <端口>       GM网页端口，使用服务端监听地址，默认0（关闭）
           --recharge-web-port <端口> 客户端网页及充值端口，默认23104；绑定失败不阻止游戏启动
           --packet-http-port <端口>  本机只读包记录 HTTP 端口，默认 0（关闭）
+          --pvf-server-salt <64字符Hex> PVF客户端下发密钥，默认关闭
+          --pvf-allow-plaintext <On|Off> PVF客户端明文回退，默认 Off
           --pvf-path <文件>          资源文件，默认 Data/Pvf/Script.pvf
           --data-dir <目录>          存档目录，默认 Data，数据库名为 game.db
           --display-world-path <文件> 独立显示几何资源；默认 Data/DisplayCompat.world.json，不改变存档目录
@@ -239,10 +241,11 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         while (index < args.Length && args[index] is "--server-ip" or "--listen-ip" or
             "--channel-port" or "--game-port" or "--native-port" or "--channel-entry-port-base" or "--gm-port" or "--gm-web-port" or "--packet-http-port" or "--session-ttl" or "--log-dir" or "--file-logs" or "--resources-dir" or "--launcher-session" or "--logical-root" or "--display-world-path" or
-            "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--pvf-path" or "--data-dir")
+            "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--pvf-path" or "--data-dir" or "--pvf-server-salt" or "--pvf-allow-plaintext")
         {
             string name = args[index++];
-            if (index == args.Length || string.IsNullOrWhiteSpace(args[index]) || args[index].StartsWith("--", StringComparison.Ordinal))
+            if (index == args.Length || args[index].StartsWith("--", StringComparison.Ordinal) ||
+                string.IsNullOrWhiteSpace(args[index]) && !(name == "--pvf-server-salt" && args[index].Length == 0))
                 throw new InvalidDataException(name + " 需要一个值");
             if (!options.TryAdd(name, args[index++]))
                 throw new InvalidDataException("重复运行参数：" + name);

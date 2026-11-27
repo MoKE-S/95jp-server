@@ -24,6 +24,18 @@ internal sealed record ServerOptions
     public int GmWebPort { get; init; }
     // 充值页独立于管理开关，正式启动默认HTTP23104；测试可分配隔离端口。
     public int RechargeWebPort { get; init; } = 23104;
+    // 私有字段避免 record 自动格式化携带盐。
+    readonly string? pvfServerSalt;
+    internal string? GetPvfServerSalt() => pvfServerSalt;
+    internal bool PvfAllowPlaintextFallback { get; private init; }
+
+    public ServerOptions() { }
+
+    ServerOptions(string? salt, bool allowPlaintext)
+    {
+        pvfServerSalt = salt;
+        PvfAllowPlaintextFallback = allowPlaintext;
+    }
     public int PacketHttpPort { get; init; }
     public string PvfPath { get; init; } = Path.Combine(AppContext.BaseDirectory, "Data", "Pvf", "Script.pvf");
     public string DataDirectory { get; init; } = Path.Combine(AppContext.BaseDirectory, "Data");
@@ -63,7 +75,16 @@ internal sealed record ServerOptions
 
     public static ServerOptions Load(IReadOnlyDictionary<string, string>? arguments = null)
     {
-        var value = new ServerOptions
+        string? salt = PvfSetting(arguments, "--pvf-server-salt", "DFO_PVF_SERVER_SALT");
+        if (!string.IsNullOrEmpty(salt) && (salt.Length != 64 || !salt.All(char.IsAsciiHexDigit)))
+            throw new InvalidDataException("PVF 下发密钥必须为 64 个十六进制字符");
+        bool allowPlaintext = PvfSetting(arguments, "--pvf-allow-plaintext", "DFO_PVF_ALLOW_PLAINTEXT")?.ToLowerInvariant() switch
+        {
+            "1" or "on" or "true" => true,
+            null or "0" or "off" or "false" => false,
+            _ => throw new InvalidDataException("PVF 明文开关必须为 On 或 Off（也接受 1/0 或 true/false）")
+        };
+        var value = new ServerOptions(string.IsNullOrEmpty(salt) ? null : salt.ToLowerInvariant(), allowPlaintext)
         {
             EvildomWarUnlimited = Environment.GetEnvironmentVariable("DFO_EVILDOM_WAR_UNLIMITED") == "1"
         };
@@ -79,7 +100,7 @@ internal sealed record ServerOptions
             {
                 value = name switch
                 {
-                    "--server-ip" => value,
+                    "--server-ip" or "--pvf-server-salt" or "--pvf-allow-plaintext" => value,
                     "--log-dir" => value with { LogDirectory = StoragePath(argument, name) },
                     "--file-logs" => value with { FileLogsEnabled = argument switch
                     {
@@ -172,6 +193,10 @@ internal sealed record ServerOptions
             throw new InvalidDataException("--launcher-session 与 --logical-root 必须同时指定");
         return value;
     }
+
+    static string? PvfSetting(IReadOnlyDictionary<string, string>? arguments, string name, string environment) =>
+        arguments is not null && arguments.TryGetValue(name, out string? argument)
+            ? argument : Environment.GetEnvironmentVariable(environment);
 
     static DateTimeOffset BattlePassStart(string argument, string name) =>
         DateTimeOffset.TryParseExact(argument,

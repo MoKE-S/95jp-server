@@ -142,6 +142,8 @@ internal static partial class GmWebServer
         await using var app = builder.Build();
         using var packetRequests = new SemaphoreSlim(8, 8);
         IPAddress.TryParse(options?.AdvertisedAddress, out var clientAddress);
+        if (clientPages)
+            MapClientPvfKey(app, rechargePort ?? 0, port, clientAddress, options, verifyAccount, verificationFailure);
         Map(app, data, port, clientPages, clientAddress, rechargePort ?? 0);
         MapGmAccountRegistration(app, data, registerAccount, registrationFailure);
         MapGmAccountAdministration(app, data, updateAccount);
