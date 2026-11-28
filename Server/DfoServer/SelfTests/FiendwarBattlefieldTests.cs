@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Immutable;
 using System.Net;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Raids;
@@ -79,13 +80,24 @@ internal static partial class FiendwarBattlefieldTests
         }
         That(battery.Symbols["[battery state]"] == 1 && battery.Timers.ContainsKey(new("activate_battery", 17)), "炮塔独立冷却规则保留");
         var one = engine.CompleteArea(initial, 27, start.AddSeconds(20)).State;
-        That(one.Symbols["[top command center state]"] == 0 && one.Timers[new("top_restore_center", 27)].End == start.AddSeconds(1460) &&
+        That(one.Symbols["[top command center state]"] == 0 && one.Timers[new("top_restore_center", 27)].End == start.AddSeconds(740) &&
             one.Symbols["[top boss state]"] == 0, "一兵营仍恢复且不提前解锁罗什");
         var two = engine.CompleteArea(one, 28, start.AddSeconds(25)).State;
         var all = engine.CompleteArea(two, 29, start.AddSeconds(30)).State;
         That(all.Symbols["[top boss state]"] == 1 && all.Symbols["[bot boss state]"] == 1 &&
-            all.Timers.Keys.All(k => !k.Kind.EndsWith("_restore_center", StringComparison.Ordinal)),
-            "三兵营成果汇合后解锁双侧并取消恢复timer");
+            all.Timers[new("top_restore_center", 27)].End == start.AddSeconds(740) &&
+            all.Timers[new("mid_restore_center", 28)].End == start.AddSeconds(745) &&
+            all.Timers[new("bot_restore_center", 29)].End == start.AddSeconds(750),
+            "三兵营解锁后各自保留PVF720秒恢复timer");
+        // 隔离已另测的兵线推进，避免无人回防先炸团掩盖三个恢复计时的独立性。
+        var restoreOnly = all with { Timers = all.Timers.Where(row => row.Key.Kind.EndsWith("_restore_center", StringComparison.Ordinal)).ToImmutableDictionary(),
+            PendingMoves = all.PendingMoves.Clear(), PendingProduction = all.PendingProduction.Clear() };
+        var firstRestore = engine.Tick(restoreOnly, start.AddSeconds(740)).State;
+        That(firstRestore.Areas[24].Enemy is not null &&
+            firstRestore.Timers[new("mid_restore_center", 28)].End == start.AddSeconds(745) &&
+            firstRestore.Timers[new("bot_restore_center", 29)].End == start.AddSeconds(750) &&
+            firstRestore.Timers[new("top_restore_center", 27)].End == start.AddSeconds(1460),
+            "先到期上路按PVF在24出兵并重排本路，其它兵营绿条保持原截止");
         var lateRestore = engine.SetSymbol(all, "[top command center state]", 1, start.AddSeconds(31)).State;
         That(lateRestore.Symbols["[top command center state]"] == 0, "解锁后的旧恢复输入不能锁回入口");
         var lost = engine.Tick(initial, start.AddMinutes(30)).State;

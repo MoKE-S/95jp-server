@@ -1123,6 +1123,31 @@ internal static partial class FiendwarRaidTcpTests
                 fixture.Snapshot("SELECT * FROM guild_contribution_events ORDER BY character_id,event_id") +
                 fixture.Snapshot("SELECT * FROM character_dungeon_growth_receipts ORDER BY character_id,event_id");
             string before = Ledger();
+            if (count == 1)
+            {
+                CompletePriorCommands();
+                var session = Sessions(team)[0];
+                // 直接发送本轮46并立即捕获令牌；全量日志回读可能超过3秒，不能先等日志才判断任务是否存在。
+                team[0].Send(46, DungeonSettlementProtocolTests.Report(team.Select(peer => (peer.Id, (byte)90)).ToArray()));
+                Drain(team[0]);
+                var auto = (CancellationTokenSource?)typeof(GameSession).GetField("fiendwarClearAutoReturn",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!.GetValue(session);
+                That(auto is not null, "接纳46后登记单区域自动返城令牌");
+                That(SpinWait.SpinUntil(() => session.PartyDungeon is null, TimeSpan.FromSeconds(8)),
+                    "单区域清图按PVF开始延迟自动沿原42事务退出，不要求客户端发42/72");
+                var rows = Drain(team[0]);
+                That(rows.Any(row => row is { Kind: 0, Opcode: 24, Body: [57, ..] }) &&
+                    !rows.Any(row => row is { Kind: 1, Opcode: 42 }) && before == Ledger(),
+                    "自动返城发送24且不伪造42请求ACK、不重复通关或奖励账本");
+                bool Disposed()
+                {
+                    try { _ = auto!.Token; return false; }
+                    catch (ObjectDisposedException) { return true; }
+                }
+                That(SpinWait.SpinUntil(Disposed, TimeSpan.FromSeconds(5)) && !session.IsFiendwarClearAutoReturnCurrent(auto!),
+                    "实际自动任务finally释放CTS并摘除引用");
+                return;
+            }
             VerifyPlayResultReport(team, true, "已清房");
             VerifyPlayResultReport(team, true, "精确重复");
             VerifyPlayResultReport(team, false, "非原入场名册", foreignMember: true);
@@ -1184,6 +1209,14 @@ internal static partial class FiendwarRaidTcpTests
                 peer.Send(46, report);
                 That(!Drain(peer).Any(row => row is { Kind: 1, Opcode: 46 } or { Kind: 0, Opcode: 34 or 35 }),
                     "漩涡46" + stage + "不伪造ACK或普通结果页/翻牌");
+                if (accepted)
+                {
+                    // 这条分支专测报告/手动菜单：原生打开清房菜单72取消自动任务，避免慢日志采样与3秒期限竞跑。
+                    peer.Send(72, [2, 0]);
+                    var focused = Drain(peer);
+                    That(focused.Any(row => row is { Kind: 1, Opcode: 72 }) && !focused.Any(row => row is { Kind: 0, Opcode: 24 }),
+                        "清房菜单焦点取消自动返城而不提前退出Run");
+                }
             }
             // ACK1278先于日志定时落盘。接纳及拒绝都必须等本轮每个46的处理结果完整落盘，
             // 不能把“暂时读不到接纳”视为拒绝，也不能让上一轮迟到日志混入本轮。
@@ -1650,6 +1683,13 @@ internal static partial class FiendwarRaidTcpTests
             }
             var map = rows[0].Single(row => row is { Kind: 0, Opcode: 29 }).Body;
             var frozenScale = Sessions(team)[0].ReplayAntonLoading(dungeon)!.Entry.FiendwarScale!;
+            foreach (var session in Sessions(team))
+            {
+                var actor = session.ReadLukeDisconnectActorHint()!;
+                var battle = session.CurrentRaidBattle(actor)!;
+                That(battle.FiendwarBoardPositions(battle.View)![actor.Character] == area,
+                    "正式安装遭遇后1525地图名册立即显示冻结目标区域");
+            }
             foreach (var frames in rows)
             {
                 That(frames.Count(row => row is { Kind: 0, Opcode: 27 }) == 1 &&

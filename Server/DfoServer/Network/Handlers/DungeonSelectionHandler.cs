@@ -205,15 +205,26 @@ internal sealed class DungeonSelectionHandler(TownProjection projection, ServerL
                     context.Session.SelectionEpoch, Party: context.Session.CurrentParty?.Invoke()));
                 if (before.Party is { Members.Length: > 1 } trainingParty)
                 {
-                    // 当前训练Run只支持单人；不能先用27将全队推进空选图，再在排队16中拒绝。
-                    log.Write("dungeon_entry", new { Connection = context.Id, Accepted = false, Party = true,
-                        Dungeon = entry.DungeonIndex, Members = trainingParty.Members.Length, Reason = "training-party-entry-unavailable" });
-                    // 失败不是已提交成功消息；Post保留取帧守卫，不沿共享成功发布的FIFO收据排队。
-                    context.Sender.Post(1, (ushort)CmdPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionUnavailable(), "training_party_entry_rejected",
-                        () => context.Owner.Execute(() => before.Ready && context.Session.Ready &&
-                            context.Session.Phase == SessionPhase.Town && context.Session.SelectionEpoch == before.SelectionEpoch &&
-                            ReferenceEquals(context.Session.Selected, before.Selected) &&
-                            ReferenceEquals(context.Session.CurrentParty?.Invoke(), trainingParty)));
+                    // 只推进队长锚点；队员仍在城镇，由16统一准备提交并补27切场。
+                    if (!trainingParty.Members.Any(member => member.Slot == trainingParty.Leader &&
+                        ReferenceEquals(member.Actor.Session, context.Session))) return CommandResult.Handled;
+                    var selection = context.Session.BeginDungeonSelection(partyAdmission: true);
+                    if (selection is null || !context.Session.ConfirmNewDungeonSelection(selection) ||
+                        !await projection.DetachForDungeonSelectionAsync(context, selection))
+                    {
+                        log.Write("dungeon_entry", new { Connection = context.Id, Accepted = false, Party = true,
+                            Dungeon = entry.DungeonIndex, Reason = "training-party-selection-unavailable" });
+                        context.Sender.Post(1, (ushort)CmdPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionUnavailable(), "training_party_selection_rejected",
+                            () => context.Owner.Execute(() => before.Ready && context.Session.Ready &&
+                                context.Session.Phase == SessionPhase.Town && context.Session.SelectionEpoch == before.SelectionEpoch &&
+                                ReferenceEquals(context.Session.Selected, before.Selected) &&
+                                ReferenceEquals(context.Session.CurrentParty?.Invoke(), trainingParty)));
+                        return CommandResult.Handled;
+                    }
+                    bool TrainingGuard() => context.Session.CanPublishDungeonSelection(selection);
+                    await context.Reply(CmdPacketType.ENTER_SELECT_DUNGEON, DungeonPackets.SelectionOpened(), "training_party_selection_opened", TrainingGuard);
+                    await context.Notify(NotiPacketType.USER_STATE, DungeonPackets.DungeonPlayerState(selection.Character.Id),
+                        "training_party_selection_state", TrainingGuard);
                     return CommandResult.Handled;
                 }
             }

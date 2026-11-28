@@ -21,50 +21,36 @@ internal static partial class PartyDungeonTcpTests
             "真实39/0位置具有合法选图返回点，拒绝不能由缺少入口资格造成");
         byte[] request = Convert.FromHexString("881300000000000001FFFF0000000000000000000000000000");
 
-        foreach (int requester in new[] { 0, 1 })
+        foreach (int count in new[] { 2, 3, 4 })
         {
-            using var group = new Coop(fixture, resources, "train" + requester, position, done.ToArray(), 95, 2);
+            using var group = new Coop(fixture, resources, "train" + count, position, done.ToArray(), 95, count);
             group.Join();
             string before = State();
-            var peer = group.Peers[requester];
-            // 匹配原生sender：16可能在收到15应答前已排队，不在两请求间插入屏障。
-            peer.Send(15, Convert.FromHexString("88130000"));
-            peer.Send(16, request);
-            var rejected = group.All(peer);
-            Console.WriteLine("training_party_entry " + System.Text.Json.JsonSerializer.Serialize(new
-            {
-                Requester = requester, Town = 39, Area = 0, WorldMap = 102, Dungeon = 5000,
-                Packets = rejected.Select(rows => rows.Select(packet => new
-                    { packet.Kind, packet.Opcode, Body = Convert.ToHexString(packet.Body) }).ToArray()).ToArray(),
-                PersistentStateUnchanged = State() == before
-            }));
-            That(rejected[requester].Count(packet => packet is { Kind: 1, Opcode: 15, Body: [0, 1, 0] }) == 1 &&
-                rejected[requester].Count(packet => packet is { Kind: 1, Opcode: 16, Body: [0, 9, 0, 0] }) == 1 &&
-                rejected.All(rows => rows.All(packet => packet is not { Kind: 0, Opcode: 27 or 28 or 29 } &&
-                    packet is not { Kind: 0, Opcode: 3, Body: [1, _, _, 1] })) && State() == before,
-                "城镇多人修炼场在15前置拒绝，排队16不创建选图/Run、不扣费、不改变任一成员状态和返回点");
-
-            peer.Send(132);
-            That(group.All(peer).All(rows => rows.All(packet => packet.Opcode is not (132 or 24 or 27))),
-                "拒绝后没有遗留MapSelect上下文，132不能凭空退城或重开选图");
-            group.Open();
-            group.Peers[0].Send(15, Convert.FromHexString("88130000"));
-            var confirmed = group.All();
-            That(confirmed[0].Count(packet => packet is { Kind: 1, Opcode: 15, Body: [1] }) == 1 &&
-                confirmed.All(rows => rows.All(packet => packet is not { Kind: 0, Opcode: 27 or 28 or 29 })),
-                "已有合法组队MapSelect仍可确认，不能由新城镇入口规则清空或强退");
-            group.Peers[0].Send(16, request);
-            var unavailable = group.All();
-            That(unavailable[0].Any(packet => packet is { Kind: 1, Opcode: 16, Body: [0, 9, 0, 0] }) && State() == before &&
-                unavailable.All(rows => rows.All(packet => packet is not { Kind: 0, Opcode: 27 or 28 or 29 })),
-                "既有选择中的多人修炼场仍按原16拒绝，原选择上下文及持久状态保留");
-            group.Peers[0].Send(132);
-            That(group.All().All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 24 })),
-                "拒绝后仍可打开普通选图并通过队长132正常返回城镇");
-            foreach (var member in group.Peers)
-                That(fixture.Query("SELECT town,area,x,y FROM characters WHERE id=$p0", member.Id) is
-                    [[39L, 0L, long x, long y]] && x == position.X && y == position.Y,
-                    "合法选图取消恢复各成员原入口，不能保存修炼场或虚假返回位置");
+            group.Peers[1].Send(15, Convert.FromHexString("88130000"));
+            That(group.All(group.Peers[1]).All(rows => rows.All(packet => packet.Opcode is not (15 or 27 or 28 or 29))) && State() == before,
+                "非队长训练15静默Handled，队伍仍在城镇且无资产变动");
+            var leader = group.Peers[0];
+            string fatigue = fixture.Snapshot("SELECT * FROM character_fatigue ORDER BY character_id");
+            string assets = fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY item_uid");
+            leader.Send(15, Convert.FromHexString("88130000"));
+            var selected = group.All();
+            That(selected[0].Any(packet => packet is { Kind: 1, Opcode: 15, Body: [1] }) &&
+                selected.All(rows => rows.All(packet => packet.Opcode is not (27 or 28 or 29))) &&
+                selected.Skip(1).All(rows => rows.All(packet => packet is not { Kind: 0, Opcode: 3, Body: [_, _, _, 1] })),
+                "队长训练15只打开本人锚点，队员留城等待16，不提前切空场景");
+            leader.Send(16, request);
+            var entered = group.All();
+            That(entered.All(rows => rows.Where(packet => packet.Opcode is 27 or 28 or 29).Select(packet => packet.Opcode)
+                .SequenceEqual(new ushort[] { 27, 28, 29 })), "2/3/4人训练直入各补一次27，再统一28/29");
+            group.ReadEntry(entered);
+            That(U32(group.Information) == 5000 && U32(group.Map, 14) == 36250, "真实训练资源及共享物理地图36250");
+            group.Load();
+            That(fixture.Snapshot("SELECT * FROM character_fatigue ORDER BY character_id") == fatigue &&
+                fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY item_uid") == assets,
+                "多人训练入场及加载免疲劳，不修改原UID资产");
+            foreach (var peer in group.Peers) { peer.Send(42); group.All(peer); }
+            foreach (var peer in group.Peers)
+                That(peer.SavedTownPosition() == position, "训练成员手动42保存本人原安全返回点");
         }
         using (var group = new Coop(fixture, resources, "trainone", position, done.ToArray(), 95, 1))
         {
@@ -103,7 +89,7 @@ internal static partial class PartyDungeonTcpTests
                 fixture.Snapshot("SELECT item_uid,item_core FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", peer.Id) == assets,
                 "单成员Party修炼返回真实入口，保留疲劳与原UID资产");
         }
-        Console.WriteLine("PASS 多人修炼场真实入口拒绝、排队16、队员边界、合法选图恢复及单成员Party成功TCP");
+        Console.WriteLine("PASS 多人修炼场2/3/4人共享入场、队员边界及单成员Party成功TCP");
 
         string State() => fixture.Snapshot() +
             fixture.Snapshot("SELECT * FROM character_dungeon_state ORDER BY character_id") +

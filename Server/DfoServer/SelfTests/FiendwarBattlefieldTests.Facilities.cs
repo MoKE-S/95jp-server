@@ -106,7 +106,7 @@ internal static partial class FiendwarBattlefieldTests
             {
                 var field = battle.View.Fiendwar!;
                 var timer = field.Timers.Single(row => row.Key.Kind == (area == 27 ? "top_restore_center" : area == 28 ? "mid_restore_center" : "bot_restore_center"));
-                That(timer.Value.End - timer.Value.Started == TimeSpan.FromSeconds(1440), "真实兵营恢复timer沿统一倍率为1440秒");
+                That(timer.Value.End - timer.Value.Started == TimeSpan.FromSeconds(720), "真实兵营恢复timer保留PVF720秒");
                 // 只隔离其它已测兵线的到期，保留真实恢复规则及其生成军团动作。
                 Install(engine.Tick(field with { Timers = ImmutableDictionary<FiendwarTimerKey, FiendwarTimer>.Empty.Add(timer.Key, timer.Value) }, timer.Value.End).State);
             }

@@ -105,6 +105,13 @@ internal static partial class FiendwarBattlefieldTests
     {
         var battle = BoardBattle(script, route);
         var field = battle.View.Fiendwar!;
+        for (int i = 0; i < 100; i++) _ = battle.FiendwarBoardPositions(battle.View);
+        long allocation = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) _ = battle.FiendwarBoardPositions(battle.View);
+        allocation = GC.GetAllocatedBytesForCurrentThread() - allocation;
+        That(allocation == 0 && ReferenceEquals(battle.FiendwarBoardPositions(battle.View), battle.View.FiendwarPositions),
+            "无待定遭遇1525位置复用原字典，1000次零分配");
+        Console.WriteLine($"Fiendwar board fast path: iterations=1000 allocated_bytes={allocation}");
         using var owner = new AccountOwners().Acquire("fiendwar-board-" + script.Guide + route, () => { });
         using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         using var stream = new MemoryStream();

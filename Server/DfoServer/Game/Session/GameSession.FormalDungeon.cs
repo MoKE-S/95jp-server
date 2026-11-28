@@ -714,7 +714,7 @@ internal sealed partial class GameSession
                 routeQuest,questCatalog,allowAboveMaximum: QuestAutoDailyPlan.Hunt(routeQuest)).Eligible)
                 return RejectFormal("route-quest-not-eligible");
         }
-        if (partyAdmission && (entry.IsPractice || entry.IsTournament || entry.IsTrainingRoom || entry.IsClassExperience ||
+        if (partyAdmission && (entry.IsPractice || entry.IsTournament || entry.IsClassExperience ||
             entry.IsTutorial || entry.IsQuestReplay || assault is not null)) return RejectFormal("party-mode-unsupported");
         if (partyAdmission && shared is null) entry = entry with { PartyRoute = entry };
         if (war?.Battle.View.Hidden?.Dungeon == entry.DungeonId) entry = entry with { IsEvildomWarHidden = true };

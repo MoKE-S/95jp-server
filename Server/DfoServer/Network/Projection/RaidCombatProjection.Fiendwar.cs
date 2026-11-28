@@ -63,12 +63,14 @@ internal static partial class RaidCombatProjection
                 });
         }
         // 差量在FIFO真正写帧时与已写展示比较；旧快照跳过不能吞掉后续必要删除。
+        ImmutableDictionary<ushort, int>? boardPositions = null;
         context.Sender.PostPrepared(0, (ushort)NotiPacketType.FIEND_WAR_BOARD_USER_INFO, 1 + 16 * 13,
-            () => FiendwarPackets.Users(context.FiendwarUsers.Where(row => view.FiendwarPositions.GetValueOrDefault(row.Key, -1) != row.Value)
+            () => (boardPositions = battle.FiendwarBoardPositions(view)) is not { } positions ? null :
+                FiendwarPackets.Users(context.FiendwarUsers.Where(row => positions.GetValueOrDefault(row.Key, -1) != row.Value)
                 .Select(row => new FiendwarUserRow(2, checked((byte)row.Value), row.Key, 0))
-                .Concat(view.FiendwarPositions.OrderBy(row => row.Key)
+                .Concat(positions.OrderBy(row => row.Key)
                     .Select(row => new FiendwarUserRow(1, checked((byte)row.Value), row.Key, view.FiendwarRecoveryEnds.GetValueOrDefault(row.Key)))).ToArray()),
-            "fiendwar_users", Guard, allowShorter: true, written: () => context.FiendwarUsers = view.FiendwarPositions);
+            "fiendwar_users", Guard, allowShorter: true, written: () => context.FiendwarUsers = boardPositions!);
         KeyValuePair<int, long>[] warnings = [];
         context.Sender.PostPrepared(0, (ushort)NotiPacketType.FIEND_WAR_BOARD_WARNING, 1 + field.Areas.Count * 2,
             () =>

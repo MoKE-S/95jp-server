@@ -367,13 +367,27 @@ internal sealed record DungeonEntryPlan(
 
         if (partyRoute is { } shared)
         {
-            if (shared.PartyRoute is not null || shared.DungeonId != dungeonId || shared.Difficulty != difficulty ||
-                shared.IsPractice || shared.IsTutorial || shared.IsClassExperience || shared.IsTrainingRoom || shared.IsTournament ||
-                shared.IsQuestReplay || shared.IsBossRush || (shared.HellParty is not null || shared.IsCosmo) != hellParty || shared.IsHellLegend != hellLegend ||
-                (shared.Hope is null) != (hope is null) || hope is not null && (shared.Hope is not { } sharedHope ||
-                    !ReferenceEquals(sharedHope.Catalog,hope.Catalog) || sharedHope.MazeOrdinal != hope.MazeOrdinal ||
-                    hope.SourceRevision != character.Revision || questId != 0))
-            { reason = "party-route-mismatch"; return false; }
+            // with克隆的PartyRoute指向原物理路线，原路线必须仍为null；不能放行二次嵌套。
+            bool trainingDefinition = definition.Id == 5000;
+            string mismatch;
+            if (shared.PartyRoute is not null) mismatch = "party-route-nested";
+            else if (shared.DungeonId != dungeonId) mismatch = "party-route-dungeon";
+            else if (shared.Difficulty != difficulty) mismatch = "party-route-difficulty";
+            else if (shared.IsTrainingRoom && !trainingDefinition) mismatch = "party-route-training";
+            else if (shared.IsPractice) mismatch = "party-route-practice";
+            else if (shared.IsTutorial) mismatch = "party-route-tutorial";
+            else if (shared.IsClassExperience) mismatch = "party-route-class-experience";
+            else if (shared.IsTournament) mismatch = "party-route-tournament";
+            else if (shared.IsQuestReplay) mismatch = "party-route-quest-replay";
+            else if (shared.IsBossRush) mismatch = "party-route-boss-rush";
+            else if ((shared.HellParty is not null || shared.IsCosmo) != hellParty) mismatch = "party-route-hellparty";
+            else if (shared.IsHellLegend != hellLegend) mismatch = "party-route-helllegend";
+            else if ((shared.Hope is null) != (hope is null)) mismatch = "party-route-hope-null";
+            else if (hope is not null && (shared.Hope is not { } sharedHope ||
+                !ReferenceEquals(sharedHope.Catalog, hope.Catalog) || sharedHope.MazeOrdinal != hope.MazeOrdinal ||
+                hope.SourceRevision != character.Revision || questId != 0)) mismatch = "party-route-hope";
+            else mismatch = "";
+            if (mismatch.Length > 0) { reason = "party-route-mismatch:" + mismatch; return false; }
             var accepted = questId == 0 ? null : character.ActiveMainQuests.Single(row => row.QuestId == questId);
             var participantTerminal = character.ActiveMainQuests.SingleOrDefault(row => row.QuestId == shared.TerminalLayerQuestId);
             plan = shared with

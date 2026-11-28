@@ -19,7 +19,24 @@ internal sealed partial class AntonRaidBattle
     readonly HashSet<int> fiendwarAreaTravels = [];
 
     internal FiendwarScript? FiendwarDefinition => fiendwarDefinition;
+    internal int FiendwarStartDelaySeconds => fiendwarDefinition?.StartDelaySeconds ?? 3;
     internal DateTimeOffset FiendwarNow => lukeClock.GetUtcNow();
+
+    // 只投影已安装Run的冻结目标；准备/取消窗口继续使用已提交安全位置，不提前写角色或数据库。
+    internal ImmutableDictionary<ushort, int>? FiendwarBoardPositions(AntonRaidBattleView view)
+    {
+        lock (gate)
+        {
+            if (!ReferenceEquals(current, view)) return null;
+            var positions = current.FiendwarPositions;
+            foreach (var row in fiendwarPending)
+                if (row.Value is { Cancelled: false, Completed: false, HasInstalledRun: true } pending &&
+                    positions.ContainsKey(row.Key))
+                    positions = positions.SetItem(row.Key, pending.Target.Area);
+            // 无有效安装遭遇时复用原字典；有变化时仅结构共享更新对应成员。
+            return positions;
+        }
+    }
 
     internal bool AllowsFiendwarMerchant(RaidActor actor, int area)
     {

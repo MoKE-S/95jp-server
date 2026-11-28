@@ -167,6 +167,7 @@ internal sealed partial class GameSession
         var plan = PreparedParty(token);
         if (!Ready || SelectionEpoch != plan.SelectionEpoch || !ReferenceEquals(Selected, plan.Character) ||
             !(Phase == SessionPhase.MapSelect && formalDungeon is null ||
+                Phase == SessionPhase.Town && formalDungeon is null && plan.Dungeon.Entry.IsTrainingRoom ||
                 Phase == SessionPhase.Settlement && FormalDungeonResultFocus() is not null || CanReserveStrongway2019Matching(plan) ||
                 CanReserveAntonHatchery(plan) || CanReserveFiendwarTakeover(plan)) || HasPendingTownQuestCommit) return null;
         var dungeon = plan.Dungeon;

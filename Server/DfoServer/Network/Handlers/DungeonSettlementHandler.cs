@@ -137,9 +137,12 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         if (context.Session.AcceptFiendwarPlayResult(participant.ActorId, participant.RankPoint,
             parsed.MaximumRankPoint, reportMembers) is { Entry.RaidEntry: { } raid } reported)
         {
+            context.Session.CancelFiendwarClearAutoReturn();
             log.Write("raid_dungeon_play_result_received", new { Connection = context.Id, Character = participant.ActorId,
                 reported.Snapshot.Identity, RaidInstance = raid.InstanceId, reported.Entry.DungeonId,
                 Members = reportMembers.Length, participant.RankPoint, parsed.MaximumRankPoint, parsed.ClearTime });
+            if (!context.Session.NeedsFiendwarFinalReturn())
+                _ = AutoReturnFiendwarClearAsync(context, context.Session.BeginFiendwarClearAutoReturn(), reported);
             return CommandResult.Handled;
         }
         var report = new DungeonPlayReport(participant.ActorId, participant.RankPoint, parsed.MaximumRankPoint,
@@ -157,6 +160,45 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         if (result is null) return CommandResult.Unhandled;
         await PublishResultAsync(context, result);
         return CommandResult.Handled;
+    }
+
+    // 等待在门禁外；回调重取原门禁并核验Run/选角/令牌，不能将迟到退场作用到新副本。
+    async Task AutoReturnFiendwarClearAsync(GameConnectionContext context, CancellationTokenSource auto, FormalDungeonReceipt reported)
+    {
+        var original = context.Session.PartyDungeon;
+        try
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.Stop, auto.Token);
+            await Task.Delay(context.Session.FiendwarClearAutoReturnDelay, stop.Token);
+            bool accepted = false;
+            for (int attempt = 0; attempt < 3 && !accepted; attempt++)
+            {
+                if (attempt > 0) await Task.Delay(TimeSpan.FromSeconds(1), stop.Token);
+                using var gates = await DispatchGateScope.EnterAsync(context, stop.Token);
+                if (!context.Session.IsFiendwarClearAutoReturnCurrent(auto) ||
+                    context.Session.SelectionEpoch != reported.SelectionEpoch ||
+                    !ReferenceEquals(context.Session.PartyDungeon, original) || original is null ||
+                    context.Session.RaidDungeonResultFocus()?.Snapshot.Identity != reported.Snapshot.Identity ||
+                    context.Session.NeedsFiendwarFinalReturn()) return;
+                using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, original.Members);
+                var result = await PartyDungeonProjection.DepartAsync(context, partyDungeons, parties, static () => Task.CompletedTask);
+                accepted = result == CommandResult.Handled;
+                if (!accepted && ReferenceEquals(context.Session.PartyDungeon, original) &&
+                    context.Session.ReturnFromFormalDungeon() is { } receipt)
+                {
+                    await town.ReturnFromFormalDungeonAsync(context, receipt, "fiendwar_clear_auto_return");
+                    accepted = true;
+                }
+            }
+            log.Write("fiendwar_clear_auto_return", new { Connection = context.Id, Accepted = accepted });
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { log.Write("fiendwar_clear_auto_return_failed", new { Connection = context.Id, Error = error.Message }); }
+        finally
+        {
+            try { context.Session.CancelFiendwarClearAutoReturn(auto); }
+            finally { auto.Dispose(); }
+        }
     }
 
     async Task<FormalDungeonSettlementResult?> CommitResultAsync(GameConnectionContext context, DungeonPlayReport report)
@@ -505,6 +547,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
 
     async Task<CommandResult> ResultCommandAsync(GameConnectionContext context, Packet request)
     {
+        context.Session.CancelFiendwarClearAutoReturn();
         if (request.Body.Length != 2 || request.Body[0] is not (1 or 2) || request.Body[1] > 3)
             return CommandResult.Unhandled;
         byte state = request.Body[0], option = request.Body[1];

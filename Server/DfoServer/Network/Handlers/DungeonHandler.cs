@@ -449,7 +449,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 member.Slot == soloParty.Leader && ReferenceEquals(member.Actor.Session, context.Session));
         if (multiplePartyMembers || soloPartyEntry || context.Session.ReadEvildomWar() is not null)
         {
-            if (partyDungeons is null || direct || replay || practice || continuation || sealDoor)
+            if (partyDungeons is null || direct && !training || replay || practice || continuation || sealDoor)
                 return await RejectAsync();
             using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, context.Session.CurrentParty?.Invoke()?.Members ?? []);
             (string Reason, byte MemberSlot)? partyRejection = null;
@@ -1096,6 +1096,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
 
     async Task<CommandResult> ReturnAsync(GameConnectionContext context, Packet request)
     {
+        context.Session.CancelFiendwarClearAutoReturn();
         if (request.Body.Length != 0) return CommandResult.Unhandled;
         await EndStrongway2019Async(context);
         var party = context.Session.PartyDungeon;

@@ -41,6 +41,12 @@ internal static class FiendwarResourceTests
         FiendwarScript Parse(object[] values, object[]? symbols = null) => FiendwarScript.Parse("etc/raid/fiendwar_kr/fiendwar.etc",
             Tokens(values), Tokens(symbols ?? [1, "[FIENDWAR INIT]"]), id => strings[id]);
         var parsed = Parse(source);
+        FiendwarAutoReturnTests.RunCore();
+        That(parsed.StartDelaySeconds == 3, "缺失开始延迟时兼容默认3秒");
+        var delayed = Parse(["[START DELAY TIME]", 7, .. source]);
+        That(delayed.Script.Issues.IsEmpty && delayed.StartDelaySeconds == 7, "开始延迟读取PVF正秒数");
+        That(Parse(["[START DELAY TIME]", 0, .. source]).Script.Issues.Any(issue => issue.Code == "invalid-header"),
+            "显式非法延迟保留资源诊断");
         That(parsed.Script.Issues.IsEmpty, "漩涡最小声明合法：" + string.Join(';', parsed.Script.Issues));
         That(parsed.DieImprisonSeconds.SequenceEqual(new[] { 20, 30, 50, 80, 120 }), "个人禁闭档位完整保留资源顺序");
         That(parsed.Areas.Keys.Order().SequenceEqual(new[] { 2, 6 }) && parsed.Script.Phases.Single().Dungeons.Single().Id == 100,

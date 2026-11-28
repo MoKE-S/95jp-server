@@ -6,6 +6,39 @@ namespace DfoServer.Game.Session;
 
 internal sealed partial class GameSession
 {
+    readonly object fiendwarClearAutoReturnGate = new();
+    CancellationTokenSource? fiendwarClearAutoReturn;
+
+    internal CancellationTokenSource BeginFiendwarClearAutoReturn()
+    {
+        lock (fiendwarClearAutoReturnGate)
+        {
+            fiendwarClearAutoReturn?.Cancel();
+            return fiendwarClearAutoReturn = new CancellationTokenSource();
+        }
+    }
+
+    internal bool IsFiendwarClearAutoReturnCurrent(CancellationTokenSource source)
+    {
+        lock (fiendwarClearAutoReturnGate)
+            return ReferenceEquals(fiendwarClearAutoReturn, source) && !source.IsCancellationRequested;
+    }
+
+    internal void CancelFiendwarClearAutoReturn(CancellationTokenSource? expected = null)
+    {
+        lock (fiendwarClearAutoReturnGate)
+        {
+            if (expected is not null && !ReferenceEquals(fiendwarClearAutoReturn, expected)) return;
+            var current = fiendwarClearAutoReturn;
+            fiendwarClearAutoReturn = null;
+            // 取消与摘除同锁；任务随后独占Dispose，取消方不能在锁外再操作旧CTS。
+            current?.Cancel();
+        }
+    }
+
+    internal TimeSpan FiendwarClearAutoReturnDelay => owner.Execute(() => TimeSpan.FromSeconds(
+        raidCombat is { Battle.Kind: RaidKind.Fiendwar } raid ? Math.Max(1, raid.Battle.FiendwarStartDelaySeconds) : 3));
+
     internal bool CanReturnFiendwarDefeat(Guid run) => owner.Execute(() => Ready &&
         formalDungeon?.Run.Snapshot.Identity.InstanceId == run && raidCombat is { } raid &&
         raid.Battle.CanReturnFiendwarDefeat(raid.Actor, run));

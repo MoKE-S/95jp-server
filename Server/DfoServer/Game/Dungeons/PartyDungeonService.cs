@@ -195,13 +195,29 @@ internal sealed partial class PartyDungeonService(PartyService parties, IPartyDu
         // 单人普雷只借本次场景快照复用正式Run与事务，不向普通队伍目录登记。
         var party = preySolo ?? fiendwarPrepared?.Party ?? parties.Current(leader);
         bool soloHeroEntry = party?.Members.Length == 1 && dungeon is 5363 or 400000105;
-        if (party is null || preySolo is not null && (fiendwarPrepared is not null || !leader.MatchesPreySoloSelection(preySolo)) ||
-            party.Members.Length < 2 && !soloHeroEntry && leader.PartyDungeon is null &&
-            leader.ReadEvildomWar() is null && !leader.HasFormalRaidSelection ||
-            !party.Members.Any(m => m.Slot == party.Leader && ReferenceEquals(m.Actor.Session, leader)) ||
-            party.Members.Any(m => fiendwarPrepared?.Takeover is null && m.Actor.Session.Phase != SessionPhase.MapSelect &&
-                m.Actor.Session.FormalDungeonResultFocus() is null) ||
-            fiendwarPrepared?.Takeover is null && party.Members.Select(m => m.Actor.Session.Phase).Distinct().Count() != 1) return [];
+        bool trainingRoom = dungeon == 5000;
+        bool AtDungeonPhase(GameSession session) => session.Phase == SessionPhase.MapSelect ||
+            trainingRoom && session.Phase == SessionPhase.Town;
+        byte LeaderSlot() => party?.Members.FirstOrDefault(m => m.Slot == party.Leader)?.Slot ?? (byte)0;
+        PartyDungeonNotice[] Reject(string reason, byte slot)
+        {
+            onRejected?.Invoke(reason, slot);
+            return [];
+        }
+        if (party is null || preySolo is not null && (fiendwarPrepared is not null || !leader.MatchesPreySoloSelection(preySolo)))
+            return Reject("party-unavailable", LeaderSlot());
+        if (trainingRoom && party.Members.Length > 4) return Reject("training-party-too-large", LeaderSlot());
+        if (party.Members.Length < 2 && !soloHeroEntry && leader.PartyDungeon is null &&
+            leader.ReadEvildomWar() is null && !leader.HasFormalRaidSelection)
+            return Reject("party-too-small", LeaderSlot());
+        if (!party.Members.Any(m => m.Slot == party.Leader && ReferenceEquals(m.Actor.Session, leader)))
+            return Reject("leader-mismatch", LeaderSlot());
+        if (fiendwarPrepared?.Takeover is null && party.Members.FirstOrDefault(m =>
+            !AtDungeonPhase(m.Actor.Session) && m.Actor.Session.FormalDungeonResultFocus() is null) is { } notReady)
+            return Reject($"member-not-at-phase:{notReady.Actor.Session.Phase}:town={notReady.Actor.Session.Selected?.Position.Town}:area={notReady.Actor.Session.Selected?.Position.Area}", notReady.Slot);
+        if (fiendwarPrepared?.Takeover is null && !trainingRoom &&
+            party.Members.Select(m => m.Actor.Session.Phase).Distinct().Count() != 1)
+            return Reject("member-phase-mismatch:" + string.Join(",", party.Members.Select(m => $"{m.Slot}:{m.Actor.Session.Phase}")), LeaderSlot());
         if (MarriageDungeonAdmission.Applies(dungeon) && party.Members.Length != 2) return [];
         var previousInstance = leader.PartyDungeon;
         var instance = fiendwarPrepared?.Instance ?? new PartyDungeonInstance(Guid.NewGuid(), party, store);
@@ -263,7 +279,7 @@ internal sealed partial class PartyDungeonService(PartyService parties, IPartyDu
                 var committed = store.CommitPartyDungeonEntry(committing);
                 var notices = prepared.Select((p, index) => new PartyDungeonNotice(PartyDungeonNoticeKind.Entry, p.Member, party.Members,
                     p.Member.Actor.Session.InstallPartyDungeon(p.Preparation, committed[index], reservations[index]!, instance),
-                    SceneTransition: fiendwarPrepared?.Takeover is not null)).ToArray();
+                    SceneTransition: fiendwarPrepared?.Takeover is not null || trainingRoom)).ToArray();
                 if (fiendwarPrepared?.Takeover is { } takeover) takeover.Stage = AntonRaidBattle.FiendwarTakeoverStage.Installed;
                 previousInstance?.ClearCards();
                 raidRun?.Install();
