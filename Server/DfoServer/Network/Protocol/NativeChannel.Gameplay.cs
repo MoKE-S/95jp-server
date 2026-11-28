@@ -20,9 +20,9 @@ internal sealed partial class NativeChannel
         if (origin.Phase is Game.Session.SessionPhase.Town or Game.Session.SessionPhase.MapSelect &&
             destination.Phase == origin.Phase)
             return await RelayTownPeerConnectionAsync(packet, source, target, records);
-        if (favorNpcs is null) return false;
-        var initial = origin.CurrentFormalDungeonScene();
-        var peerScene = destination.CurrentFormalDungeonScene();
+        if (favorNpcs is null && records.Any(row => row.Appearance is not null)) return false;
+        var initial = origin.CaptureNativeScene();
+        var peerScene = destination.CaptureNativeScene();
         if (initial is null || peerScene is null || initial.Snapshot.Identity.InstanceId != peerScene.Snapshot.Identity.InstanceId ||
             initial.Snapshot.CurrentMap != peerScene.Snapshot.CurrentMap || records.Any(row => row.SourceSlot != initial.PartySlot)) return false;
         // 只预解码，不改变转发接受规则；未知/坏Native5仍按既有中继合同处理。
@@ -50,6 +50,17 @@ internal sealed partial class NativeChannel
         if (records.Any(row => row.Appearance is { } appearance && (capture is null ||
             row.Position is { } position && position != capture.Snapshot.CurrentMap.Position || !favorNpcs!.Validate(capture, appearance))))
             return false;
+        // 已解码为纯传输的数据不写领域状态，不等待队伍/连接命令门或扩锁到全队owner。
+        // 仍捕获并复核原场景和传输租约，写泵出帧前再次检查，返城后不发布旧Run。
+        if (party is not null && records.All(row => row.Appearance is null) &&
+            objectSpawns.Length == 0 && objectDestructions.Length == 0)
+        {
+            bool CanRelay() => Current() && origin.CanPublishNativeScene(initial) && destination.CanPublishNativeScene(peerScene);
+            if (!CanRelay()) return false;
+            bool queued = target.Post(NativeFrame.Build(source.Entry.Token, targetEntry.Token, packet.Body), CanRelay);
+            if (queued) ObserveStates();
+            return queued;
+        }
         var partyGate = party is null ? null : origin.CurrentParty?.Invoke()?.Commands;
         if (party is not null && partyGate is null) return false;
         bool energyChanged = false, published = false;
@@ -81,16 +92,7 @@ internal sealed partial class NativeChannel
                     {
                         if (party is not null && (objectSpawns.Length != 0 || objectDestructions.Length != 0))
                             energyChanged |= party.ObserveNativeObjects(origin, initial, objectSpawns, objectDestructions).EnergyChanged;
-                        foreach (var observation in observations)
-                        {
-                            var result = source.StateObservations.Observe(initial.Snapshot.Identity,
-                                initial.Snapshot.CurrentMap, observation.Row, observation.State!);
-                            var counts = source.StateObservations.Snapshot();
-                            // 仅新增计数的2次幂输出汇总，重传/冲突不制造逐包热点日志。
-                            if (result == NativeObservationResult.Added && (counts.Added & (counts.Added - 1)) == 0)
-                                log.Write("luke_native_state_observation", new { Queued = true, counts.Added,
-                                    counts.Duplicates, counts.Conflicts, counts.Retained });
-                        }
+                        ObserveStates();
                     }
                     if (records.Any(row => row.Appearance is not null))
                         log.Write("npc_favor_dungeon", new { Source = source.Context.Id, Target = target.Context.Id,
@@ -98,7 +100,7 @@ internal sealed partial class NativeChannel
                             Npc = origin.ReadNpcFavorAppearance(capture!)?.NpcId });
                     return sent;
                 }
-                published = party is null ? Publish() : party.Execute(_ => Publish());
+                published = party is null ? Publish() : party.TryExecute(_ => Publish(), false);
             }
             finally { source.Context.CommandGate.Release(); }
         }
@@ -107,8 +109,25 @@ internal sealed partial class NativeChannel
         if (energyChanged) origin.PublishRaidCombat();
         return published;
 
-        bool Current() => IsRegistered(source.Entry) && IsRegistered(targetEntry) && ReferenceEquals(source.Entry.Current, source) &&
+        void ObserveStates()
+        {
+            foreach (var observation in observations)
+            {
+                var result = source.StateObservations.Observe(initial.Snapshot.Identity,
+                    initial.Snapshot.CurrentMap, observation.Row, observation.State!);
+                var counts = source.StateObservations.Snapshot();
+                // 观测账本内部独立锁，允许同一租约多目标并发；仅2次幂新增输出汇总。
+                if (result == NativeObservationResult.Added && (counts.Added & (counts.Added - 1)) == 0)
+                    log.Write("luke_native_state_observation", new { Queued = true, counts.Added,
+                        counts.Duplicates, counts.Conflicts, counts.Retained });
+            }
+        }
+
+        bool Current() => source.IsAlive && target.IsAlive && source.Context.Owner.IsCurrent && target.Context.Owner.IsCurrent &&
+            IsRegistered(source.Entry) && IsRegistered(targetEntry) && ReferenceEquals(source.Entry.Current, source) &&
             ReferenceEquals(targetEntry.Current, target) && ReferenceEquals(origin.PartyDungeon, party) &&
-            ReferenceEquals(destination.PartyDungeon, party);
+            ReferenceEquals(destination.PartyDungeon, party) && (party is null ||
+                party.Members.Any(member => member.IsCurrent() && ReferenceEquals(member.Actor.Session, origin)) &&
+                party.Members.Any(member => member.IsCurrent() && ReferenceEquals(member.Actor.Session, destination)));
     }
 }

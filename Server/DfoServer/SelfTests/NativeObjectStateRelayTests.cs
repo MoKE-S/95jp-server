@@ -64,16 +64,44 @@ internal static class NativeObjectStateRelayTests
                 badCrc, "拒绝观测的Native5仍按原字节转发");
             That(source.StateObservations.Snapshot().Added == 1, "坏CRC没有进入观测账本");
             await sessions[0].CommandGate.WaitAsync();
-            Task<bool>? staleScene = null;
+            await sessions[1].CommandGate.WaitAsync();
+            var party = sessions[0].PartyDungeon!;
+            await party.Commands.WaitAsync();
             try
             {
-                staleScene = Relay(wire, 1);
-                That(!staleScene.IsCompleted, "旧场景捕获后在真实source命令门等待");
+                That(await Relay(wire, 1).WaitAsync(TimeSpan.FromMilliseconds(500)),
+                    "纯战斗中继不被本方、队友CommandGate或队伍门占用阻塞");
+                Bytes(NativeFrame.Parse(await streams[1].Written.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3))).Body,
+                    wire, "慢写库命令占门期间仍完整转发原可靠帧");
+            }
+            finally { party.Commands.Release(); sessions[1].CommandGate.Release(); sessions[0].CommandGate.Release(); }
+
+            var membersField = typeof(DfoServer.Game.Dungeons.PartyDungeonInstance).GetField("members", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            var members = party.Members;
+            try
+            {
+                membersField.SetValue(party, Array.Empty<DfoServer.Game.Party.PartyMember>());
+                That(!party.TryExecute(_ => true, false), "返城清空参与者后TryExecute优雅返回，不传播空参与者异常");
+                That(!await Relay(wire, 1) && !tasks.Any(task => task.IsFaulted), "返城末帧安全跳过，不炸断Native连接");
+            }
+            finally { membersField.SetValue(party, members); }
+            streams[1].Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var writing = streams[1].Writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var marker = NativeFrame.Build(registrations[0].Token, registrations[1].Token, [77]);
+            That(registrations[1].Current!.Post(marker, () => true), "受控慢写持有目标发送泵");
+            await writing.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            try
+            {
+                That(await Relay(wire, 1), "旧场景可靠帧先入队等待目标写泵");
                 advanceScene();
             }
-            finally { sessions[0].CommandGate.Release(); }
-            That(!await staleScene! && source.StateObservations.Snapshot().Added == 1,
-                "等待门禁期间真实过图使旧场景失效，既不入队也不记账");
+            finally { streams[1].Hold!.TrySetResult(); }
+            Bytes(await streams[1].Written.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3)), marker, "先写出受控标记");
+            var barrier = NativeFrame.Build(registrations[0].Token, registrations[1].Token, [78]);
+            That(registrations[1].Current!.Post(barrier, () => true), "原Native租约过图后仍存活");
+            Bytes(await streams[1].Written.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3)), barrier,
+                "写泵复验跳过已过图旧帧，不将旧Run载荷污染新地图");
+            That(!sessions[0].CanPublishNativeScene(scene), "真实过图后旧捕获场景仍不能发布");
             Bind(registrations[0], 99);
             That(!await Relay(wire, 1, source) && source.StateObservations.Snapshot().Added == 1 &&
                 registrations[0].Current!.StateObservations.Snapshot().Added == 0, "实际替换Native租约后旧source不能继续记账");
@@ -105,6 +133,7 @@ internal static class NativeObjectStateRelayTests
         readonly byte[] first = First(token);
         int offset;
         public Channel<byte[]> Written { get; } = Channel.CreateBounded<byte[]>(8);
+        internal TaskCompletionSource? Hold, Writing;
         static byte[] First(uint token)
         {
             byte[] frame = new byte[14]; frame[0] = 1; frame[2] = 14; frame[13] = 0xff;
@@ -115,7 +144,15 @@ internal static class NativeObjectStateRelayTests
             if (offset < first.Length) { int size = Math.Min(buffer.Length, first.Length - offset); first.AsMemory(offset, size).CopyTo(buffer); offset += size; return size; }
             await Task.Delay(Timeout.Infinite, cancellationToken); return 0;
         }
-        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) => Written.Writer.WriteAsync(buffer.ToArray(), cancellationToken);
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Hold is { } hold)
+            {
+                Writing!.TrySetResult();
+                await hold.Task.WaitAsync(cancellationToken);
+            }
+            await Written.Writer.WriteAsync(buffer.ToArray(), cancellationToken);
+        }
         public override bool CanRead => true; public override bool CanWrite => true; public override bool CanSeek => false;
         public override long Length => throw new NotSupportedException();
         public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }

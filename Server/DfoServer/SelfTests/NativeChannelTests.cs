@@ -14,7 +14,7 @@ using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer;
 
-internal static class NativeChannelTests
+internal static partial class NativeChannelTests
 {
     public static async Task RunAsync()
     {
@@ -23,6 +23,7 @@ internal static class NativeChannelTests
         Directory.CreateDirectory(root);
         try
         {
+            await PeerMigrationAsync(root);
             using var log = new ServerLog(root);
             var online = new OnlineSessionDirectory();
             var clock = new DailyBoosterTestClock(DateTimeOffset.UnixEpoch);
@@ -137,7 +138,7 @@ internal static class NativeChannelTests
         readonly Channel<byte[]> written = Channel.CreateBounded<byte[]>(1);
         byte[]? next;
         int at;
-        public WaitingStream(uint token) : base(Frame(token)) { }
+        public WaitingStream(uint token, bool empty = false) : base(empty ? NativeFrame.Build(token, token, []) : Frame(token)) { }
         static byte[] Frame(uint token)
         {
             byte[] frame = new byte[14]; frame[0] = 1; frame[2] = 14; frame[13] = 0xff;
@@ -163,6 +164,7 @@ internal static class NativeChannelTests
             written.Writer.WriteAsync(buffer.ToArray(), cancellationToken);
         public Task WaitForReadAsync() => reading.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
         public ValueTask FeedAsync(uint token) => incoming.Writer.WriteAsync(Frame(token));
+        public ValueTask FeedAsync(byte[] frame) => incoming.Writer.WriteAsync(frame);
         public Task<byte[]> ReadWrittenAsync() => written.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
     }
 }

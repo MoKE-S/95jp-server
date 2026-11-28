@@ -8,6 +8,8 @@ using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Items;
 using DfoServer.Network;
 using DfoServer.Network.Parsers;
+using DfoServer.Infrastructure;
+using System.Text.Json;
 using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer;
@@ -41,14 +43,27 @@ internal static class NativeGameplayRecordsTests
         Domain();
         using var lifetime = new CancellationTokenSource();
         using var block = new BlockedStream();
+        string logRoot = Path.Combine(Path.GetTempPath(), "native-queue-" + Guid.NewGuid().ToString("N"));
+        using var log = new ServerLog(logRoot);
         var connection = new ConnectionContext(1, IPAddress.Loopback, block, lifetime);
-        await using (var sender = new NativeConnectionSender(connection, CancellationToken.None, connection.Disconnect))
+        await using (var sender = new NativeConnectionSender(connection, CancellationToken.None, connection.Disconnect, log))
         {
             That(sender.Post(frame, () => true), "第一条原生发送进入独立写泵");
             await block.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
-            for (int index = 0; index < 32; index++) That(sender.Post(frame, () => true), "慢连接队列保留有界容量");
+            That(!sender.Post(new byte[8193], () => true) && !lifetime.IsCancellationRequested, "最大帧长仍限制8192，不伪报队列溢出");
+            for (int index = 0; index < NativeConnectionSender.Capacity; index++) That(sender.Post(frame, () => true), "1024条爆发保留完整有界队列");
             That(!sender.Post(frame, () => true) && lifetime.IsCancellationRequested, "超限仅关闭本条原生连接，不无界积压");
+            That(!sender.Post(frame, () => true), "取消后的发送不再伪报溢出");
         }
+        log.Dispose();
+        var overflowEvents = File.ReadAllLines(Path.Combine(logRoot, "server.jsonl")).Select(line => JsonDocument.Parse(line)).ToArray();
+        try
+        {
+            var overflow = overflowEvents.Single(x => x.RootElement.GetProperty("Kind").GetString() == "native_send_overflow").RootElement.GetProperty("Detail");
+            That(overflow.GetProperty("Connection").GetInt32() == 1 && overflow.GetProperty("Capacity").GetInt32() == 1024,
+                "真正溢出只记录一次原Native连接及1024容量诊断");
+        }
+        finally { foreach (var eventRow in overflowEvents) eventRow.Dispose(); TestFiles.DeleteDirectory(logRoot, true); }
         Console.WriteLine($"PASS {Count - before} Native中继、UDP140、资格与发送队列断言");
     }
 

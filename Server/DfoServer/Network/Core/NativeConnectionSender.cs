@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using DfoServer.Infrastructure;
 
 namespace DfoServer.Network;
 
@@ -6,17 +7,22 @@ namespace DfoServer.Network;
 internal sealed class NativeConnectionSender : IAsyncDisposable
 {
     sealed record Message(byte[] Frame, Func<bool> Current);
-    readonly Channel<Message> messages = Channel.CreateBounded<Message>(new BoundedChannelOptions(32)
+    internal const int Capacity = 1024;
+    readonly Channel<Message> messages = Channel.CreateBounded<Message>(new BoundedChannelOptions(Capacity)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait, AllowSynchronousContinuations = false });
     readonly ConnectionContext connection;
     readonly Action disconnect;
     readonly CancellationTokenSource stop;
     readonly Task pending;
+    readonly ServerLog? log;
+    int overflowLogged;
+    int completed;
 
-    public NativeConnectionSender(ConnectionContext connection, CancellationToken mainStop, Action disconnect)
+    public NativeConnectionSender(ConnectionContext connection, CancellationToken mainStop, Action disconnect, ServerLog? log = null)
     {
         this.connection = connection;
         this.disconnect = disconnect;
+        this.log = log;
         stop = CancellationTokenSource.CreateLinkedTokenSource(connection.Stop, mainStop);
         pending = RunAsync();
     }
@@ -25,6 +31,10 @@ internal sealed class NativeConnectionSender : IAsyncDisposable
     {
         if (frame.Length > Parsers.NativeGameplayRecords.MaximumLength + 13 || stop.IsCancellationRequested) return false;
         if (messages.Writer.TryWrite(new(frame, current))) return true;
+        // 完成/取消与满队列分开：只有仍存活的有界通道拒绝写入才是积压溢出。
+        if (stop.IsCancellationRequested || Volatile.Read(ref completed) != 0) return false;
+        if (Interlocked.Exchange(ref overflowLogged, 1) == 0)
+            log?.Write("native_send_overflow", new { Connection = connection.Id, Capacity, FrameLength = frame.Length });
         disconnect();
         return false;
     }
@@ -47,11 +57,12 @@ internal sealed class NativeConnectionSender : IAsyncDisposable
         {
             disconnect();
         }
-        finally { messages.Writer.TryComplete(); }
+        finally { Volatile.Write(ref completed, 1); messages.Writer.TryComplete(); }
     }
 
     public async ValueTask DisposeAsync()
     {
+        Volatile.Write(ref completed, 1);
         messages.Writer.TryComplete();
         await stop.CancelAsync();
         await pending;

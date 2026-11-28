@@ -96,6 +96,7 @@ internal static class NpcFavorTcpTests
         using(var peer=Open(fixture))
         {
             peer.Select(2);
+            peer.Barrier(); // 先严格核验本基线首次550限次刷新，再单独核验SQL失败无额外成功包。
             string before=State();
             fixture.Sql("CREATE TRIGGER fail_npc_gift AFTER INSERT ON currency_audit_log WHEN NEW.action_name='npc_favor_gift' BEGIN SELECT RAISE(ABORT,'gift rollback'); END");
             peer.Send(814,GiftRequest(0,giftNpc,36,355));peer.Closed();

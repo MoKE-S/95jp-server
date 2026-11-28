@@ -61,19 +61,33 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
     {
         if (!registrations.TryGetValue(token, out var entry))
             throw new InvalidDataException("Unknown native association");
-        if (!NormalizeAddress(connection.Peer).Equals(NormalizeAddress(entry.Context.Peer)))
-        {
-            log.Write("native_peer_mismatch", new { Connection = connection.Id, GameConnection = entry.Context.Id });
-            throw new InvalidDataException("Native peer address mismatch");
-        }
         NativeLease? previous = null;
+        bool migrated = false;
         var next = entry.Context.Owner.Execute(() =>
         {
             if (!IsRegistered(entry)) throw new InvalidDataException("Expired native association");
-            var value = new NativeLease(entry, connection, () => Disconnect(connection));
+            var address = NormalizeAddress(connection.Peer);
+            var gameAddress = NormalizeAddress(entry.Context.Peer);
+            if (!address.Equals(gameAddress))
+            {
+                var current = Volatile.Read(ref entry.Current);
+                bool protectedLease = current is { IsAlive: true } && NormalizeAddress(current.Peer).Equals(gameAddress);
+                bool otherAccount = registrations.Values.Any(other =>
+                    !string.Equals(other.Context.Owner.Account, entry.Context.Owner.Account, StringComparison.Ordinal) &&
+                    other.Context.Owner.IsCurrent && IsRegistered(other) && NormalizeAddress(other.Context.Peer).Equals(address));
+                if (protectedLease || otherAccount)
+                {
+                    log.Write("native_peer_mismatch", new { Connection = connection.Id, GameConnection = entry.Context.Id,
+                        Reason = protectedLease ? "original-peer-lease-active" : "other-online-account-peer" });
+                    throw new InvalidDataException("Native peer address mismatch");
+                }
+                migrated = true;
+            }
+            var value = new NativeLease(entry, connection, () => Disconnect(connection), log);
             previous = Interlocked.Exchange(ref entry.Current, value);
             return value;
         });
+        if (migrated) log.Write("native_peer_migrated", new { Connection = connection.Id, GameConnection = entry.Context.Id });
         // 断开旧连接放在账号锁外；旧 finally 仅清理自己的传输租约。
         try { previous?.Disconnect(); return next; }
         catch { next.Dispose(); throw; }
@@ -98,7 +112,7 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(connection.Stop, lease.Context.Stop);
         log.Write("native_associated", new { Connection = connection.Id, GameConnection = lease.Context.Id,
             lease.Context.Owner.Generation });
-        bool unimplementedLogged = false;
+        bool emptyUnimplementedLogged = false, payloadUnimplementedLogged = false;
         bool fragmentRecoveryLogged = false;
         while (!lifetime.IsCancellationRequested)
         {
@@ -113,24 +127,20 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
             }
             if (!await RelayAsync(packet, lease))
             {
-                await lease.Context.CommandGate.WaitAsync(lifetime.Token);
-                try
+                if (!lease.Context.Owner.IsCurrent || !IsRegistered(lease.Entry) ||
+                    !ReferenceEquals(Volatile.Read(ref lease.Entry.Current), lease))
+                    throw new InvalidDataException("Expired native connection");
+                // 未接入真实实例来源的载荷只记录边界，不向任务领域伪造观察或成功应答。
+                bool empty = packet.Body.Length == 0;
+                if (empty ? !emptyUnimplementedLogged : !payloadUnimplementedLogged)
                 {
-                    lease.Context.Owner.Execute(() =>
-                    {
-                        if (!IsRegistered(lease.Entry) || !ReferenceEquals(Volatile.Read(ref lease.Entry.Current), lease))
-                            throw new InvalidDataException("Expired native connection");
-                        return true;
-                    });
-                    // 未接入真实实例来源的载荷只记录边界，不向任务领域伪造观察或成功应答。
-                    if (!unimplementedLogged)
-                    {
-                        log.Write("native_unimplemented", new { Connection = connection.Id, GameConnection = lease.Context.Id,
-                            Length = packet.Body.Length });
-                        unimplementedLogged = true;
-                    }
+                    registrations.TryGetValue(packet.Route, out var target);
+                    log.Write("native_unimplemented", new { Connection = connection.Id, GameConnection = lease.Context.Id,
+                        packet.Route, Length = packet.Body.Length, SourcePhase = lease.Context.Session.Phase.ToString(),
+                        TargetPhase = target?.Context.Session.Phase.ToString() });
+                    if (empty) emptyUnimplementedLogged = true;
+                    else payloadUnimplementedLogged = true;
                 }
-                finally { lease.Context.CommandGate.Release(); }
             }
             packet = await NativeFrame.ReadAsync(connection.Stream, lifetime.Token, allowIdleBeforeFrame: true, timeProvider: timeProvider,
                 establishedSource: lease.Entry.Token);
@@ -162,15 +172,19 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
     {
         readonly Action disconnect;
         readonly NativeConnectionSender sender;
+        readonly ConnectionContext connection;
         public NativeStateObservation StateObservations { get; } = new();
         internal int PeerConnectionQueued;
         public Registration Entry { get; }
-        public NativeLease(Registration entry, ConnectionContext connection, Action disconnect)
+        public NativeLease(Registration entry, ConnectionContext connection, Action disconnect, ServerLog? log = null)
         {
             Entry = entry;
             this.disconnect = disconnect;
-            sender = new(connection, entry.Context.Stop, disconnect);
+            this.connection = connection;
+            sender = new(connection, entry.Context.Stop, disconnect, log);
         }
+        internal IPAddress Peer => connection.Peer;
+        internal bool IsAlive => !connection.Stop.IsCancellationRequested && !Context.Stop.IsCancellationRequested;
         public GameConnectionContext Context => Entry.Context;
         public void Disconnect() => disconnect();
         public void Dispose() => Interlocked.CompareExchange(ref Entry.Current, null, this);

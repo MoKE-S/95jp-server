@@ -356,6 +356,7 @@ internal static partial class AntonRaidTcpTests
         {
             var packet = peer.Read();
             if (packet.Kind == kind && packet.Opcode == opcode) return packet;
+            if (peer.TryReadInitialRaidLimitRefresh(packet)) continue;
             Validate(packet);
         }
         throw new InvalidOperationException("团本通知超过有界读取预算");
@@ -367,6 +368,7 @@ internal static partial class AntonRaidTcpTests
         {
             var packet = peer.Read();
             if (packet is { Kind: 1, Opcode: 1278 }) { Bytes(packet.Body, [1], "连接后续请求仍健康"); return; }
+            if (peer.TryReadInitialRaidLimitRefresh(packet)) continue;
             Validate(packet); inspect?.Invoke(packet);
         }
         throw new InvalidOperationException("团本通知超过有界排空预算");

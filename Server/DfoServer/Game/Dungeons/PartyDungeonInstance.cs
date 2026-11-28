@@ -161,15 +161,29 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
     public byte Leader => Members.Any(m => m.Slot == party.Leader) ? party.Leader : Members.Select(m => m.Slot).DefaultIfEmpty((byte)0).Min();
 
     public T Execute<T>(Func<PartyMember[], T> action)
+        => ExecuteCore(action, false, default!);
+
+    // 只供迟到传输帧等可安全跳过的读/发布路径；业务事务仍走严格Execute。
+    internal T TryExecute<T>(Func<PartyMember[], T> action, T unavailable)
+        => ExecuteCore(action, true, unavailable);
+
+    T ExecuteCore<T>(Func<PartyMember[], T> action, bool allowUnavailable, T unavailable)
     {
         var current = Members.Where(m => m.IsCurrent() && ReferenceEquals(m.Actor.Session.PartyDungeon, this)).ToArray();
-        if (current.Length == 0) throw new InvalidOperationException("Party dungeon has no current participants");
-        return AccountOwners.Lease.ExecuteGroup(current.Select(m => (m.Actor.Owner, m.Actor.Character.Id)).ToArray(), () =>
+        if (current.Length == 0)
+        {
+            if (allowUnavailable) return unavailable;
+            throw new InvalidOperationException("Party dungeon has no current participants");
+        }
+        try { return AccountOwners.Lease.ExecuteGroup(current.Select(m => (m.Actor.Owner, m.Actor.Character.Id)).ToArray(), () =>
         {
             lock (gate)
             {
                 if (current.Any(m => !m.IsCurrent() || !members.Contains(m) || !ReferenceEquals(m.Actor.Session.PartyDungeon, this)))
+                {
+                    if (allowUnavailable) return unavailable;
                     throw new InvalidOperationException("Party dungeon participant changed");
+                }
                 var previous = executing;
                 executing = this;
                 try
@@ -179,7 +193,9 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
                 }
                 finally { executing = previous; }
             }
-        });
+        }); }
+        catch (InvalidOperationException error) when (allowUnavailable && error.Message == "组合成员租约已失效")
+        { return unavailable; }
     }
 
     AntonHpDisplay? antonHp;
