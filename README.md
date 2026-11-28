@@ -221,6 +221,8 @@ dotnet run --project Server/DfoServer -c Debug --no-build -- --packet-capture
 2. **线上切服与改动铁律**：
    - 严禁未经物理冷备直接改线上库或回灌旧玩家库；不将真实 `DFO_PVF_SERVER_SALT`、数据库密码或 TLS 私钥写入仓库、日志或回执；
    - 每次修改服务端后，必须保证 Release 构建 0 警告 0 错误，并通过受影响模块的定点自测。
+3. **MariaDB 部署/重建前必问项**：
+   - 新建、迁移或重建 MariaDB 容器前，AI 助手**必须先向用户确认服务器总内存、是否与游戏服同机、预估在线人数**，再设定 `innodb_buffer_pool_size`、容器 `--memory` 上限和 `max_connections`（严禁沿用 96M / 512M / 40 等小规格试验参数；8G 同机推荐容器 `--memory=2g`、`--innodb-buffer-pool-size=1G`、`--max-connections=120`）。
 
 ### PVF 加密部署与排障 FAQ
 - **Q1：服务端怎么开启 PVF 双盐密钥下发？需要新开端口吗？**
