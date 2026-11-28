@@ -67,7 +67,9 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
             else remotePeerCounts[trackedPeer] = current - 1;
         }
     }
-    public async Task RunAsync(CancellationToken stop)
+    internal Func<CancellationToken, Task>? Warmup { get; init; }
+
+    public async Task RunAsync(CancellationToken stop, Func<CancellationToken, Task>? runWarmup = null)
     {
         using var ownedRuntimeMemory = runtimeMemory;
         await using var ownedGameplayTimers = gameplayTimers;
@@ -86,6 +88,7 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
         Task http = Task.CompletedTask;
         Task hallWait = Task.CompletedTask;
         Task world = Task.CompletedTask;
+        Task warmup = Task.CompletedTask;
         Task[] listeners = [];
         string starting = "Channel listener";
         try
@@ -147,6 +150,12 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
             log.Write("server_ready", new { Pid = Environment.ProcessId, ServerVersion = ServerBuildInfo.Version,
                 Commit = ServerBuildInfo.Commit, SaveVersion = saveVersion,
                 DatabaseProvider = databaseProvider, DatabaseIdentity = databaseIdentity, PhysicalSchemaRevision = physicalSchemaRevision });
+            if (runWarmup is not null)
+            {
+                try { warmup = runWarmup(lifetime.Token); }
+                catch (Exception error) { warmup = Task.FromException(error); }
+                warmup = ObserveWarmupAsync(warmup);
+            }
             starting = "Running listeners";
             if (runWorld is not null) world = runWorld(lifetime.Token);
             listeners = [Accept(channel, channelProtocol, true, lifetime.Token),
@@ -175,24 +184,37 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
         finally
         {
             lifetime.Cancel();
-            // 先停止玩法时钟并等待已开始的有界操作；不让旧回调跨越Runtime缓存释放。
-            if (gameplayTimers is not null) await gameplayTimers.DisposeAsync();
-            channel.Stop();
-            gameChannels.Stop();
-            native?.Stop();
             try
             {
-                await Task.WhenAll([.. listeners, gm, http, hallWait, world]);
-            }
-            catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
-            {
+                // 先停止玩法时钟并等待已开始的有界操作；不让旧回调跨越Runtime缓存释放。
+                if (gameplayTimers is not null) await gameplayTimers.DisposeAsync();
             }
             finally
             {
-                // 监听退出后不再新增连接，才能等待完整的连接清理集合。
-                await Task.WhenAll(active.Values);
-                log.Write("stopped", new { Pid = Environment.ProcessId });
+                channel.Stop();
+                gameChannels.Stop();
+                native?.Stop();
+                try { await Task.WhenAll([.. listeners, gm, http, hallWait, world]); }
+                catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
+                finally
+                {
+                    // 预热不是常驻worker，不能参与WhenAny退出判定；即使其它收尾失败也必须等它退出。
+                    await warmup;
+                    // 监听退出后不再新增连接，才能等待完整的连接清理集合。
+                    await Task.WhenAll(active.Values);
+                    log.Write("stopped", new { Pid = Environment.ProcessId });
+                }
             }
+        }
+    }
+
+    async Task ObserveWarmupAsync(Task warmup)
+    {
+        try { await warmup; }
+        catch (OperationCanceledException) { }
+        catch (Exception error)
+        {
+            log.Write("startup_warmup_failed", new { ErrorType = error.GetType().Name });
         }
     }
 

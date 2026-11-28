@@ -42,6 +42,11 @@ internal sealed record AvatarPackageItemDefinition(ImmutableArray<AvatarPackageT
 // 礼盒与装扮定义借用同一份PVF，只解析当前请求涉及的物品，不扫描全部STK。
 internal sealed class AvatarPackageCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("AvatarPackageCatalog.abilityCases", abilityCases),
+    ];
+
     readonly Func<string, string> read;
     readonly IReadOnlyDictionary<int, string> equipment;
     readonly IReadOnlyDictionary<int, string> stackable;

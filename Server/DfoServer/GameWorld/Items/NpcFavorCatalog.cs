@@ -15,6 +15,11 @@ internal sealed record NpcFavorTarget(int OwnerId, int Maximum, int Friendly = 1
 // 好感度的共享对象与上限来自本版NPC资源，不按NPC名字或道具编号猜测。
 internal sealed class NpcFavorCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("NpcFavorCatalog.rules", rules),
+    ];
+
     readonly Func<int, NpcFavorTarget?> read;
     readonly Func<int, bool> exists;
     readonly int[] ids;

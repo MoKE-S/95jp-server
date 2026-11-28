@@ -5,6 +5,11 @@ namespace DfoServer.GameWorld.Creatures;
 
 internal sealed class CreatureGroupCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("CreatureGroupCatalog.rules", rules),
+    ];
+
     sealed record Rule(int Cost, ImmutableArray<int> Sources, ImmutableArray<CreatureChangeCandidate> Targets);
     readonly Lazy<IReadOnlyDictionary<(int Group, int Type, int Item), ImmutableArray<Rule>>> rules;
 

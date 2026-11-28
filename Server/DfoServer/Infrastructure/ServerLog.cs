@@ -69,6 +69,9 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
     static string ConsoleMessage(string kind, JsonElement fields)
     {
         string Value(string name) => fields.TryGetProperty(name, out var value) ? Scalar(value) : "unknown";
+        if (kind == "startup_warmup_started") return "Startup cache warmup started.";
+        if (kind == "startup_warmup_completed")
+            return $"Startup cache warmup completed. TotalMs={Value("TotalMs")} SuccessCount={Value("SuccessCount")} FailureCount={Value("FailureCount")} Canceled={Value("Canceled")}.";
         if (kind == "startup")
         {
             string stage = Value("Stage");
@@ -202,6 +205,7 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
     }
 
     static bool ShowsOnConsole(string kind) => kind is
+        "startup_warmup_started" or "startup_warmup_completed" or
         "startup" or "server_failed" or "listener_failed" or "listening" or "server_ready" or "stopped" or "resource_warning" or "resource_note" or "client_telemetry" or "battle_pass_default_unavailable" or
         "connected" or "disconnected" or "closed" or "db_busy" or "db_slow" or "channel" or "authenticated" or "auth_rejected" or "owner_rejected" or
         "selected" or "fatigue_daily_reset" or "pcroom_reward" or "daily_attendance_claimed" or "returning_adventurer_claim" or "pcroom_weapon" or "fatigue_acceleration" or "character_deleted" or "exit" or "travel" or "room_exit" or "dungeon_entry" or "formal_dungeon_entry" or

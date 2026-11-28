@@ -11,6 +11,21 @@ namespace DfoServer.GameWorld.Items;
 
 internal sealed partial class ItemCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("ItemCatalog.runePool", runePool),
+        CatalogWarmupStep.From("ItemCatalog.talismanPool", talismanPool),
+        CatalogWarmupStep.From("ItemCatalog.runeRandomChoices", runeRandomChoices),
+        CatalogWarmupStep.From("ItemCatalog.runeSystem", runeSystem),
+        CatalogWarmupStep.From("ItemCatalog.talismanRefineCost", talismanRefineCost),
+        CatalogWarmupStep.From("ItemCatalog.talismanCompoundCost", talismanCompoundCost),
+        CatalogWarmupStep.From("ItemCatalog.cosmoPasses", cosmoPasses),
+        CatalogWarmupStep.From("ItemCatalog.legendHellPasses", legendHellPasses),
+        CatalogWarmupStep.From("ItemCatalog.ordinaryHellPasses", ordinaryHellPasses),
+        CatalogWarmupStep.From("ItemCatalog.dungeonFreePasses", dungeonFreePasses),
+        CatalogWarmupStep.From("ItemCatalog.accountMaterialLimits", accountMaterialLimits),
+    ];
+
     readonly PvfArchive pvf;
     readonly IReadOnlyDictionary<int, string> equipment;
     readonly IReadOnlyDictionary<int, string> stackable;
@@ -242,8 +257,10 @@ internal sealed partial class ItemCatalog
         var found = new List<RuneDefinition>();
         try
         {
-            found.AddRange(rows.AsParallel().AsOrdered().WithDegreeOfParallelism(PoolParallelism)
-                .Select(row => Rune(row.Key)).Where(definition => definition is not null).Select(definition => definition!));
+            IEnumerable<RuneDefinition?> definitions = CatalogWarmupScope.IsActive
+                ? rows.Select(row => Rune(row.Key))
+                : rows.AsParallel().AsOrdered().WithDegreeOfParallelism(PoolParallelism).Select(row => Rune(row.Key));
+            found.AddRange(definitions.Where(definition => definition is not null).Select(definition => definition!));
         }
         catch (AggregateException error) when (error.InnerExceptions.Count >= 1)
         {
@@ -263,8 +280,10 @@ internal sealed partial class ItemCatalog
         var found = new List<TalismanDefinition>();
         try
         {
-            found.AddRange(rows.AsParallel().AsOrdered().WithDegreeOfParallelism(PoolParallelism)
-                .Select(row => Talisman(row.Key)).Where(definition => definition is not null).Select(definition => definition!));
+            IEnumerable<TalismanDefinition?> definitions = CatalogWarmupScope.IsActive
+                ? rows.Select(row => Talisman(row.Key))
+                : rows.AsParallel().AsOrdered().WithDegreeOfParallelism(PoolParallelism).Select(row => Talisman(row.Key));
+            found.AddRange(definitions.Where(definition => definition is not null).Select(definition => definition!));
         }
         catch (AggregateException error) when (error.InnerExceptions.Count >= 1)
         {
@@ -323,9 +342,11 @@ internal sealed partial class ItemCatalog
             diagnostics?.Start(rows.Length);
             try
             {
-                var result = rows.AsParallel().AsOrdered().WithDegreeOfParallelism(Math.Clamp(Environment.ProcessorCount / 2, 1, 8))
-                    .Select(row => diagnostics is null ? DropCandidate(row.Key, row.Value) : ProfiledDropCandidate(row.Key, row.Value, diagnostics.Current)).Where(template => template is not null)
-                    .Select(template => template!).ToImmutableArray();
+                ItemTemplate? Read(KeyValuePair<int, string> row) => diagnostics is null
+                    ? DropCandidate(row.Key, row.Value) : ProfiledDropCandidate(row.Key, row.Value, diagnostics.Current);
+                IEnumerable<ItemTemplate?> candidates = CatalogWarmupScope.IsActive ? rows.Select(Read) :
+                    rows.AsParallel().AsOrdered().WithDegreeOfParallelism(Math.Clamp(Environment.ProcessorCount / 2, 1, 8)).Select(Read);
+                var result = candidates.Where(template => template is not null).Select(template => template!).ToImmutableArray();
                 diagnostics?.Capture(result, false);
                 dropCandidateSnapshot = result;
                 return result;

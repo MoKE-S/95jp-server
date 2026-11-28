@@ -86,6 +86,12 @@ internal sealed record BoosterDefinition(ImmutableArray<BoosterPool> Pools, stri
 internal sealed class BoosterCatalog(PvfArchive archive, IReadOnlyDictionary<int, string> stackable,
     FrozenSet<int>? exchangeShopStock = null)
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("BoosterCatalog.dailyRetainedTemplateIds", dailyRetainedTemplateIds),
+        CatalogWarmupStep.From("BoosterCatalog.mixedChoiceBoxes", mixedChoiceBoxes),
+    ];
+
     readonly ConcurrentDictionary<int, BoosterDefinition> definitions = new();
     readonly ConcurrentDictionary<int, BoosterUsePlacesDefinition> usePlaces = new();
     public BoosterUsePlacesDefinition UsePlaces(int itemId) => usePlaces.GetOrAdd(itemId, id =>

@@ -54,6 +54,17 @@ internal sealed record ConsumableStatChange(string Operation, int Amount, string
 
 internal sealed class RecoveryConsumableCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("RecoveryConsumableCatalog.bossSelection", bossSelection),
+        CatalogWarmupStep.From("RecoveryConsumableCatalog.epicDrop", epicDrop),
+        CatalogWarmupStep.From("RecoveryConsumableCatalog.variousBuffs", variousBuffs),
+        CatalogWarmupStep.From("RecoveryConsumableCatalog.dungeonEpicDrop", dungeonEpicDrop),
+        CatalogWarmupStep.From("RecoveryConsumableCatalog.hellLegendEpicDrop", hellLegendEpicDrop),
+        CatalogWarmupStep.From("RecoveryConsumableCatalog.villageMoveSpeed", villageMoveSpeed),
+        CatalogWarmupStep.From("RecoveryConsumableCatalog.enhancementPotions", enhancementPotions),
+    ];
+
     readonly PvfArchive? archive;
     readonly IReadOnlyDictionary<int, string>? stackable;
     readonly ItemCatalog? items;

@@ -30,6 +30,11 @@ internal sealed record CreatureExperienceItemDefinition(int Kind, int Amount, in
 
 internal sealed class CreatureCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("CreatureCatalog.evolutionItems", evolutionItems),
+    ];
+
     readonly Func<string, string> read;
     readonly Func<string, CreatureFile> readCreature;
     readonly IReadOnlyDictionary<int, string> equipment, stackable, species;

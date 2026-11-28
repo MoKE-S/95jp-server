@@ -74,6 +74,12 @@ internal sealed record DungeonRoomDefinition(
 
 internal sealed class DungeonRoomCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("DungeonRoomCatalog.hellParty", hellParty),
+        CatalogWarmupStep.From("DungeonRoomCatalog.cinematics", cinematics),
+    ];
+
     private readonly PvfArchive archive;
     private DfoServer.GameWorld.Maps.MapGeometryConfig geometry = DfoServer.GameWorld.Maps.MapGeometryConfig.Empty;
     private readonly IReadOnlyDictionary<int, string> monsters;

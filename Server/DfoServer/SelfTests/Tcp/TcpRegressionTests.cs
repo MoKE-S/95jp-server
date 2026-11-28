@@ -7,6 +7,8 @@ internal static class TcpRegressionTests
 {
     static readonly (string Name, Func<ServerOptions, string, TcpTestResources, Task> Run)[] Groups =
     [
+        ("startup-warmup", async (_, _, _) => { await StartupWarmupTests.RunCoreAsync(); await ServerLogTests.RunAsync(); }),
+        ("startup-warmup-resources", (_, root, resources) => StartupWarmupTests.RunResourcesAsync(resources.PvfPath, root)),
         ("small-fixes-rules", (_, root, resources) => { SmallFixesTests.Run(root, resources); LukeAutomaticRewardTests.RunCore(); return Task.CompletedTask; }),
         ("channel-follow", ChannelFollowTcpTests.RunAsync),
         ("raid-limits", async (_, root, resources) => { RaidLimitTests.Run(resources, root); await GmWebServerTests.RunRaidLimitsAsync(Path.Combine(root, "http")); }),
@@ -944,6 +946,7 @@ internal static class TcpRegressionTests
     // 自测已有的定向入口和全量普查按需运行，完整 TCP 只执行网络集成。
     static readonly HashSet<string> TargetedOnly = new(StringComparer.Ordinal)
     {
+        "startup-warmup-resources",
         "small-fixes-rules",
         "independent-attribute-pairs",
         "native-transport-rules",

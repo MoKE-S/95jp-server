@@ -57,7 +57,7 @@ internal static class ServerLifetime
                 promotionConfiguration: promotionConfiguration,
                 enablePromotionPage: options.EnablePromotionPage,
                 epicRoad2019Enabled: options.EpicRoad2019Enabled, dungeonCatalog: dungeonCatalog, database: database));
-            await host.RunAsync(stop.Token);
+            await host.RunAsync(stop.Token, host.Warmup);
         }
         finally
         {

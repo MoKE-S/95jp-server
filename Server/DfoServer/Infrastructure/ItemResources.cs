@@ -1,3 +1,4 @@
+using DfoServer.GameWorld;
 using DfoServer.GameWorld.Items;
 using PvfLib;
 using DfoServer.GameWorld.Dungeons;
@@ -7,6 +8,18 @@ namespace DfoServer.Infrastructure;
 // 仅用于启动装配及测试夹具；业务服务直接接收实际使用的目录。
 internal sealed class ItemResources
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("ItemResources.attributePairs", attributePairs),
+        CatalogWarmupStep.From("ItemResources.vendingMachines", vendingMachines),
+        CatalogWarmupStep.From("ItemResources.springTreasureAvatars", springTreasureAvatars),
+        CatalogWarmupStep.From("ItemResources.expertJobs", expertJobs),
+        CatalogWarmupStep.From("ItemResources.dungeonDropItems", dungeonDropItems),
+        CatalogWarmupStep.From("ItemResources.dungeonAltarItems", dungeonAltarItems),
+        CatalogWarmupStep.From("ItemResources.dungeonSpecialDrops", dungeonSpecialDrops),
+        CatalogWarmupStep.From("ItemResources.epicPieceDrops", epicPieceDrops),
+    ];
+
     readonly Lazy<IndependentAttributePairCatalog> attributePairs;
     public IndependentAttributePairCatalog AttributePairs => attributePairs.Value;
     public ItemCatalog Items { get; }

@@ -462,6 +462,23 @@ internal sealed record DungeonDefinition(int Id, string Path, int? MinimumLevel,
 }
 internal sealed class DungeonCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("DungeonCatalog.mapPool", mapPool),
+        CatalogWarmupStep.From("DungeonCatalog.revisedBeastBossMaps", revisedBeastBossMaps),
+        CatalogWarmupStep.From("DungeonCatalog.enterCounts", enterCounts),
+        CatalogWarmupStep.From("DungeonCatalog.specialClearRewards", specialClearRewards),
+        CatalogWarmupStep.From("DungeonCatalog.griefTower", griefTower),
+        CatalogWarmupStep.From("DungeonCatalog.dazzlementTower", dazzlementTower),
+        CatalogWarmupStep.From("DungeonCatalog.stackableLimits", stackableLimits),
+        CatalogWarmupStep.From("DungeonCatalog.bossRush", bossRush),
+        CatalogWarmupStep.From("DungeonCatalog.altarAdmission", altarAdmission),
+        CatalogWarmupStep.From("DungeonCatalog.despair", despair),
+        CatalogWarmupStep.From("DungeonCatalog.ekernCycle", ekernCycle),
+        CatalogWarmupStep.From("DungeonCatalog.preyNormal", preyNormal),
+        CatalogWarmupStep.From("DungeonCatalog.antonNormalSequence", antonNormalSequence),
+    ];
+
     private readonly PvfArchive archive;
     private readonly IReadOnlyDictionary<int, string> dungeons, maps;
     private readonly ConcurrentDictionary<int, Lazy<DungeonDefinition>> definitions = new();

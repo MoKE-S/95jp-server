@@ -12,6 +12,13 @@ internal sealed record EquipmentSetInvestmentMetadata(int SetId, ImmutableArray<
 // 仅确认建设来源与套装件数，不解释伤害词条或把附魔索引当效果强度。
 internal sealed partial class CharacterInvestmentMetadataCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("CharacterInvestmentMetadataCatalog.sets", sets),
+        CatalogWarmupStep.From("CharacterInvestmentMetadataCatalog.randomTitles", randomTitles),
+        CatalogWarmupStep.From("CharacterInvestmentMetadataCatalog.combatCollectBox", combatCollectBox),
+    ];
+
     readonly Func<string, PvfTokenDocument> read;
     readonly Func<int, string> resolve;
     readonly IReadOnlyDictionary<int, string> equipment, stackable;

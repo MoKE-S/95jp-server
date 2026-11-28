@@ -1204,12 +1204,13 @@ internal static class ServerRuntime
         var startedAt = DateTimeOffset.Now;
         var webReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         bool rechargeWebAvailable = false;
+        var eventResources = new GameWorld.Events.EventResourceCatalog(pvf);
         var geometrySignatures = GameWorld.Maps.MapGeometryCapabilities.Build(pvf, towns.Geometry, towns.GeometryPaths);
         log.Write("startup", new { Stage = "Common map geometry capability", State = "complete", Maps = geometrySignatures.Count });
         Func<PacketCapture?, CancellationToken, Task> gmWeb = (capture, stop) => GmWebServer.RunWithRechargeAsync(options.GmWebPort, options.RechargeWebPort,
             new GmWebData(options, startedAt, online, new GmAccountDirectory(database),
                 DevelopmentCommand, mailbox, itemResources.GoldLimits, new GmAudit(Path.Combine(options.DataDirectory, "gm-audit.jsonl"), options.FileLogsEnabled), raidWindows,
-                new GameWorld.Events.EventResourceCatalog(pvf), promotions, promotionConfiguration, monsterAi, dropControl,
+                eventResources, promotions, promotionConfiguration, monsterAi, dropControl,
                 new GmAccountManagement(new AuthenticationRepository(database), owners),
                 new GmProgressManagement(repository, owners, pvpRatingCatalog),
                 new GmSocialManagement(repository, repository, owners, guildNpcCatalog, marriageCatalog, itemResources.Items, guildManagement.Publish),
@@ -1248,7 +1249,11 @@ internal static class ServerRuntime
             rechargeWebAvailable: () => rechargeWebAvailable,
             databaseProvider: database is MariaDbAccountDatabase ? "MariaDB" : "SQLite",
             databaseIdentity: database is MariaDbAccountDatabase selectedSchema ? selectedSchema.Schema : "game.db",
-            physicalSchemaRevision: database is MariaDbAccountDatabase physical ? physical.PhysicalRevision : SqliteMigrations.CurrentVersion);
+            physicalSchemaRevision: database is MariaDbAccountDatabase physical ? physical.PhysicalRevision : SqliteMigrations.CurrentVersion)
+        {
+            Warmup = ct => StartupWarmup.RunAsync(log,
+                StartupWarmup.CreateSteps(itemResources, dungeonCatalog, questRooms ?? fiendwarRooms, eventResources, npcFavor), ct)
+        };
 
         async Task RunManagement(PacketCapture? capture, CancellationToken stop)
         {

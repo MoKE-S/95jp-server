@@ -14,6 +14,11 @@ internal sealed record AvatarCompoundJobDefinition(int Job, int Grade, int Upper
 // etc/compoundavatar.etc 只列出各职业的合成配置；候选装备仍由共享 ItemCatalog 按请求惰性解析。
 internal sealed class AvatarCompoundCatalog
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("AvatarCompoundCatalog.materialJobs", materialJobs),
+    ];
+
     public const string RootPath = "etc/compoundavatar.etc";
     public static readonly ImmutableArray<string> PartNames =
         ["hat", "hair", "face", "neck", "coat", "pants", "belt", "shoes"];

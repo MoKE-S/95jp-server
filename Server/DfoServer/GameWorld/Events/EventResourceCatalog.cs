@@ -9,6 +9,11 @@ internal sealed record EventResourceEntry(string Path, string? Name, string? Nam
 // 只读运营目录；仅管理页面首次访问时扫描并缓存，不在启动、战斗、心跳或玩家锁内扫描。
 internal sealed class EventResourceCatalog(PvfArchive archive)
 {
+    internal IEnumerable<CatalogWarmupStep> WarmupItems() =>
+    [
+        CatalogWarmupStep.From("EventResourceCatalog.entries", entries),
+    ];
+
     readonly Lazy<ImmutableArray<EventResourceEntry>> entries = new(() => Scan(archive));
 
     public object Page(int offset, int limit, string? query, string kind)
