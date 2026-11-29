@@ -64,6 +64,7 @@ internal sealed class AccountWriteLease(DbTransaction transaction, IDisposable? 
 internal sealed class MariaDbAccountDatabase : AccountDatabase
 {
     readonly string connectionString;
+    readonly string writerLeaseConnectionString;
     readonly bool boundedAccountKeys;
     readonly bool runtime;
     string? runtimeWriterToken;
@@ -78,22 +79,8 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
     internal MariaDbAccountDatabase(string selectedConnectionString, bool runtime = false)
     {
         this.runtime = runtime;
-        try
-        {
-            var settings = new MySqlConnectionStringBuilder(selectedConnectionString)
-            {
-                Pooling = false, AllowLoadLocalInfile = false, AllowUserVariables = false, UseAffectedRows = false,
-                AutoEnlist = false, ConnectionTimeout = 5, DefaultCommandTimeout = 5
-            };
-            if (string.IsNullOrWhiteSpace(settings.Database)) throw new ArgumentException("Explicit account schema required");
-            Schema = settings.Database;
-            connectionString = settings.ConnectionString;
-        }
-        catch (ArgumentException)
-        {
-            // 配置解析错误不传播原连接字符串，不能被应用异常日志带出私有材料。
-            throw new InvalidDataException("MariaDB account storage configuration is invalid");
-        }
+        (connectionString, writerLeaseConnectionString) = CreateConnectionStrings(selectedConnectionString);
+        Schema = new MySqlConnectionStringBuilder(connectionString).Database;
         using var db = Open();
         using var metadata = db.CreateCommand();
         metadata.CommandText = "SELECT physical_revision,business_version,scope,phase,mapping_sha256 FROM __r95_account_schema WHERE id=1";
@@ -145,6 +132,28 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         if (IsFullGameSchema) MailRewardSchema.ValidateMaria(db);
     }
 
+    internal static (string Business, string WriterLease) CreateConnectionStrings(string selectedConnectionString)
+    {
+        try
+        {
+            var settings = new MySqlConnectionStringBuilder(selectedConnectionString)
+            {
+                Pooling = true, MinimumPoolSize = 0, MaximumPoolSize = 32, ConnectionReset = true, ConnectionIdleTimeout = 60,
+                AllowLoadLocalInfile = false, AllowUserVariables = false, UseAffectedRows = false,
+                AutoEnlist = false, ConnectionTimeout = 5, DefaultCommandTimeout = 5
+            };
+            if (string.IsNullOrWhiteSpace(settings.Database)) throw new ArgumentException("Explicit account schema required");
+            // 租约必须物理断连释放GET_LOCK，不能随普通业务连接归还连接池。
+            var writer = new MySqlConnectionStringBuilder(settings.ConnectionString) { Pooling = false };
+            return (settings.ConnectionString, writer.ConnectionString);
+        }
+        catch (ArgumentException)
+        {
+            // 配置解析错误不传播原连接字符串，不能被应用异常日志带出私有材料。
+            throw new InvalidDataException("MariaDB account storage configuration is invalid");
+        }
+    }
+
     void ValidateStructure(DbConnection db)
     {
         using var command = db.CreateCommand();
@@ -176,7 +185,9 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         if (command.ExecuteScalar() is not "InnoDB") throw new InvalidDataException("MariaDB account transactional engine differs");
     }
 
-    internal override DbConnection Open()
+    internal override DbConnection Open() => Open(connectionString);
+
+    static MySqlConnection Open(string connectionString)
     {
         var db = new MySqlConnection(connectionString);
         try
@@ -234,7 +245,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
 
     internal IDisposable AcquireRuntimeWriterLease(TimeSpan? keepAliveInterval = null, int? sessionWaitTimeoutSeconds = null)
     {
-        var connection = (MySqlConnection)Open();
+        var connection = Open(writerLeaseConnectionString);
         string name = RuntimeWriterLockName(Schema);
         try
         {

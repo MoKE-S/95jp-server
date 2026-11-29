@@ -20,6 +20,7 @@ internal static class AccountStorageProviderTests
     {
         long started = Stopwatch.GetTimestamp();
         int before = TestCheck.Count;
+        ConnectionStringContract();
         RuntimeConfigurationContract();
         if (configPath is null)
         {
@@ -56,11 +57,14 @@ internal static class AccountStorageProviderTests
             {
                 Execute(admin, "GRANT SELECT ON " + schema + ".__r95_runtime_writer TO '" + user + "'@'%'");
                 Execute(admin, "GRANT SELECT ON " + schema + ".retired_accounts TO '" + user + "'@'%'");
+                // 完整schema构造会只读核验邮件回执表；测试账号仅补该元数据可见权限。
+                Execute(admin, "GRANT SELECT ON " + schema + ".__r95_mail_rewards TO '" + user + "'@'%'");
             }
             settings.UserID = user; settings.Password = password;
             try
             {
                 var database = new MariaDbAccountDatabase(settings.ConnectionString);
+                VerifyBusinessPool(database);
                 if (settings.Database.StartsWith("r95_accounts_", StringComparison.Ordinal))
                 {
                     string partialRuntime = Path.Combine(Path.GetTempPath(), "partial-schema-refused-" + Guid.NewGuid().ToString("N"));
@@ -234,6 +238,66 @@ internal static class AccountStorageProviderTests
         }
         TestCheck.That(owner.ExecuteScalar() is DBNull, "释放保活租约后无持锁连接");
         Console.WriteLine("PASS MariaDB writer keepalive: idle timeout 3s, heartbeat 1s, same session after 8s, write committed, KILL fenced");
+    }
+
+    static void ConnectionStringContract()
+    {
+        const string source = "Server=127.0.0.1;Port=13307;Database=r95_accounts_fixture;User ID=fixture;Password=pool-test-secret;";
+        foreach (string overrides in new[] { "", "Pooling=false;MinimumPoolSize=99;MaximumPoolSize=99;ConnectionReset=false;ConnectionIdleTimeout=0;" +
+            "AllowLoadLocalInfile=true;AllowUserVariables=true;UseAffectedRows=true;AutoEnlist=true;ConnectionTimeout=99;DefaultCommandTimeout=99" })
+        {
+            var strings = MariaDbAccountDatabase.CreateConnectionStrings(source + overrides);
+            var business = new MySqlConnectionStringBuilder(strings.Business);
+            var writer = new MySqlConnectionStringBuilder(strings.WriterLease);
+            TestCheck.That(business.Pooling && business.MinimumPoolSize == 0 && business.MaximumPoolSize == 32 &&
+                business.ConnectionReset && business.ConnectionIdleTimeout == 60, "普通MariaDB连接强制使用0..32池、reset及60秒空闲回收");
+            TestCheck.That(!writer.Pooling, "writer租约独占非池化连接，释放时物理断连而非归还池");
+            foreach (var settings in new[] { business, writer })
+            {
+                TestCheck.That(!settings.AllowLoadLocalInfile && !settings.AllowUserVariables && !settings.UseAffectedRows &&
+                    !settings.AutoEnlist && settings.ConnectionTimeout == 5 && settings.DefaultCommandTimeout == 5,
+                    "两种连接保留安全开关、匹配行计数及5秒超时，配置不能覆盖");
+                TestCheck.That(settings.Server == "127.0.0.1" && settings.Port == 13307 && settings.Database == "r95_accounts_fixture" &&
+                    settings.UserID == "fixture" && settings.Password == "pool-test-secret", "拆分保留相同端点、schema与认证身份");
+            }
+        }
+        foreach (string invalid in new[] { source + "UnknownSecret=do-not-log", "Password=do-not-log", source + "MaximumPoolSize=not-a-number" })
+        {
+            bool sanitized = false;
+            try { _ = MariaDbAccountDatabase.CreateConnectionStrings(invalid); }
+            catch (InvalidDataException error)
+            {
+                sanitized = error.Message == "MariaDB account storage configuration is invalid" && error.InnerException is null &&
+                    !error.ToString().Contains("do-not-log", StringComparison.Ordinal) && !error.ToString().Contains("pool-test-secret", StringComparison.Ordinal);
+            }
+            TestCheck.That(sanitized, "解析错误不携带原始连接串、密码或嵌套驱动异常");
+        }
+    }
+
+    static void VerifyBusinessPool(MariaDbAccountDatabase database)
+    {
+        long session, waitTimeout;
+        using (var first = database.Open())
+        {
+            var settings = new MySqlConnectionStringBuilder(first.ConnectionString);
+            TestCheck.That(settings.Pooling && settings.MaximumPoolSize == 32 && settings.ConnectionReset && settings.ConnectionIdleTimeout == 60,
+                "实际Open使用普通业务池配置");
+            using var command = first.CreateCommand();
+            command.CommandText = "SELECT CONNECTION_ID(),@@SESSION.wait_timeout";
+            using (var row = command.ExecuteReader()) { row.Read(); session = row.GetInt64(0); waitTimeout = row.GetInt64(1); }
+            command.CommandText = "SET SESSION wait_timeout=123";
+            command.ExecuteNonQuery();
+            command.CommandText = "SET SESSION sql_mode=''";
+            command.ExecuteNonQuery();
+        }
+        using var reused = database.Open();
+        using var check = reused.CreateCommand();
+        check.CommandText = "SELECT CONNECTION_ID(),@@SESSION.wait_timeout,@@SESSION.sql_mode";
+        using var actual = check.ExecuteReader();
+        TestCheck.That(actual.Read() && actual.GetInt64(0) == session, "连续短业务连接复用同一物理会话");
+        TestCheck.That(actual.GetInt64(1) == waitTimeout && actual.GetString(2).Split(',').Order().SequenceEqual(
+            new[] { "STRICT_ALL_TABLES", "NO_AUTO_VALUE_ON_ZERO", "ERROR_FOR_DIVISION_BY_ZERO", "NO_ENGINE_SUBSTITUTION" }.Order()),
+            "归还再借出重置会话变量并重新应用完整sql_mode");
     }
 
     static void RuntimeConfigurationContract()

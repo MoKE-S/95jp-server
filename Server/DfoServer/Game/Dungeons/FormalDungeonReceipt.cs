@@ -11,6 +11,8 @@ internal sealed record FormalDungeonReceipt(Character Character, long Generation
 {
     // 房间加载前的身份在本次访问内保持不变；业务Epoch仍随加载、死亡等提交推进。
     public DungeonRunIdentity? RoomLoadingIdentity { get; init; }
+    // 仅加载完成回执冻结，用于区分首次入场和过房后的成员实体同步。
+    public bool IsInitialLoading { get; init; }
     public DungeonSkillSwitchInput? SkillSwitchInput { get; init; }
     public DungeonPracticeTransition? Practice { get; init; }
     public bool PracticeInitialLoaded { get; init; }

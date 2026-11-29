@@ -418,6 +418,13 @@ internal sealed partial class DungeonHandler
                 if (scene.NavigationReplay) break;
                 await context.Reply(CmdPacketType.FINISH_LOADING, [1], "party_loading_ack", Current);
                 await context.Notify(NotiPacketType.FINISH_LOADING, DungeonPackets.LoadingNotice(), "party_loading_release", Current);
+                if (scene.Entry.IndividualMapMovement && notice.Members.Length > 1 && !scene.IsInitialLoading)
+                    foreach (var member in notice.Members.OrderBy(member => member.Slot))
+                        if (member.Slot != notice.Recipient.Slot)
+                            // 全员加载完成后只移队友实体；Build会再次EnterMap，不能重放演员与掉落。
+                            await context.Notify(NotiPacketType.START_MAP, DungeonPackets.StartMap(objectPlan, scene.MapSeed,
+                                operation: DungeonMapOperation.Current, payload: DungeonMapPayload.Cached,
+                                memberSelector: member.Slot), "party_peer_next_map", Current);
                 await DungeonPotionProjection.LoadedAsync(context, Current);
                 foreach (var member in notice.Members)
                     await context.Notify(NotiPacketType.USER_STATE, DungeonPackets.DungeonPlayerState(member.Actor.Character.Id), "party_player_state", Current);
@@ -460,7 +467,8 @@ internal sealed partial class DungeonHandler
                 await context.Reply(CmdPacketType.MOVE_MAP, DungeonPackets.MoveAccepted(), "party_move_ack", Current);
                 await MonsterAiProjection.SendAsync(context, scene, "party_monster_ai", Current);
                 await context.Notify(NotiPacketType.START_MAP, DungeonPackets.StartMap(objectPlan, scene.Monsters, scene.MapSeed,
-                    scene.Snapshot.MapOperation, scene.Snapshot.MapPayload, scene.PassiveItems), "party_next_map", Current);
+                    scene.Snapshot.MapOperation, scene.Snapshot.MapPayload, scene.PassiveItems,
+                    memberSelector: scene.Entry.IndividualMapMovement && notice.Members.Length > 1 ? notice.Recipient.Slot : byte.MaxValue), "party_next_map", Current);
                 if (DungeonPackets.HellPartyMonsterInfo(scene.Monsters) is { } moveHell && scene.Snapshot.MapPayload != DungeonMapPayload.Cached)
                     await context.Notify(NotiPacketType.HELL_PARTY_MONSTER_INFO,moveHell,"party_hell_monsters",Current);
                 if (published && scene.ScriptedReturnId != Guid.Empty) context.Session.ConfirmScriptedReturnPresentation(scene);

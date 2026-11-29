@@ -368,9 +368,11 @@ internal static class DungeonPackets
     }
     // NOTI29空名单为23B；seed由调用方显式提供，不能在Builder推导资源或实例随机规则。
     public static byte[] StartMap(DungeonEntryPlan plan, uint seed, DungeonMapOperation? operation = null,
-        DungeonMapPayload payload = DungeonMapPayload.Build)
+        DungeonMapPayload payload = DungeonMapPayload.Build, byte memberSelector = byte.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(plan);
+        if (memberSelector != byte.MaxValue && memberSelector > 7)
+            throw new ArgumentOutOfRangeException(nameof(memberSelector));
         var mode = operation ?? (plan.StartMap.Kind == "layered" ? DungeonMapOperation.AdvanceLayer : DungeonMapOperation.Current);
         if (mode > DungeonMapOperation.RestoreBase || payload > DungeonMapPayload.Refresh)
             throw new InvalidDataException("未知地图操作或投影模式");
@@ -387,19 +389,19 @@ internal static class DungeonPackets
         if (payload == DungeonMapPayload.Cached)
         {
             // 本版mode0不读取mapId、演员或掉落列表，直接读取空骑乘组及成员选择。
-            body[15] = byte.MaxValue;
+            body[15] = memberSelector;
             return body;
         }
         BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(14), checked((uint)plan.StartMap.Id));
-        // 三个空列表及fog字段保留0，FF跳过成员选择；不代替NOTI28的格记录初始化。
+        // 三个空列表及fog字段保留0，默认FF跳过成员选择；不代替NOTI28的格记录初始化。
         // FIX(95 client static analysis, NOTI29 reader 0238EF70): the first trailing byte after the passive-item list ([20]) is the hell-mode flag:
         // it is stored in globals 062EF5AA/0643C40C/062DC504, and the minimap hell icon (03A095A6) is only drawn when 062EF5AA != 0.
-        // [22] is the party-member selector (FF = none); the previous experimental value 1 there was wrong.
+        // [22]为成员选择；默认FF，仅独立移动组队过房显式指定名册槽位。
         if (plan.HellParty is not null || plan.IsCosmo || plan.IsInfernoParty) body[20] = 1;
         var ridables = RoomRidables(plan);
         if (ridables.Count == 0)
         {
-            body[22] = byte.MaxValue; // 实验性：深渊派对 fog 标志=1（参考项目 HellPartyFogFlag），普通入场保持 FF。
+            body[22] = memberSelector;
             return body;
         }
         // NOTI29 0238EFE8：groupCount:u8，每组 innerCount:u8，每项 5×u32，然后成员 byte。
@@ -412,21 +414,21 @@ internal static class DungeonPackets
         stream.WriteByte((byte)ridables.Count);
         foreach (var row in ridables)
             WriteRidableRecord(stream, row);
-        stream.WriteByte(byte.MaxValue);
+        stream.WriteByte(memberSelector);
         return stream.ToArray();
     }
 
     // NOTI29每个已规划monster完整22B；等级和类型由领域确定，不在此解释资源行。
     public static byte[] StartMap(DungeonEntryPlan plan, DungeonMonsterPlan monsters, uint seed,
         DungeonMapOperation? operation = null, DungeonMapPayload payload = DungeonMapPayload.Build,
-        IReadOnlyList<DungeonGroundObject>? passiveItems = null)
+        IReadOnlyList<DungeonGroundObject>? passiveItems = null, byte memberSelector = byte.MaxValue)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(monsters);
         int actorCount = checked(monsters.Monsters.Count(monster => monster.HellWave is null && monster.MockBattleSpawn is null) + monsters.SpecialObjects.Count + monsters.HellWaves.Count);
         if (monsters.Room.Map != plan.StartMap || actorCount > byte.MaxValue)
             throw new InvalidDataException("怪物计划与房间不匹配或超过通知数量范围");
-        byte[] empty = StartMap(plan, seed, operation, payload);
+        byte[] empty = StartMap(plan, seed, operation, payload, memberSelector);
         if (payload == DungeonMapPayload.Cached) return empty;
         passiveItems ??= [];
         if (passiveItems.Count > byte.MaxValue)

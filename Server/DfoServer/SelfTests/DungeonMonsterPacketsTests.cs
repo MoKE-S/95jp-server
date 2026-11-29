@@ -89,6 +89,21 @@ internal static class DungeonMonsterPacketsTests
         byte[] actorRide = DungeonPackets.StartMap(riding, ridePlan, 1);
         That(actorRide.Length == 66 && actorRide[18] == 1 && actorRide.AsSpan(41).SequenceEqual(emptyRide.AsSpan(19)),
             "带演员的入房通知在物品列表之后复用同一骑乘尾");
+        foreach (var payload in new[] { DungeonMapPayload.Cached, DungeonMapPayload.Build, DungeonMapPayload.Refresh })
+        foreach (byte slot in Enumerable.Range(0, 8).Select(i => (byte)i))
+        {
+            var selected = DungeonPackets.StartMap(riding, ridePlan, 1, payload: payload, memberSelector: slot);
+            var ordinary = DungeonPackets.StartMap(riding, ridePlan, 1, payload: payload);
+            That(selected[^1] == slot && ordinary[^1] == 255 && selected.AsSpan(0, selected.Length - 1).SequenceEqual(ordinary.AsSpan(0, ordinary.Length - 1)) &&
+                selected.Length == (payload == DungeonMapPayload.Cached ? 16 : 66),
+                "0..7为名册真实槽位，Cached不带演员，显式槽不改变Build/Refresh骑乘尾及原有FF默认");
+            var emptySelected = DungeonPackets.StartMap(entry, 1, payload: payload, memberSelector: slot);
+            That(emptySelected[^1] == slot && emptySelected.Length == (payload == DungeonMapPayload.Cached ? 16 : 23),
+                "无骑乘和空演员通知同样保留成员选择末字节");
+        }
+        foreach (byte invalid in new byte[] { 8, 254 })
+            Reject<ArgumentOutOfRangeException>(() => DungeonPackets.StartMap(entry, 1, memberSelector: invalid),
+                "成员选择只允许客户端8个槽位或FF，不能静默落到本人切图分支");
         Console.WriteLine($"PASS {Count - checks} 阵营清房22B生成通知断言");
     }
 

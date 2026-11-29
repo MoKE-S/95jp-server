@@ -345,7 +345,8 @@ internal static partial class PartyDungeonTcpTests
             alpha.NoFrame(40, "缺少最后一人加载确认时不能释放屏障", (0, 30), (1, 37));
             participants[^1].Send(37, new byte[8]);
             foreach (var loaded in All(participants[^1]).Values)
-                That(loaded.Any(p => p is { Kind: 0, Opcode: 30 }) && loaded.Count(p => p is { Kind: 0, Opcode: 3 }) == count,
+                That(loaded.Any(p => p is { Kind: 0, Opcode: 30 }) && loaded.Count(p => p is { Kind: 0, Opcode: 3 }) == count &&
+                    !loaded.Any(p => p is { Kind: 0, Opcode: 29 }),
                     "全员加载完成后释放屏障并激活全部队员");
             if (room == 0)
             {
@@ -659,6 +660,7 @@ internal static partial class PartyDungeonTcpTests
             moving.Send(45, move);
             var moved = All(moving);
             map = moved[alpha].Single(p => p is { Kind: 0, Opcode: 29 }).Body;
+            That(map[^1] == 255, "普通组队过房仍是单一NOTI29且末尾FF，不使用独立移动成员选择");
             foreach (var rows in moved.Values)
                 Bytes(map, rows.Single(p => p is { Kind: 0, Opcode: 29 }).Body, "队员触门使全员进入同一下一房间");
         }

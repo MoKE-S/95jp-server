@@ -240,6 +240,12 @@ internal static class TcpRegressionTests
         ("town", TownProtocolTcpTests.RunAsync),
         ("raid-npc-travel", RaidChannelLandingTcpTests.RunNpcTravelAsync),
         ("party-dungeon", PartyDungeonTcpTests.RunAsync),
+        ("dungeon-map-members", (_, _, resources) =>
+        {
+            DungeonMonsterPacketsTests.RunCore();
+            DungeonMonsterPacketsTests.Run(resources.Archive);
+            return Task.CompletedTask;
+        }),
         ("party-reinvite", PartyDungeonTcpTests.RunReinviteAsync),
         ("helper-hell-rotation", PartyDungeonTcpTests.RunHelperHellAsync),
         ("guild-dungeon-party", PartyDungeonTcpTests.RunGuildPartyBuffAsync),
@@ -950,6 +956,7 @@ internal static class TcpRegressionTests
         "small-fixes-rules",
         "independent-attribute-pairs",
         "native-transport-rules",
+        "dungeon-map-members",
         "raid-clear-announcements",
         "raid-clear-anton",
         "internal-avatar-display",

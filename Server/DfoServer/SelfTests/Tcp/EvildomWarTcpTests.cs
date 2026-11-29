@@ -328,7 +328,23 @@ internal static class EvildomWarTcpTests
                         var stageEntry = entered[0].Single(packet => packet is { Kind: 0, Opcode: 28 }).Body;
                         byte[] map = entered[0].Single(packet => packet is { Kind: 0, Opcode: 29 }).Body;
                         uint actualDungeon = U32(stageEntry, 0);
-                        var maze = SelfTestCatalogs.Dungeons(resources.Archive).Get(checked((int)actualDungeon)).Mazes[stageEntry[7]];
+                        var definition = SelfTestCatalogs.Dungeons(resources.Archive).Get(checked((int)actualDungeon));
+                        var maze = definition.Mazes[stageEntry[7]];
+                        bool individualParty = definition.IndividualMapMovement && peers.Count > 1;
+                        var memberSlots = new byte[peers.Count];
+                        if (peers.Count > 1)
+                        {
+                            var roster = entered[0].Last(packet => packet is { Kind: 0, Opcode: 9 }).Body;
+                            int countAt = roster.Length - 11 - peers.Count * 8;
+                            That(roster[countAt] == peers.Count, "成员同步回归从真实PARTY_INFO尾部读取槽位，不以连接数组下标替代");
+                            for (int member = 0; member < peers.Count; member++)
+                            {
+                                int at = countAt + 1 + member * 8;
+                                int recipient = peers.FindIndex(peer => peer.Id == U16(roster, at + 1));
+                                That(recipient >= 0 && roster[at] <= 7, "PARTY_INFO中槽与Actor属于当前真实组队成员");
+                                memberSlots[recipient] = roster[at];
+                            }
+                        }
                         bool chapel = actualDungeon is 5417 or 5423 or 5437;
                         bool traceRetreat = auditRoute && peers.Count == 2 && actualDungeon is 5419 or 5421 or 5423 or 5424 or 5427;
                         void TraceRetreat(string point, WirePacket[][] packets)
@@ -353,7 +369,29 @@ internal static class EvildomWarTcpTests
                         for (int room = 0; room < 64 && completed is null; room++)
                         {
                             if (room > 0 || step > 0)
-                                foreach (var peer in peers) { peer.Send(37, new byte[8]); All(peer); }
+                                foreach (var peer in peers)
+                                {
+                                    peer.Send(37, new byte[8]);
+                                    var loadedRoom = All(peer);
+                                    if (room > 0 && ReferenceEquals(peer, peers[^1]))
+                                        for (int recipient = 0; recipient < peers.Count; recipient++)
+                                        {
+                                            var rows = loadedRoom[recipient];
+                                            var updates = rows.Where(p => p is { Kind: 0, Opcode: 29 }).ToArray();
+                                            That(updates.Length == (individualParty ? peers.Count - 1 : 0),
+                                                "仅独立移动多人过房在全员加载屏障释放后补齐队友，不改变普通/单人副本");
+                                            var slots = memberSlots.Where(slot => slot != memberSlots[recipient]).Order().ToArray();
+                                            for (int index = 0; index < updates.Length; index++)
+                                                That(updates[index].Body is { Length: 16 } body && body[0] == map[0] && body[1] == map[1] &&
+                                                    body[2] == 0 && body[13] == 0 && body[14] == 0 && body[15] == slots[index] &&
+                                                    U32(body, 3) == U32(map, 3) && Array.IndexOf(rows, updates[index]) >
+                                                    Array.FindIndex(rows, p => p is { Kind: 0, Opcode: 30 }),
+                                                    "Loaded后按实际名册槽发送Current/Cached队友包，不重建地图演员或重复切本人画面");
+                                        }
+                                    else if (room > 0)
+                                        That(loadedRoom.All(rows => !rows.Any(p => p is { Kind: 0, Opcode: 29 or 30 })),
+                                            "最后一人37前不发送队友过房或提前释放屏障");
+                                }
                             var point = new DungeonPoint(map[0], map[1]);
                             visited.Add(point);
                             foreach (int offset in Enumerable.Range(0, map[18]).Select(i => 19 + i * 22)
@@ -540,6 +578,15 @@ internal static class EvildomWarTcpTests
                             var moved = All();
                             That(moved.All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 29 })), "魔界清房后沿真实迷宫连接全队过房");
                             map = moved[0].Single(packet => packet is { Kind: 0, Opcode: 29 }).Body;
+                            for (int member = 0; member < peers.Count; member++)
+                            {
+                                var self = moved[member].Single(packet => packet is { Kind: 0, Opcode: 29 }).Body;
+                                That(self[^1] == (individualParty ? memberSlots[member] : 255) && self.AsSpan(0, self.Length - 1)
+                                    .SequenceEqual(map.AsSpan(0, map.Length - 1)) &&
+                                    Array.FindIndex(moved[member], packet => packet is { Kind: 1, Opcode: 45 }) <
+                                    Array.FindIndex(moved[member], packet => packet is { Kind: 0, Opcode: 29 }),
+                                    "Move只发一条原地图payload；独立移动使用本人槽，普通/单人仍FF且ACK45在前");
+                            }
                         }
                         That(completed is not null, "真实魔界Run必须在有界路线内产生通关事实");
                         if (scenario == "hard-solo" && stage == 4)

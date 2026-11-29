@@ -1530,6 +1530,7 @@ internal sealed partial class GameSession
             pendingQuestReplay = null;
             SetState(dungeon.Run.Phase == SinglePlayerDungeonPhase.Settlement ? SessionPhase.Settlement : SessionPhase.Dungeon);
             return FormalReceipt() with { LostLandStarted = lostLandStarted,
+                IsInitialLoading = dungeon.Run.LastLoadingFact is { IsInitialLoading: true },
                 PracticeInitialLoaded = dungeon.Entry.IsPractice && dungeon.Run.LastLoadingFact is { IsInitialLoading: true },
                 BossRushStart = dungeon.BossRush is { } rush && dungeon.Run.LastLoadingFact is { IsInitialLoading: true }
                     ? rush.Hud(dungeon.StartedTimestamp) : null,

@@ -8,6 +8,7 @@ internal sealed class NativeConnectionSender : IAsyncDisposable
 {
     sealed record Message(byte[] Frame, Func<bool> Current);
     internal const int Capacity = 1024;
+    internal const int WriteTimeoutMilliseconds = 15000;
     readonly Channel<Message> messages = Channel.CreateBounded<Message>(new BoundedChannelOptions(Capacity)
         { SingleReader = true, FullMode = BoundedChannelFullMode.Wait, AllowSynchronousContinuations = false });
     readonly ConnectionContext connection;
@@ -47,8 +48,14 @@ internal sealed class NativeConnectionSender : IAsyncDisposable
             {
                 if (!message.Current()) continue;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                await connection.Stream.WriteAsync(message.Frame, timeout.Token);
+                timeout.CancelAfter(WriteTimeoutMilliseconds);
+                try { await connection.Stream.WriteAsync(message.Frame, timeout.Token); }
+                catch (OperationCanceledException) when (!stop.IsCancellationRequested && timeout.IsCancellationRequested)
+                {
+                    log?.Write("native_send_timeout", new { Connection = connection.Id, TimeoutMs = WriteTimeoutMilliseconds });
+                    disconnect();
+                    return;
+                }
                 connection.CaptureNative(message.Frame.Length, message.Frame.Length - 13, true);
             }
         }

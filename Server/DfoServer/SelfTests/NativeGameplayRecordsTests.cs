@@ -64,7 +64,56 @@ internal static class NativeGameplayRecordsTests
                 "真正溢出只记录一次原Native连接及1024容量诊断");
         }
         finally { foreach (var eventRow in overflowEvents) eventRow.Dispose(); TestFiles.DeleteDirectory(logRoot, true); }
+        await WriteTimeoutAsync(frame);
         Console.WriteLine($"PASS {Count - before} Native中继、UDP140、资格与发送队列断言");
+    }
+
+    static async Task WriteTimeoutAsync(byte[] frame)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "native-timeout-" + Guid.NewGuid().ToString("N"));
+        using var lifetime = new CancellationTokenSource();
+        using var block = new BlockedStream();
+        using var log = new ServerLog(root);
+        var disconnected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var connection = new ConnectionContext(17, IPAddress.Loopback, block, lifetime);
+        try
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            await using (var sender = new NativeConnectionSender(connection, CancellationToken.None,
+                () => { connection.Disconnect(); disconnected.TrySetResult(); }, log))
+            {
+                That(NativeConnectionSender.WriteTimeoutMilliseconds == 15000 && sender.Post(frame, () => true),
+                    "Native独立写泵使用15秒预算");
+                await block.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await Task.Delay(TimeSpan.FromSeconds(6));
+                That(!lifetime.IsCancellationRequested && !disconnected.Task.IsCompleted,
+                    "持续阻塞超过原5秒仍保持Native租约，不因短时抖动断连");
+                await disconnected.Task.WaitAsync(TimeSpan.FromSeconds(14));
+                That(clock.Elapsed >= TimeSpan.FromSeconds(14) && lifetime.IsCancellationRequested,
+                    "15秒写预算耗尽只关闭对应Native连接");
+            }
+            using var stopped = new CancellationTokenSource();
+            using var stoppedBlock = new BlockedStream();
+            var stoppedConnection = new ConnectionContext(18, IPAddress.Loopback, stoppedBlock, stopped);
+            await using (var sender = new NativeConnectionSender(stoppedConnection, CancellationToken.None,
+                () => throw new InvalidOperationException("普通停服取消不应走写超时断连"), log))
+            {
+                That(sender.Post(frame, () => true), "停服取消回归进入真实写泵");
+                await stoppedBlock.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                await stopped.CancelAsync();
+            }
+            log.Dispose();
+            var events = File.ReadAllLines(Path.Combine(root, "server.jsonl")).Select(line => JsonDocument.Parse(line)).ToArray();
+            try
+            {
+                var timeout = events.Single(row => row.RootElement.GetProperty("Kind").GetString() == "native_send_timeout")
+                    .RootElement.GetProperty("Detail");
+                That(timeout.GetProperty("Connection").GetInt32() == 17 && timeout.GetProperty("TimeoutMs").GetInt32() == 15000,
+                    "超时记录唯一连接与15000毫秒预算，正常取消不误记超时");
+            }
+            finally { foreach (var row in events) row.Dispose(); }
+        }
+        finally { log.Dispose(); TestFiles.DeleteDirectory(root, true); }
     }
 
     static void Domain()
