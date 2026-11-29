@@ -228,7 +228,8 @@ internal sealed class FiendwarDungeonService(RaidRegistry registry, PartyService
             var fromTown = actors.ToDictionary(actor => actor!.Character, actor => actor!.Session.Phase == SessionPhase.Town);
             var selections = actors.Select(actor => new RaidDungeonSelection(new(start.InstanceId, actor!, 0, encounterKey, activeCatalog,
                 () => actor!.IsCurrent && registry.Find(actor)?.Started?.InstanceId == start.InstanceId,
-                battle.AllowsFiendwarEntry, RaidKind.Fiendwar) { Battle = battle, FiendwarScale = scale }, dungeon, target.MazeOrdinal)
+                battle.AllowsFiendwarEntry, RaidKind.Fiendwar) { Battle = battle, FiendwarScale = scale,
+                    PublicationCurrent = () => actor!.IsCurrent && registry.FindNative(actor)?.Started?.InstanceId == start.InstanceId }, dungeon, target.MazeOrdinal)
                 { FiendwarTarget = target }).ToArray();
             if (selections.Any(selection => !selection.Admission.Actor.Session.CanBeginRaidDungeonSelection(selection.Admission))) return [];
             return selections.Select(selection => new PartyDungeonNotice(PartyDungeonNoticeKind.RaidSelection,

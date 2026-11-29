@@ -94,6 +94,30 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
     readonly QuestMarriagePartyClear? marriageParty = FreezeMarriageParty(id, party.Members);
     bool marriagePartyInvalid;
     PartyMember[] members = party.Members;
+    sealed record NativeMembers(ImmutableArray<PartyMember> Rows);
+    NativeMembers nativeMembers = new([.. party.Members]);
+
+    internal bool ContainsNativeMember(GameSession session, long generation, long epoch, ushort character, byte slot)
+    {
+        foreach (var member in Volatile.Read(ref nativeMembers).Rows)
+            if (ReferenceEquals(member.Actor.Session, session) && member.Slot == slot &&
+                member.Actor.Owner.Generation == generation && member.Actor.Owner.IsCurrent &&
+                member.Actor.Epoch == epoch && member.Actor.Character.Id == character) return true;
+        return false;
+    }
+
+    void SetMembers(PartyMember[] next)
+    {
+        // 成员数组只整批替换；发送线程只读另行冻结的不可变名册，不能遍历业务集合。
+        Volatile.Write(ref nativeMembers, new([.. next]));
+        foreach (var member in members)
+            if (!next.Any(row => row.Actor == member.Actor && row.Slot == member.Slot))
+                member.Actor.Session.InvalidateNativeScenePublication();
+        foreach (var member in next)
+            if (!members.Any(row => row.Actor == member.Actor && row.Slot == member.Slot))
+                member.Actor.Session.InvalidateNativeScenePublication();
+        Volatile.Write(ref members, next);
+    }
     readonly HashSet<ushort> loaded = [];
     readonly HashSet<ushort> deaths = [];
     sealed class PendingDeath(ushort key, Func<GameSession, FormalDungeonDeathResult> observe,
@@ -534,7 +558,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         var result = PartyDungeonService.Exit(store, current, PartyDungeonExitKind.ResultSelection);
         if (result.Length == 0) return [];
         foreach (var member in current) member.Actor.Session.RemovePartyDungeon(this);
-        members = [];
+        SetMembers([]);
         ClearCards();
         return result;
     });
@@ -547,7 +571,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         var result = PartyDungeonService.Exit(store, current, PartyDungeonExitKind.HellSelection);
         if (result.Length == 0) return [];
         foreach (var member in current) member.Actor.Session.RemovePartyDungeon(this);
-        members = [];
+        SetMembers([]);
         ClearCards();
         return result;
     });
@@ -560,7 +584,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         var result = PartyDungeonService.Exit(store, current, PartyDungeonExitKind.ResultReturn);
         if (result.Length == 0) return [];
         foreach (var member in current) member.Actor.Session.RemovePartyDungeon(this);
-        members = [];
+        SetMembers([]);
         ClearCards();
         return result;
     });
@@ -575,7 +599,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         var result = PartyDungeonService.Exit(store, current, PartyDungeonExitKind.EvildomWarRetreat);
         if (result.Length == 0) return [];
         foreach (var member in current) member.Actor.Session.RemovePartyDungeon(this);
-        members = [];
+        SetMembers([]);
         ClearCards();
         return result;
     });
@@ -587,7 +611,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
             member.Actor.Session.Phase != SessionPhase.Town))
             throw new InvalidOperationException("漩涡恢复退场必须在原固定组提交后完成");
         foreach (var member in exited) member.Actor.Session.RemovePartyDungeon(this);
-        members = members.Except(exited).ToArray();
+        SetMembers(members.Except(exited).ToArray());
         if (members.Length == 0) ClearCards();
     }
 
@@ -606,7 +630,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
                 storyPaused[leaving.Slot] = 0;
                 settlementReports[leaving.Slot] = null;
             }
-            members = members.Where(m => !ReferenceEquals(m.Actor.Session, session)).ToArray();
+            SetMembers(members.Where(m => !ReferenceEquals(m.Actor.Session, session)).ToArray());
             session.RemovePartyDungeon(this);
             if (members.Length == 0) ClearCards();
         }

@@ -139,7 +139,7 @@ internal sealed partial class RaidRegistry
                     return new(false);
                 byte slot = (byte)Enumerable.Range(0, party.Capacity).First(index => party.Members.All(member => member.Slot != index));
                 var updated = party with { Members = party.Members.Add(new(entrant, slot)), Revision = ++revision };
-                parties[party.Key] = updated;
+                StoreNativeRaid(updated);
                 foreach (var row in crossAcceptances.Where(row => row.Value.Character == entrant.Character).ToArray())
                     crossAcceptances.Remove(row.Key);
                 foreach (var row in crossInvitations.Where(row => row.Value.Source.Character == entrant.Character ||

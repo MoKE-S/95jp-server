@@ -76,7 +76,7 @@ internal sealed partial class PartyService
                                     current with { Slot = checked((byte)slot) }).ToArray(), Revision = ++revision };
                             }
                             foreach (var row in additions) row.Member.Actor.Session.AdvancePartyMembership();
-                            parties.Set(party.Id, party);
+                            StoreNativeParty(party);
                             return party.Members.Select(current => Updated(party, current)).ToArray();
                         }
                     });

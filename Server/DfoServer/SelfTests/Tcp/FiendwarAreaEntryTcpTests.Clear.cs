@@ -140,7 +140,7 @@ internal static partial class FiendwarAreaEntryTcpTests
                         var field = before.Fiendwar!;
                         field = field with { Areas = field.Areas.SetItem(pending.Target.Area, new()) };
                         var changed = typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!.Invoke(battle, [before, field]);
-                        typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, changed);
+                        typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, changed);
                     }
                     else
                     {
@@ -165,7 +165,7 @@ internal static partial class FiendwarAreaEntryTcpTests
                 // 仅还原本次故障注入夹具，复用同一真实ClearFact；生产代码不回拨时钟、不恢复旧目标。
                 clock.AdvanceMillisecondsWithoutCallbacks(-advance);
                 lock (typeof(AntonRaidBattle).GetField("gate", flags)!.GetValue(battle)!)
-                    typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, before);
+                    typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, before);
             }
             That(!accepted && sql == fixture.Snapshot("SELECT id,revision,town,area,x,y,return_town,return_area,return_x,return_y FROM characters ORDER BY id") &&
                 sessions.Select((session, index) => ReferenceEquals(session.Selected, selected[index])).All(value => value) &&

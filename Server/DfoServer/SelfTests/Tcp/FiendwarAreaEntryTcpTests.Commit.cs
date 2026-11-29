@@ -19,11 +19,11 @@ internal static partial class FiendwarAreaEntryTcpTests
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var admissions = sessions.Select(session => (RaidDungeonAdmission)typeof(GameSession)
-            .GetField("raidDungeonAdmission", flags)!.GetValue(session)!).ToArray();
+            .GetProperty("raidDungeonAdmission", flags)!.GetValue(session)!).ToArray();
         var battle = admissions[0].Battle!;
         var actors = admissions.Select(row => row.Actor).ToArray();
         var source = battle.View;
-        var stateField = typeof(AntonRaidBattle).GetField("current", flags)!;
+        var stateField = typeof(AntonRaidBattle).GetProperty("current", flags)!;
         var project = typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!;
         var engine = new FiendwarBattlefield(battle.FiendwarDefinition!, new());
         int enemyArea = areaRows[0].Plan.Position!.Area;
@@ -66,7 +66,7 @@ internal static partial class FiendwarAreaEntryTcpTests
                     // 已有TCP场景完成其入口验证；在同一Session重建真实原选择/准备，随后用生产Install及退场消费。
                     typeof(GameSession).GetProperty("formalDungeon", flags)!.SetValue(sessions[index], null);
                     typeof(GameSession).GetProperty("PartyDungeon")!.SetValue(sessions[index], null);
-                    typeof(GameSession).GetField("phase", flags)!.SetValue(sessions[index], SessionPhase.MapSelect);
+                    typeof(GameSession).GetProperty("Phase", flags | BindingFlags.Public)!.SetValue(sessions[index], SessionPhase.MapSelect);
                     sessions[index].InstallRaidDungeonSelection(new(admissions[index], enemyDungeon, target.MazeOrdinal) { FiendwarTarget = target });
                     var prepared = sessions[index].PreparePartyDungeon(checked((uint)enemyDungeon), 2, resources.Dungeons,
                         SelfTestCatalogs.Rooms(resources.Archive), null, null, null, null, runId,

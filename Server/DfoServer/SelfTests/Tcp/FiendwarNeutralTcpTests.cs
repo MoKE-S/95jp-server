@@ -248,7 +248,7 @@ internal static class FiendwarNeutralTcpTests
         {
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var session = ProbeSession();
-            var binding = typeof(GameSession).GetField("raidCombat", flags)!.GetValue(session)!;
+            var binding = typeof(GameSession).GetProperty("raidCombat", flags)!.GetValue(session)!;
             return (AntonRaidBattle)binding.GetType().GetProperty("Battle", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic)!.GetValue(binding)!;
         }
 
@@ -274,7 +274,7 @@ internal static class FiendwarNeutralTcpTests
             };
             var projected = (AntonRaidBattleView)typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!
                 .Invoke(targetBattle, [targetBattle.View, updated])!;
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(targetBattle, projected);
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(targetBattle, projected);
             targetBattle.Publish(projected);
         }
 

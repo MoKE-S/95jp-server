@@ -7,7 +7,12 @@ namespace DfoServer.Game.Session;
 
 internal sealed partial class GameSession
 {
-    RaidDungeonAdmission? raidDungeonAdmission;
+    RaidDungeonAdmission? raidDungeonAdmissionValue;
+    RaidDungeonAdmission? raidDungeonAdmission
+    {
+        get => raidDungeonAdmissionValue;
+        set { InvalidateNativeScenePublication(); raidDungeonAdmissionValue = value; }
+    }
 
     internal bool IsPreySoloRaid => raidDungeonAdmission is { Kind: RaidKind.Prey, PreyGuide: false, PreyPartyId: null, PreySoloCharacter: { } solo } &&
         Selected?.Id == solo && CurrentParty?.Invoke() is null;
@@ -128,11 +133,13 @@ internal sealed partial class GameSession
     bool HasRaidDungeonAdmission => raidDungeonAdmission is { } admission && admission.Current &&
         ReferenceEquals(admission.Actor.Session, this);
 
-    bool IsCurrentRaidDungeon(DungeonEntryPlan entry) => entry.RaidEntry is not { } raid ||
-        raidDungeonAdmission is { } admission && admission.InstanceId == raid.InstanceId && admission.Phase == raid.Phase &&
+    bool IsCurrentRaidDungeon(DungeonEntryPlan entry) => MatchesRaidDungeon(entry, raidDungeonAdmission, publication: false);
+
+    static bool MatchesRaidDungeon(DungeonEntryPlan entry, RaidDungeonAdmission? current, bool publication) => entry.RaidEntry is not { } raid ||
+        current is { } admission && admission.InstanceId == raid.InstanceId && admission.Phase == raid.Phase &&
         admission.Squad == raid.Squad && admission.PreyPartyId == raid.PreyPartyId &&
         admission.PreySoloCharacter == raid.PreySoloCharacter && admission.Kind == raid.Kind &&
-        (raid.Kind != RaidKind.Prey || admission.PreyGuide == raid.PreyGuide) && admission.Current;
+        (raid.Kind != RaidKind.Prey || admission.PreyGuide == raid.PreyGuide) && (publication ? admission.NativeCurrent : admission.Current);
 
     bool CanInstallRaidDungeon(DungeonEntryPlan entry) => IsCurrentRaidDungeon(entry) &&
         (entry.RaidEntry is null || raidDungeonAdmission!.Allows(checked((int)entry.DungeonId)) && FiendwarEntryCurrent(entry));

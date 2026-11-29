@@ -30,7 +30,7 @@ internal static partial class FiendwarAreaEntryTcpTests
             .Select(field => field.GetValue(session.RaidBattleNoticeArrived.Target)).OfType<GameConnectionContext>().Single()).ToArray();
         var service = typeof(FiendwarResidentEntryProjection).GetFields(flags)
             .Select(field => field.GetValue(contexts[0].FiendwarResidentEntry!)).OfType<FiendwarDungeonService>().Single();
-        var stateField = typeof(AntonRaidBattle).GetField("current", flags)!;
+        var stateField = typeof(AntonRaidBattle).GetProperty("current", flags)!;
         var battleGate = typeof(AntonRaidBattle).GetField("gate", flags)!.GetValue(battle)!;
         var route = script.Rules.SelectMany(rule => rule.Actions).First(action => action.Op == FiendwarOp.MoveEnemy && action.B == area);
         var original = battle.View.Fiendwar!;

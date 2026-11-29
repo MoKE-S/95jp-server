@@ -146,7 +146,7 @@ internal sealed partial class PartyService
             foreach (var party in created)
             {
                 foreach (var member in party.Members) member.Actor.Session.AdvancePartyMembership();
-                parties.Set(party.Id, party);
+                StoreNativeParty(party);
             }
             nextId = plannedId; revision = plannedRevision;
             return new(true, created.Count == 0 ? "ordinary-parties-already-prepared" : "ordinary-parties-prepared",

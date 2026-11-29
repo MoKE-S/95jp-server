@@ -59,7 +59,7 @@ internal static partial class FiendwarRecoveryTests
             {
                 // 合成终杀已提交、资格事务未返回的窗口，位置仍在黑白桥。
                 var beforeReturn = battle.View;
-                typeof(AntonRaidBattle).GetField("current", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+                typeof(AntonRaidBattle).GetProperty("current", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
                     .SetValue(battle, beforeReturn with { Fiendwar = beforeReturn.Fiendwar! with { Cleared = true },
                         FiendwarPositions = beforeReturn.FiendwarPositions.SetItem(actor.Character, 31) });
             }

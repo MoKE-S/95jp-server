@@ -16,17 +16,22 @@ internal sealed record RaidDungeonAdmission(Guid InstanceId, RaidActor Actor, in
     public ushort? PreySoloCharacter { get; init; }
     // 仅供SQL前原Run预留核验；后续已安装Run不随飞鸟离站失效。
     public PreyLandingCandidate? PreyLanding { get; init; }
-    public bool Current => Enum.IsDefined(Kind) && Catalog.Type == (byte)Kind && InstanceId != Guid.Empty &&
+    // 生产签发方提供相同资格的不可变目录读法；不把仓储/owner回调带入Native发送线程。
+    internal Func<bool> PublicationCurrent { get; init; } = IsCurrent;
+    public bool Current => CurrentCore(false);
+    internal bool NativeCurrent => CurrentCore(true);
+    bool CurrentCore(bool publication) => Enum.IsDefined(Kind) && Catalog.Type == (byte)Kind && InstanceId != Guid.Empty &&
         (Kind == RaidKind.Prey && !PreyGuide ? Squad == 0 &&
             (PreyPartyId is < ushort.MaxValue && PreySoloCharacter is null || PreyPartyId is null && PreySoloCharacter == Actor.Character) :
             Squad > 0 && PreyPartyId is null && PreySoloCharacter is null) && Actor.IsCurrent &&
         (Kind is RaidKind.Anton or RaidKind.Prey or RaidKind.Fiendwar ? Catalog.Script.Issues.IsEmpty &&
             (Kind != RaidKind.Prey || Battle is not null && Battle.PreyGuide == PreyGuide && (!PreyGuide || Squad == 1)) &&
             (Battle is null || Battle.Kind == Kind && Battle.Instance == InstanceId &&
-            Battle.View.Phase == Phase && ReferenceEquals(Actor.Session.CurrentRaidBattle(Actor), Battle) &&
-            Actor.Session.StartedRaid?.InstanceId == InstanceId) :
+            (publication ? Battle.NativeView : Battle.View).Phase == Phase &&
+            (publication ? Actor.Session.NativeRaidBattleMatches(Actor, Battle) : ReferenceEquals(Actor.Session.CurrentRaidBattle(Actor), Battle)) &&
+            (publication ? Actor.Session.NativeStartedRaid : Actor.Session.StartedRaid)?.InstanceId == InstanceId) :
             LukePolicy is not null && Battle is { Kind: RaidKind.Luke } && Battle.Instance == InstanceId) &&
-        Phase >= 0 && Phase < Catalog.Script.Phases.Length && IsCurrent();
+        Phase >= 0 && Phase < Catalog.Script.Phases.Length && (publication ? PublicationCurrent() : IsCurrent());
 
     public bool Allows(int dungeon) => Current &&
         Catalog.Script.Phases[Phase].Dungeons.Any(row => row.Id == dungeon) && CanEnterDungeon(dungeon);

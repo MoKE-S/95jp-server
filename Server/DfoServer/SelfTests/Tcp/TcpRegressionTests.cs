@@ -881,6 +881,12 @@ internal static class TcpRegressionTests
             await NativeFrameTests.RunAsync();
             await NativeChannelTests.RunAsync();
         }),
+        ("native-scene-rules", async (_, _, resources) =>
+        {
+            await NativeScenePublicationTests.RunCoreAsync();
+            await AccountConcurrencyTests.RunAsync();
+            await FormalDungeonSessionTests.RunNativeSceneAsync(resources);
+        }),
         ("party-peer-connection", PartyDungeonTcpTests.RunPeerConnectionAsync),
         ("settings", ClientSettingsTcpTests.RunAsync),
         ("keepalive", KeepaliveTcpTests.RunAsync),
@@ -956,6 +962,7 @@ internal static class TcpRegressionTests
         "small-fixes-rules",
         "independent-attribute-pairs",
         "native-transport-rules",
+        "native-scene-rules",
         "dungeon-map-members",
         "raid-clear-announcements",
         "raid-clear-anton",

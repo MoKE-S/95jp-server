@@ -14,7 +14,7 @@ internal static partial class FiendwarAreaEntryTcpTests
     {
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
         var admissions = sessions.Select(session => (RaidDungeonAdmission)typeof(GameSession)
-            .GetField("raidDungeonAdmission", flags)!.GetValue(session)!).ToArray();
+            .GetProperty("raidDungeonAdmission", flags)!.GetValue(session)!).ToArray();
         var actors = admissions.Select(admission => admission.Actor).ToArray();
         var battle = admissions[0].Battle!;
         var areaRows = battle.CaptureFiendwarPending(actors[0])!.Members;
@@ -30,7 +30,7 @@ internal static partial class FiendwarAreaEntryTcpTests
                 receipts[index]!.Entry.Maze.SourceOrdinal) { FiendwarTarget = receipts[index]!.Entry.RaidEntry!.FiendwarTarget }).ToArray();
             var original = battle.View;
             var replacement = original with { DungeonGenerations = original.DungeonGenerations.SetItem(dungeon, oldTarget.Generation + 1) };
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, replacement);
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, replacement);
             That(sessions.All(session => session.ReplayAntonLoading(dungeon) is null), "已发送未加载的旧代Loading不能向新代重放");
             var canInstall = typeof(GameSession).GetMethod("CanInstallRaidDungeon", flags)!;
             That(sessions.Select((session, index) => !(bool)canInstall.Invoke(session, [receipts[index]!.Entry])!).All(value => value),
@@ -44,7 +44,7 @@ internal static partial class FiendwarAreaEntryTcpTests
 
             // 用实际Session预置原选择尚未安装的边界；其它准入条件必须成立，避免空拒绝断言。
             var formalProperty = typeof(GameSession).GetProperty("formalDungeon", flags)!;
-            var phaseField = typeof(GameSession).GetField("phase", flags)!;
+            var phaseField = typeof(GameSession).GetProperty("Phase", flags | BindingFlags.Public)!;
             var selectionProperty = typeof(GameSession).GetProperty("CurrentDungeonSelection")!;
             var partyProperty = typeof(GameSession).GetProperty("PartyDungeon")!;
             for (int index = 0; index < sessions.Length; index++)
@@ -57,9 +57,9 @@ internal static partial class FiendwarAreaEntryTcpTests
                 phaseField.SetValue(session, SessionPhase.MapSelect);
                 try
                 {
-                    typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, original);
+                    typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, original);
                     session.InstallRaidDungeonSelection(selections[index]);
-                    typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, replacement);
+                    typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, replacement);
                     That(session.CanBeginRaidDungeonSelection(admissions[index]), "旧选择测试的角色owner位置及原Battle准入仍有效");
                     bool rejected = false;
                     try { session.InstallRaidDungeonSelection(selections[index]); }
@@ -75,7 +75,7 @@ internal static partial class FiendwarAreaEntryTcpTests
                     formalProperty.SetValue(session, formal); phaseField.SetValue(session, SessionPhase.Loading);
                     partyProperty.SetValue(session, party);
                     selectionProperty.SetValue(session, null);
-                    typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, replacement);
+                    typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, replacement);
                 }
             }
             foreach (var actor in actors) battle.ReleaseDungeon(actor, oldRun, fiendwarFailure: false);
@@ -100,11 +100,11 @@ internal static partial class FiendwarAreaEntryTcpTests
                 "迟到旧Run释放不拆新Run，新代正式观察仍可提交");
             var valid = battle.View;
             var expired = valid with { FiendwarExpiredRuns = valid.FiendwarExpiredRuns.Add(nextRun) };
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, expired);
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, expired);
             That(!battle.IsFiendwarRunCurrent(nextRun) && battle.ObserveFiendwarRun(nextRun, actors,
                 receipt.Entry.StartMap.Id, loaded: true) is null && ReferenceEquals(battle.View, expired),
                 "已标记局部过期的原Run禁止迟到EnterMap写符号，快照完全不变");
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, valid);
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, valid);
             foreach (var actor in actors) battle.ReleaseDungeon(actor, nextRun);
 
             // 前个Enemy Run的真实Giveup会把军团推进原source；中立重试是独立夹具，
@@ -122,7 +122,7 @@ internal static partial class FiendwarAreaEntryTcpTests
                 .Invoke(battle, [battle.View, neutralField])!;
             neutralView = neutralView with { FiendwarFailureCounts = original.FiendwarFailureCounts,
                 FiendwarRecoveryEnds = original.FiendwarRecoveryEnds };
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, neutralView);
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, neutralView);
             var neutralTarget = battle.FiendwarTarget(dungeon, candidates)!;
             That(neutralTarget.Side == FiendwarTargetSide.Monster, "重试回归实际选择同一中立serial目标");
             int advanced = 0;
@@ -186,7 +186,7 @@ internal static partial class FiendwarAreaEntryTcpTests
                 "FWL故障释放原已安装Run不消费失败once、不加个人禁闭、不产生Giveup事实");
             var bridgeRun = InstallNeutralRun();
             var beforeBridge = battle.View;
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, beforeBridge with {
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, beforeBridge with {
                 FiendwarExpiredRuns = beforeBridge.FiendwarExpiredRuns.Add(bridgeRun),
                 FiendwarBridgeReturns = beforeBridge.FiendwarBridgeReturns.SetItem(bridgeRun, 31) });
             foreach (var actor in actors)
@@ -199,7 +199,7 @@ internal static partial class FiendwarAreaEntryTcpTests
                 battle.View.FiendwarRecoveryEnds[actor.Character] == beforeBridge.FiendwarRecoveryEnds[actor.Character]) &&
                 battle.View.Fiendwar!.FailedTargets == beforeBridge.Fiendwar!.FailedTargets,
                 "成功Saved桥返回不新增个人次数/禁闭或军团失败事实");
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, original);
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, original);
             clock.AdvanceMillisecondsWithoutCallbacks(-advanced);
             return true;
 

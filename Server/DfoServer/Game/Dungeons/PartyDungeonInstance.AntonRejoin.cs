@@ -50,7 +50,7 @@ internal sealed partial class PartyDungeonInstance
                 foreach (var survivor in members.Where(m => m.Actor.Session.Phase is Game.Session.SessionPhase.Dungeon or Game.Session.SessionPhase.Settlement))
                     loaded.Add(survivor.Actor.Character.Id);
             }
-            members = [..members, member];
+            SetMembers([..members, member]);
             loaded.Remove(member.Actor.Character.Id);
             // 保留原loaded集合及原Run；状态迁移不等于新客户端已确认加载，不自行释放加载屏障。
             return true;

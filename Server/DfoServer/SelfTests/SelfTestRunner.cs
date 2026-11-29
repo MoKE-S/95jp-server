@@ -437,6 +437,7 @@ internal static class SelfTestRunner
         await Strongway2019HandlerTests.RunAsync();
         AntiEvilUpgradeTests.RunCore();
         await AccountConcurrencyTests.RunAsync();
+        await NativeScenePublicationTests.RunCoreAsync();
         await UserStateTests.RunCoreAsync();
         GameCacheTests.RunCore();
         await AccountDatabaseConcurrencyTests.RunAsync();

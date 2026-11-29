@@ -95,7 +95,8 @@ internal sealed partial class GameSession
                 {
                     target.raidDungeonAdmission = admission is null ? null : admission with
                     {
-                        Actor = actor, IsCurrent = () => actor.IsCurrent && target.StartedRaid?.InstanceId == combat.Battle.Instance
+                        Actor = actor, IsCurrent = () => actor.IsCurrent && target.StartedRaid?.InstanceId == combat.Battle.Instance,
+                        PublicationCurrent = () => actor.IsCurrent && target.NativeStartedRaid?.InstanceId == combat.Battle.Instance
                     };
                     target.formalDungeon = dungeon;
                     target.PartyDungeon = run;

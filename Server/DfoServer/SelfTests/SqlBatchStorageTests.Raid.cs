@@ -116,7 +116,7 @@ internal static partial class SqlBatchStorageTests
                 // 这里只冻结阶段存储输入，不将定点SQL验证冒充解释器推进或客户端验收。
                 var current = battle.View with { Phase = 1 };
                 const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-                typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, current);
+                typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, current);
                 typeof(AntonRaidBattle).GetField("pendingTransition", flags)!.SetValue(battle, current with { State = AntonRaidBattleState.Reward });
                 return AntonRaidBattle.LukePhaseSettlement.Capture(battle, 1);
             }

@@ -58,16 +58,22 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
     Character? selected;
     public Character? Selected
     {
-        get => selected;
-        private set { InvalidateGuildHallWait(selected, value); TrackHiddenQuestArea(selected, value); selected = value; PublishAntonQuestBindings(); }
+        get => Volatile.Read(ref selected);
+        private set { InvalidateNativeScenePublication(); InvalidateGuildHallWait(selected, value); TrackHiddenQuestArea(selected, value); Volatile.Write(ref selected, value); PublishAntonQuestBindings(); }
     }
-    public bool Ready { get; private set; }
-    SessionPhase phase = SessionPhase.Unselected;
+    volatile bool ready;
+    public bool Ready
+    {
+        get => ready;
+        private set { InvalidateNativeScenePublication(); ready = value; }
+    }
+    volatile SessionPhase phase = SessionPhase.Unselected;
     public SessionPhase Phase
     {
         get => phase;
         private set
         {
+            InvalidateNativeScenePublication();
             if (phase != value)
             {
                 InvalidateHelperAssetSafety();
@@ -80,8 +86,8 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
     long selectionEpoch;
     public long SelectionEpoch
     {
-        get => selectionEpoch;
-        private set { selectionEpoch = value; PublishAntonQuestBindings(); }
+        get => Volatile.Read(ref selectionEpoch);
+        private set { InvalidateNativeScenePublication(); Volatile.Write(ref selectionEpoch, value); PublishAntonQuestBindings(); }
     }
     public string TravelReason { get; private set; } = "not-requested";
     public bool PremiumPcRoom => debugSettings?.PremiumPcRoom == true ||
@@ -411,6 +417,7 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
 
     void Invalidate(string reason, DepartureNotices notices, bool publishExpertJob = true)
     {
+        InvalidateNativeScenePublication();
         ResetStrongway2019Matching();
         CheckpointPcRoomTimePoint();
         bool warPersistenceFailed = false;

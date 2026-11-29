@@ -55,6 +55,31 @@ internal sealed partial class PartyService
     readonly Func<Character, int>? inviteAntiEvil;
     readonly object gate = new();
     readonly GameCacheIndex<ushort, PartySnapshot> parties;
+    internal sealed record NativePartyPublication(ushort Id, Guid? PreyBattleId, ImmutableArray<PartyMember> Members);
+    ImmutableDictionary<ushort, NativePartyPublication> nativeParties = ImmutableDictionary<ushort, NativePartyPublication>.Empty;
+
+    void StoreNativeParty(PartySnapshot value)
+    {
+        nativeParties.TryGetValue(value.Id, out var previous);
+        Volatile.Write(ref nativeParties, nativeParties.SetItem(value.Id, new(value.Id, value.PreyBattleId, [.. value.Members])));
+        if (previous is not null)
+            foreach (var member in previous.Members)
+                if (!value.Members.Any(row => row.Actor == member.Actor) || previous.PreyBattleId != value.PreyBattleId)
+                    member.Actor.Session.InvalidateNativeScenePublication();
+        parties.Set(value.Id, value);
+    }
+
+    void RemoveNativeParty(ushort id)
+    {
+        nativeParties.TryGetValue(id, out var previous);
+        Volatile.Write(ref nativeParties, nativeParties.Remove(id));
+        if (previous is not null)
+            foreach (var member in previous.Members) member.Actor.Session.InvalidateNativeScenePublication();
+        parties.Remove(id);
+    }
+
+    internal NativePartyPublication? CurrentNative(GameSession session) => Volatile.Read(ref nativeParties).Values
+        .FirstOrDefault(p => p.Members.Any(m => ReferenceEquals(m.Actor.Session, session) && m.IsCurrent()));
     readonly GameCacheIndex<ushort, Invitation> invitations;
     ushort nextId;
     long revision;
@@ -82,7 +107,7 @@ internal sealed partial class PartyService
         {
             if (!parties.TryGetValue(expected.Id, out var current) || !ReferenceEquals(current, expected)) return null;
             var bound = expected with { EvildomWarBattleId = battle, Revision = ++revision };
-            parties.Set(bound.Id, bound);
+            StoreNativeParty(bound);
             return bound;
         }
     }
@@ -127,7 +152,7 @@ internal sealed partial class PartyService
                     if (existing is not null && (!parties.TryGetValue(existing.Id, out var current) || !ReferenceEquals(current, existing)))
                         throw new InvalidOperationException("魔界恢复期间队伍发生变化");
                     session.AdvancePartyMembership();
-                    parties.Set(candidate.Id, candidate);
+                    StoreNativeParty(candidate);
                     return candidate.Members.Select(m => Updated(candidate, m)).ToArray();
                 }
             }
@@ -190,7 +215,7 @@ internal sealed partial class PartyService
                 foreach (var squad in created)
                 {
                     foreach (var member in squad.Members) member.Actor.Session.AdvancePartyMembership();
-                    parties.Set(squad.Id, squad);
+                    StoreNativeParty(squad);
                 }
             }
             return (committed.Start, committed.Characters, notices);
@@ -240,7 +265,7 @@ internal sealed partial class PartyService
                     if (party.Settings == settings) return new(0, []);
                     party = party with { Settings = settings, Revision = ++revision };
                 }
-                parties.Set(party.Id, party);
+                StoreNativeParty(party);
                 return new PartyResult(0, party.Members.Select(m => Updated(party, m)).ToArray());
             }
         });
@@ -366,7 +391,7 @@ internal sealed partial class PartyService
                     b.Actor.Session.AdvancePartyMembership();
                     party = new(nextId, [a, b with { Slot = 1 }], 0, ++revision);
                 }
-                parties.Set(party.Id, party);
+                StoreNativeParty(party);
                 return new PartyResult(0, [..party.Members.Select(m => Updated(party, m)),
                     new(PartyNoticeKind.Accepted, a, b, PeerId: peer, Guard: () => Latest(party, a))]);
             }
@@ -394,7 +419,7 @@ internal sealed partial class PartyService
                     expected.Members.Single(m => ReferenceEquals(m.Actor.Session, session)).Slot != expected.Leader)
                     return Reject();
                 var party = expected with { Leader = slot, Revision = ++revision };
-                parties.Set(party.Id, party);
+                StoreNativeParty(party);
                 return new PartyResult(0, party.Members.Select(m => new PartyNotice(PartyNoticeKind.LeaderChanged, m,
                     Party: party, Guard: () => Latest(party, m))).ToArray());
             }
@@ -436,14 +461,14 @@ internal sealed partial class PartyService
                 Guard: () => m.Actor.IsCurrent() && m.Actor.Session.PartyMembershipVersion == membership && Absent(m))
             { RemovalReason = ReferenceEquals(m, kicked) ? PartyRemovalReason.Kicked : PartyRemovalReason.None };
         }).ToList();
-        if (remaining.Length == 0) parties.Remove(party.Id);
+        if (remaining.Length == 0) RemoveNativeParty(party.Id);
         else
         {
             if (boarding) remaining = remaining.Select((member, slot) => member with { Slot = checked((byte)slot) }).ToArray();
             party = party with { Members = remaining, Leader = boarding ? (byte)0 :
                 remaining.Any(m => m.Slot == party.Leader) ? party.Leader : remaining.Min(m => m.Slot),
                 Revision = ++revision };
-            parties.Set(party.Id, party);
+            StoreNativeParty(party);
             notices.AddRange(remaining.Select(m => Updated(party, m)));
         }
         return notices.ToArray();

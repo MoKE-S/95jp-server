@@ -12,7 +12,12 @@ namespace DfoServer.Game.Session;
 internal sealed partial class GameSession
 {
     public SemaphoreSlim CommandGate { get; } = new(1, 1);
-    public PartyDungeonInstance? PartyDungeon { get; private set; }
+    PartyDungeonInstance? partyDungeon;
+    public PartyDungeonInstance? PartyDungeon
+    {
+        get => Volatile.Read(ref partyDungeon);
+        private set { InvalidateNativeScenePublication(); Volatile.Write(ref partyDungeon, value); }
+    }
     Guid? partyDungeonRun;
     public Func<PartyDungeonNotice, Task>? PartyDungeonNoticeArrived { get; set; }
     internal Func<DungeonPlayReport, Task<FormalDungeonSettlementResult?>>? PartyResultPreparing { get; set; }

@@ -141,11 +141,18 @@ internal sealed partial class GameSession
         get => gameCache.Get(dungeonCacheSlot);
         set
         {
+            InvalidateNativeScenePublication();
             var previous = gameCache.Get(dungeonCacheSlot);
-            if (previous is not null && (value is null || previous.Run.Snapshot.Identity.InstanceId != value.Run.Snapshot.Identity.InstanceId))
-                DungeonTransientReceipts.Forget(owner, previous.Run.Snapshot.Identity);
+            if (!ReferenceEquals(previous?.Run, value?.Run))
+            {
+                if (previous is not null) previous.Run.SceneChanging -= InvalidateNativeScenePublication;
+                if (value is not null) value.Run.SceneChanging += InvalidateNativeScenePublication;
+            }
+            if (previous is not null && (value is null || previous.Run.Scene.Identity.InstanceId != value.Run.Scene.Identity.InstanceId))
+                DungeonTransientReceipts.Forget(owner, previous.Run.Scene.Identity);
             if (value is null) gameCache.Remove(dungeonCacheSlot);
             else gameCache.Set(dungeonCacheSlot, value);
+            nativeSceneDungeon = value;
         }
     }
     internal int CachedGameContexts => gameCache.Count;

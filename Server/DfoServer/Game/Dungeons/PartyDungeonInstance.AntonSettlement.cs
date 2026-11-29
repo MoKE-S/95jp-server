@@ -21,7 +21,7 @@ internal sealed partial class PartyDungeonInstance
             select ? PartyDungeonExitKind.ResultSelection : PartyDungeonExitKind.ResultReturn);
         if (result.Length == 0) return [];
         foreach (var member in current) member.Actor.Session.RemovePartyDungeon(this);
-        members = [];
+        SetMembers([]);
         ClearCards();
         return select ? result.Select(notice => notice with { SceneTransition = true, Option = 1 }).ToArray() : result;
     });

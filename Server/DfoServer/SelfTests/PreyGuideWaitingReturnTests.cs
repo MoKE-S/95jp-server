@@ -127,7 +127,7 @@ internal static class PreyGuideWaitingReturnTests
                 {
                     Phase = 1, State = AntonRaidBattleState.Reward, PhaseExpired = false, ClockFaulted = false
                 };
-                typeof(AntonRaidBattle).GetField("current", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(seat.Battle, next);
+                typeof(AntonRaidBattle).GetProperty("current", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(seat.Battle, next);
                 seat.Context.RaidMovieCards = RaidCombatDisplayIdentity.Capture(seat.Actor, seat.Battle.View);
             }
             async Task OpenWindow(Seat seat)
@@ -165,7 +165,7 @@ internal static class PreyGuideWaitingReturnTests
 
             var manual = await Open("guide-home", "GwHome");
             var early = manual.Battle.View with { State = AntonRaidBattleState.Reward, PhaseExpired = false, ClockFaulted = false };
-            typeof(AntonRaidBattle).GetField("current", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(manual.Battle, early);
+            typeof(AntonRaidBattle).GetProperty("current", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(manual.Battle, early);
             That(manual.Session.ReturnPreyGuideCompletedWaiting().Status == GameSession.PreyGuideWaitingStatus.None &&
                 !manual.Session.PreyGuideWaitingPending &&
                 At(manual.Actor.Character, 59, 3), "一阶段奖励态不建立回候战义务，仍停鸟背");

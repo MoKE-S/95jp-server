@@ -69,6 +69,37 @@ internal sealed partial class RaidRegistry
 {
     readonly object gate = new();
     readonly Dictionary<uint, RaidParty> parties = [];
+    ImmutableDictionary<uint, RaidParty> nativeParties = ImmutableDictionary<uint, RaidParty>.Empty;
+
+    void StoreNativeRaid(RaidParty value, bool add = false)
+    {
+        if (add)
+        {
+            parties.Add(value.Key, value);
+            Volatile.Write(ref nativeParties, nativeParties.SetItem(value.Key, value));
+            return;
+        }
+        Volatile.Write(ref nativeParties, nativeParties.SetItem(value.Key, value));
+        if (parties.TryGetValue(value.Key, out var previous))
+            foreach (var member in previous.Members)
+                if (!value.Members.Any(row => Same(row.Actor, member.Actor) && row.Squad == member.Squad) ||
+                    previous.Started?.InstanceId != value.Started?.InstanceId)
+                    member.Actor.Session.InvalidateNativeScenePublication();
+        parties[value.Key] = value;
+    }
+
+    void RemoveNativeRaid(uint key)
+    {
+        Volatile.Write(ref nativeParties, nativeParties.Remove(key));
+        if (parties.TryGetValue(key, out var previous))
+            foreach (var member in previous.Members) member.Actor.Session.InvalidateNativeScenePublication();
+        parties.Remove(key);
+    }
+
+    internal RaidParty? FindNative(RaidActor actor) => Volatile.Read(ref nativeParties).Values
+        .FirstOrDefault(p => p.Members.Any(m => Same(m.Actor, actor)));
+    internal RaidParty? FindCurrentNative(GameSession session, long epoch) => Volatile.Read(ref nativeParties).Values
+        .FirstOrDefault(p => p.Members.Any(m => ReferenceEquals(m.Actor.Session, session) && m.Actor.Epoch == epoch && m.Actor.IsCurrent));
     readonly Dictionary<ushort, RaidWaiting> waiting = [];
     readonly Dictionary<(ushort Source, ushort Target), RaidInvitation> invitations = [];
     readonly Dictionary<ChannelIdentity, ushort> next = [];
@@ -161,7 +192,7 @@ internal sealed partial class RaidRegistry
             rejoin?.HasLukeParty(row.Key) != true).ToArray())
         {
             row.Value.TownIdentity.Invalidate();
-            parties.Remove(row.Key);
+            RemoveNativeRaid(row.Key);
         }
     }
     public int Count { get { lock (gate) { PruneEmptyLukeLocked(); return parties.Count; } } }
@@ -191,7 +222,7 @@ internal sealed partial class RaidRegistry
                 started = started with { Members = expected.Members.Select(member =>
                     member with { TownPublication = new() }).ToImmutableArray() };
             }
-            parties[expected.Key] = started;
+            StoreNativeRaid(started);
             foreach (var key in invitations.Where(i => i.Value.Raid == expected.Key).Select(i => i.Key).ToArray()) invitations.Remove(key);
             RemoveCrossRaidLocked(expected.Key);
             return new(0, "started", new(started, reservations, result.Characters, result.Notices, cost));
@@ -251,7 +282,7 @@ internal sealed partial class RaidRegistry
                 [new(actor, 0, guide || type == 3 ? (byte)1 : (byte)0)
                     { PreyPosition = type == 3 ? (byte)11 : (byte)0 }], capacity, ++revision)
                 { StartMinimum = startMinimum, Guide = guide, RecruitRoles = recruitRoles };
-            parties.Add(key, party);
+            StoreNativeRaid(party, add: true);
             waiting.Remove(actor.Character);
             return party;
         }
@@ -277,7 +308,7 @@ internal sealed partial class RaidRegistry
             var old = FindCore(actor);
             if (!actor.CanManage || recruitRoles is < 1 or > 7 || old is null || old.Started is not null || old.Leader != actor.Character || old.Type != type) return null;
             var updated = old with { Title = title, TitleBytes = titleBytes, RecruitRoles = recruitRoles ?? old.RecruitRoles, Revision = ++revision };
-            parties[old.Key] = updated;
+            StoreNativeRaid(updated);
             return new RaidChange(old, updated);
         }
     });
@@ -294,7 +325,7 @@ internal sealed partial class RaidRegistry
             if (index < 0 || squad != 0 && old.Members.Count(m => m.Squad == squad && m.Actor.Character != target) >= 4) return null;
             if (old.Members[index].Squad == squad) return new(old, old);
             var updated = old with { Members = old.Members.SetItem(index, old.Members[index] with { Squad = squad }), Revision = ++revision };
-            parties[old.Key] = updated;
+            StoreNativeRaid(updated);
             return new RaidChange(old, updated);
         }
     });
@@ -319,7 +350,7 @@ internal sealed partial class RaidRegistry
                 Members = old.Members.SetItem(index, old.Members[index] with { Squad = (byte)squad, PreyPosition = position }),
                 Revision = ++revision
             };
-            parties[old.Key] = updated;
+            StoreNativeRaid(updated);
             return new(old, updated);
         }
     });
@@ -339,7 +370,7 @@ internal sealed partial class RaidRegistry
                 if (!actor.CanManage || !recipient.CanManage || old is null || old.Started is not null || old.Leader != actor.Character ||
                     !old.Members.Any(m => Same(m.Actor, recipient))) return null;
                 var updated = old with { Leader = target, Revision = ++revision };
-                parties[old.Key] = updated;
+                StoreNativeRaid(updated);
                 foreach (var key in invitations.Where(p => p.Value.Raid == old.Key).Select(p => p.Key).ToArray())
                     invitations.Remove(key);
                 RemoveCrossRaidLocked(old.Key);
@@ -370,8 +401,8 @@ internal sealed partial class RaidRegistry
             Leader = old.Leader == actor.Character && !members.IsEmpty ? members.MinBy(m => m.Slot)!.Actor.Character : old.Leader,
             Revision = ++revision
         };
-        if (updated is null) { old.TownIdentity.Invalidate(); parties.Remove(old.Key); rejoin?.DropParty(old.Key); }
-        else parties[old.Key] = updated;
+        if (updated is null) { old.TownIdentity.Invalidate(); RemoveNativeRaid(old.Key); rejoin?.DropParty(old.Key); }
+        else StoreNativeRaid(updated);
         foreach (var key in invitations.Where(p => p.Value.Raid == old.Key ||
             Same(p.Value.Source, actor) || Same(p.Value.Target, actor)).Select(p => p.Key).ToArray()) invitations.Remove(key);
         RemoveCrossRaidLocked(old.Key);
@@ -463,7 +494,7 @@ internal sealed partial class RaidRegistry
                 if (FindCore(entrant) is not null || old.Members.Length >= old.Capacity) return new(false);
                 byte slot = (byte)Enumerable.Range(0, old.Capacity).First(n => old.Members.All(m => m.Slot != n));
                 var updated = old with { Members = old.Members.Add(new(entrant, slot)), Revision = ++revision };
-                parties[old.Key] = updated;
+                StoreNativeRaid(updated);
                 if (waiting.TryGetValue(entrant.Character, out var wait) && Same(wait.Actor, entrant)) waiting.Remove(entrant.Character);
                 return new(true, current, new(old, updated));
             }

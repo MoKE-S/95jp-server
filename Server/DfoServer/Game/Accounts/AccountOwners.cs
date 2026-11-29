@@ -95,6 +95,7 @@ internal sealed class AccountOwners
                 old?.BeforeReplacement?.Invoke();
                 lock (registryGate)
                     next = new(this, state, account, checked(++generation), disconnect);
+                old?.OwnershipInvalidated?.Invoke();
                 Volatile.Write(ref state.Current, next);
             }
         }
@@ -129,6 +130,10 @@ internal sealed class AccountOwners
         internal GameCacheScope CreateCacheScope() => owner.memory.CreateScope();
         // 仅供发布可见性查询；业务写入仍必须使用 Execute，不可用此快照代替锁。
         public bool IsCurrent => !owner.memory.IsDisposed && ReferenceEquals(Volatile.Read(ref state.Current), this);
+        internal bool IsExecuting => Monitor.IsEntered(state.Gate);
+        // 只发布已在原owner内冻结的只读状态；不得取得其它锁、访问仓储或发包。
+        internal Action? BeforeUnlock { get; set; }
+        internal Action? OwnershipInvalidated { get; set; }
 
         AccountState State => state;
         AccountOwners Registry => owner;
@@ -158,7 +163,11 @@ internal sealed class AccountOwners
                 executing = pairFirst = low.State;
                 pairSecond = high.State;
                 try { return action(); }
-                finally { executing = pairFirst = pairSecond = null; }
+                finally
+                {
+                    try { first.BeforeUnlock?.Invoke(); second.BeforeUnlock?.Invoke(); }
+                    finally { executing = pairFirst = pairSecond = null; }
+                }
             }
             void RequireCurrent()
             {
@@ -214,8 +223,16 @@ internal sealed class AccountOwners
             }
             finally
             {
-                executingGroup = null;
-                for (int i = held - 1; i >= 0; i--) Monitor.Exit(states[i].Gate);
+                try
+                {
+                    if (executingGroup is not null)
+                        foreach (var member in ordered) member.Owner.BeforeUnlock?.Invoke();
+                }
+                finally
+                {
+                    executingGroup = null;
+                    for (int i = held - 1; i >= 0; i--) Monitor.Exit(states[i].Gate);
+                }
             }
         }
 
@@ -246,8 +263,16 @@ internal sealed class AccountOwners
             }
             finally
             {
-                executingGroup = null;
-                for (int i = held - 1; i >= 0; i--) Monitor.Exit(states[i].Gate);
+                try
+                {
+                    if (executingGroup is not null)
+                        foreach (var member in ordered) member.Owner.BeforeUnlock?.Invoke();
+                }
+                finally
+                {
+                    executingGroup = null;
+                    for (int i = held - 1; i >= 0; i--) Monitor.Exit(states[i].Gate);
+                }
             }
             void RequireCurrent()
             {
@@ -268,7 +293,14 @@ internal sealed class AccountOwners
                 var previous = executing;
                 executing = state;
                 try { return action(); }
-                finally { executing = previous; }
+                finally
+                {
+                    try
+                    {
+                        if (previous is null && executingGroup is null && pairFirst is null) BeforeUnlock?.Invoke();
+                    }
+                    finally { executing = previous; }
+                }
             }
         }
 
@@ -278,7 +310,10 @@ internal sealed class AccountOwners
             lock (state.Gate)
             {
                 if (ReferenceEquals(Volatile.Read(ref state.Current), this))
+                {
+                    OwnershipInvalidated?.Invoke();
                     Volatile.Write(ref state.Current, null);
+                }
                 owner.RemoveIdle(account, state);
                 RuntimeCache.Dispose();
             }

@@ -20,7 +20,14 @@ internal sealed partial class GameSession
         // 只在原绑定的最终候战出口保存成功后设置；重返或新开战不继承。
         public bool FiendwarFinalExitCommitted { get; set; }
     }
-    RaidCombatBinding? raidCombat;
+    RaidCombatBinding? raidCombatValue;
+    RaidCombatBinding? raidCombat
+    {
+        get => Volatile.Read(ref raidCombatValue);
+        set { InvalidateNativeScenePublication(); Volatile.Write(ref raidCombatValue, value); }
+    }
+    internal bool NativeRaidBattleMatches(RaidActor actor, AntonRaidBattle battle) =>
+        Volatile.Read(ref raidCombatValue) is { } binding && binding.Actor == actor && actor.IsCurrent && ReferenceEquals(binding.Battle, battle);
     internal bool CanPrepareLukeNextPhase(RaidActor actor, AntonRaidBattle battle) => owner.Execute(() =>
         CanChangeTownParty && MatchesRaidCombatActor(actor) && raidCombat is { } raid && raid.Actor == actor &&
         ReferenceEquals(raid.Battle, battle) && formalDungeon is null && PartyDungeon is null &&
@@ -152,18 +159,18 @@ internal sealed partial class GameSession
     // 仅用于显示；任何写入仍须沿原owner及正式业务入口。
     internal IReadOnlyDictionary<ushort, byte>? RaidRosterClearSnapshot(RaidActor actor, Guid instance)
     {
-        var binding = Volatile.Read(ref raidCombat);
+        var binding = raidCombat;
         if (binding is null || binding.Actor != actor || !actor.IsCurrent || binding.Battle.Instance != instance) return null;
         var counts = binding.Battle.RosterClears();
-        return actor.IsCurrent && ReferenceEquals(binding, Volatile.Read(ref raidCombat)) ? counts : null;
+        return actor.IsCurrent && ReferenceEquals(binding, raidCombat) ? counts : null;
     }
 
     internal (AntonRaidBattle Battle, AntonRaidBattleView View)? RaidRosterBattleSnapshot(RaidActor actor, Guid instance)
     {
-        var binding = Volatile.Read(ref raidCombat);
+        var binding = raidCombat;
         if (binding is null || binding.Actor != actor || !actor.IsCurrent || binding.Battle.Instance != instance) return null;
         var view = binding.Battle.View;
-        return actor.IsCurrent && ReferenceEquals(binding, Volatile.Read(ref raidCombat)) ? (binding.Battle, view) : null;
+        return actor.IsCurrent && ReferenceEquals(binding, raidCombat) ? (binding.Battle, view) : null;
     }
 
     internal (FormalDungeonReceipt Scene, byte Squad, int? MonitorCount)? CaptureAntonHp() =>

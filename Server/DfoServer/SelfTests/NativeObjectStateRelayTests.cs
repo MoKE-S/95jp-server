@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Net;
 using System.Reflection;
 using System.Threading.Channels;
+using DfoServer.Game.Accounts;
 using DfoServer.Game.Session;
 using DfoServer.Infrastructure;
 using DfoServer.Network;
@@ -76,15 +77,60 @@ internal static class NativeObjectStateRelayTests
             }
             finally { party.Commands.Release(); sessions[1].CommandGate.Release(); sessions[0].CommandGate.Release(); }
 
-            var membersField = typeof(DfoServer.Game.Dungeons.PartyDungeonInstance).GetField("members", BindingFlags.NonPublic | BindingFlags.Instance)!;
+            // 真正持有账号owner，而不只是CommandGate；释放信号只能由下方finally设置。
+            using (var releaseOwner = new ManualResetEventSlim())
+            {
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var owner = party.Members.Single(m => ReferenceEquals(m.Actor.Session, sessions[0])).Actor.Owner;
+                var blocked = Task.Factory.StartNew(() => owner.Execute(() =>
+                {
+                    entered.TrySetResult();
+                    if (!releaseOwner.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("owner阻断测试未释放");
+                    return true;
+                }), CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+                try
+                {
+                    await entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+                    var watch = System.Diagnostics.Stopwatch.StartNew();
+                    for (int index = 0; index < 4; index++)
+                    {
+                        byte[] back = wire.ToArray(); back[7] = sessions[1].CaptureNativeScene()!.PartySlot;
+                        async Task<bool> Reverse()
+                        {
+                            var packet = NativeFrame.Parse(NativeFrame.Build(registrations[1].Token, registrations[0].Token, back));
+                            return await (Task<bool>)method.Invoke(channel, [packet, registrations[1].Current!])!;
+                        }
+                        var forward = Task.Run(() => Relay(wire, 1));
+                        var reverse = Task.Run(Reverse);
+                        That((await Task.WhenAll(forward, reverse).WaitAsync(TimeSpan.FromMilliseconds(500))).All(x => x),
+                            "owner仍被模拟DELETE_ITEM持有时，双向纯战斗Relay均完成入队");
+                        Bytes(NativeFrame.Parse(await streams[1].Written.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(500))).Body,
+                            wire, "owner锁未释放时对端真实写泵已收到正向完整帧");
+                        Bytes(NativeFrame.Parse(await streams[0].Written.Reader.ReadAsync().AsTask().WaitAsync(TimeSpan.FromMilliseconds(500))).Body,
+                            back, "同一owner锁未释放时反向完整帧同样真实出泵");
+                    }
+                    double relayMilliseconds = watch.Elapsed.TotalMilliseconds;
+                    if (watch.Elapsed < TimeSpan.FromMilliseconds(250)) await Task.Delay(TimeSpan.FromMilliseconds(250) - watch.Elapsed);
+                    That(!blocked.IsCompleted && !releaseOwner.IsSet && sessions[0].CanPublishNativeScene(scene),
+                        "持锁超过250ms且释放信号仍关闭，双向转发与场景检查均未等待owner");
+                    Console.WriteLine($"PASS Native owner blocked >=250ms: bidirectional frames=8, relay_ms={relayMilliseconds:F2}, hold_ms={watch.Elapsed.TotalMilliseconds:F2}, owner_unreleased=true");
+                }
+                finally { releaseOwner.Set(); await blocked.WaitAsync(TimeSpan.FromSeconds(3)); }
+            }
+
+            var setMembers = typeof(DfoServer.Game.Dungeons.PartyDungeonInstance).GetMethod("SetMembers", BindingFlags.NonPublic | BindingFlags.Instance)!;
             var members = party.Members;
+            void ReplaceMembers(DfoServer.Game.Party.PartyMember[] next) => AccountOwners.Lease.ExecuteGroup(
+                members.Select(member => (member.Actor.Owner, member.Actor.Character.Id)).ToArray(), () => { setMembers.Invoke(party, [next]); return true; });
             try
             {
-                membersField.SetValue(party, Array.Empty<DfoServer.Game.Party.PartyMember>());
+                await NativeScenePublicationTests.RejectQueuedAsync(sessions[0], scene, () => ReplaceMembers([]));
+                That(sessions.All(session => session.CaptureNativeScene() is null) && !sessions[0].CanPublishNativeScene(scene),
+                    "清空成员原子失效所有发送资格，不能借保留的Session/Run引用发布");
                 That(!party.TryExecute(_ => true, false), "返城清空参与者后TryExecute优雅返回，不传播空参与者异常");
                 That(!await Relay(wire, 1) && !tasks.Any(task => task.IsFaulted), "返城末帧安全跳过，不炸断Native连接");
             }
-            finally { membersField.SetValue(party, members); }
+            finally { ReplaceMembers(members); }
             streams[1].Hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var writing = streams[1].Writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var marker = NativeFrame.Build(registrations[0].Token, registrations[1].Token, [77]);

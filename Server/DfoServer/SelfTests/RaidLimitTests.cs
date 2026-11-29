@@ -92,7 +92,7 @@ internal static class RaidLimitTests
                 for (int phase = 0; phase < script.Phases.Length; phase++)
                 {
                     const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
-                    typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, battle.View with { Phase = phase });
+                    typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, battle.View with { Phase = phase });
                     RaidPhaseEligibility receipt;
                     if (kind == RaidKind.Anton)
                     {

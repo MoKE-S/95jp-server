@@ -15,6 +15,7 @@ internal sealed partial class GameSession
 
     // 正式开战身份归原Raid聚合，供进图轨读取；不以诊断对象代替实例。
     public RaidStarted? StartedRaid => raidRegistry?.FindCurrent(this, SelectionEpoch)?.Started;
+    internal RaidStarted? NativeStartedRaid => raidRegistry?.FindCurrentNative(this, SelectionEpoch)?.Started;
 
     // 必须在进入城镇成员锁前捕获；发布只借用原聚合身份，不建立第二份团名册。
     internal RaidTownScope CaptureRaidTownScope(Characters.Character character) => owner.Execute(() =>

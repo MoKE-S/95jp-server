@@ -38,7 +38,7 @@ internal sealed partial class PartyService
                     throw new InvalidOperationException("魔界引导绑定期间原队伍发生变化");
                 if (previous?.Settings == settings) return new(0, []);
                 if (previous is null) session.AdvancePartyMembership();
-                parties.Set(candidate.Id, candidate);
+                StoreNativeParty(candidate);
                 return new(0, candidate.Members.Select(member => Updated(candidate, member)).ToArray());
             }
         }

@@ -51,7 +51,7 @@ internal sealed class LukeRaidDungeonService(RaidRegistry registry, PartyService
             var admissions = members.Select(member => new RaidDungeonAdmission(start.InstanceId, member.Actor, view.Phase,
                 member.Squad, catalog, () => MemberCurrent(member), id => Allows(battle, view.Phase, id) &&
                     battle.AllowsLukeMemberRoute(member.Actor, view.Phase, id), RaidKind.Luke)
-                { LukePolicy = policy, Battle = battle, LukeObjects = objects }).ToArray();
+                { LukePolicy = policy, Battle = battle, LukeObjects = objects, PublicationCurrent = () => MemberCurrent(member, true) }).ToArray();
             if (admissions.Any(admission => !ReferenceEquals(admission.Actor.Session.CurrentRaidBattle(admission.Actor), battle) ||
                 !admission.Actor.Session.CanBeginRaidDungeonSelection(admission))) return ([], "luke-member-scene-unavailable");
             // 空15只建立全分队的原生选图上下文，不预选地图或预留Run；直入同样必须先建立scene2。
@@ -63,9 +63,9 @@ internal sealed class LukeRaidDungeonService(RaidRegistry registry, PartyService
                 SceneTransition: fromTown[index])).ToArray(), null);
         });
 
-        bool MemberCurrent(RaidMember member)
+        bool MemberCurrent(RaidMember member, bool publication = false)
         {
-            var current = registry.Find(member.Actor);
+            var current = publication ? registry.FindNative(member.Actor) : registry.Find(member.Actor);
             return member.Actor.IsCurrent && RaidAdmissionPlan.Rejection(member.Actor.Session.ChannelEntry, member.Actor.Session.Selected!) is null &&
                 current is { Type: 1, Started: { } started } && current.Key == raid.Key && started.InstanceId == start.InstanceId &&
                 current.Members.Any(other => other.Actor == member.Actor && other.Squad == member.Squad);

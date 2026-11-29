@@ -1575,7 +1575,7 @@ internal static partial class FiendwarRaidTcpTests
             };
             var projected = (AntonRaidBattleView)typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!
                 .Invoke(targetBattle, [targetBattle.View, updated])!;
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(targetBattle, projected);
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(targetBattle, projected);
             targetBattle.Publish(projected);
         }
 

@@ -32,7 +32,7 @@ internal static partial class FiendwarAreaEntryTcpTests
             field = field with { Revision = field.Revision + 1,
                 Areas = field.Areas.SetItem(area, new(Monster: new(9002, 1))) };
             var projected = typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!.Invoke(battle, [battle.View, field]);
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, projected);
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, projected);
         }
         battle.Publish(battle.View);
     }
@@ -81,7 +81,7 @@ internal static partial class FiendwarAreaEntryTcpTests
                 field = field with { Revision = field.Revision + 1,
                     Areas = field.Areas.SetItem(source.Target.Area, field.Areas[source.Target.Area] with { Enemy = new(9001, 4) }) };
                 var projected = typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!.Invoke(battle, [battle.View, field]);
-                typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, projected);
+                typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, projected);
                 transfer = (AntonRaidBattle.FiendwarTakeover)typeof(AntonRaidBattle)
                     .GetMethod("BeginFiendwarTakeoverLocked", flags)!.Invoke(battle, [source, field, false])!;
             }
@@ -259,7 +259,7 @@ internal static partial class FiendwarAreaEntryTcpTests
             var actor = transfer.Pending.Members.Single(row => ReferenceEquals(row.Actor.Session, sessions[0])).Actor;
             actor.Owner.Execute(() =>
             {
-                var admission = (RaidDungeonAdmission)typeof(GameSession).GetField("raidDungeonAdmission", flags)!.GetValue(sessions[0])!;
+                var admission = (RaidDungeonAdmission)typeof(GameSession).GetProperty("raidDungeonAdmission", flags)!.GetValue(sessions[0])!;
                 var isCurrent = admission.IsCurrent;
                 try
                 {

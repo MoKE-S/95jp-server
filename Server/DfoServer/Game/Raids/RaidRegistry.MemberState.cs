@@ -17,7 +17,7 @@ internal sealed partial class RaidRegistry
                 Members = before.Members.SetItem(index, before.Members[index] with { Inactive = inactive }),
                 Revision = ++revision
             };
-            parties[before.Key] = after;
+            StoreNativeRaid(after);
             return new RaidChange(before, after) { StateMember = actor.Character };
         }
     });

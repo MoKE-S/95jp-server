@@ -90,7 +90,7 @@ internal static class LukeMovieBarrierTests
                 battle.ConfirmMovie(actors[0], view with { Instance = Guid.NewGuid() }, movie.Event, true, Ack) is null && acknowledgements == 0,
                 "旧阶段、另一实例或错误完成事件均不能提交电影事实或排成功ACK");
             // 明确注入捕获后、确认前的无关显示版本更新；不伪称为真实客户端或正式退场。
-            typeof(AntonRaidBattle).GetField("current", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
+            typeof(AntonRaidBattle).GetProperty("current", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!
                 .SetValue(battle, view with { Revision = view.Revision + 1 });
             That(!battle.IsCurrent(view) && battle.CaptureMovie(actors[0])?.Event == movie.Event,
                 "全局精确view守卫仍拒绝旧版本，同阶段已提交电影事件保持不变");

@@ -141,7 +141,7 @@ internal static partial class FiendwarBattlefieldTests
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
             var view = (AntonRaidBattleView)typeof(AntonRaidBattle).GetMethod("ProjectFiendwar", flags)!
                 .Invoke(battle, [battle.View, field])!;
-            typeof(AntonRaidBattle).GetField("current", flags)!.SetValue(battle, view);
+            typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, view);
         }
     }
 }

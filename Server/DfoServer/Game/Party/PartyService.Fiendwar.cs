@@ -27,7 +27,7 @@ internal sealed partial class PartyService
             var created = new PartySnapshot(nextId, members, 0, ++revision)
             { FiendwarBattleId = battle, Settings = PartySettings.Default with { Capacity = 4, Dungeon = uint.MaxValue, Difficulty = 2 } };
             foreach (var member in members) member.Actor.Session.AdvancePartyMembership();
-            parties.Set(created.Id, created);
+            StoreNativeParty(created);
             notices.AddRange(members.Select(member => Updated(created, member)));
             return (created, notices.ToArray());
         }

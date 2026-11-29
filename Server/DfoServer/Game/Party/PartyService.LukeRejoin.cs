@@ -23,7 +23,7 @@ internal sealed partial class PartyService
             if (!install(restored)) return null;
             revision++;
             actor.Session.AdvancePartyMembership();
-            parties.Set(id, restored);
+            StoreNativeParty(restored);
             return restored;
         }
     }

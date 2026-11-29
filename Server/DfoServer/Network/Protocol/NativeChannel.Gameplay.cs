@@ -91,7 +91,7 @@ internal sealed partial class NativeChannel
                     if (sent)
                     {
                         if (party is not null && (objectSpawns.Length != 0 || objectDestructions.Length != 0))
-                            energyChanged |= party.ObserveNativeObjects(origin, initial, objectSpawns, objectDestructions).EnergyChanged;
+                            energyChanged |= party.ObserveNativeObjects(origin, origin.CurrentFormalDungeonScene()!, objectSpawns, objectDestructions).EnergyChanged;
                         ObserveStates();
                     }
                     if (records.Any(row => row.Appearance is not null))
@@ -126,8 +126,6 @@ internal sealed partial class NativeChannel
         bool Current() => source.IsAlive && target.IsAlive && source.Context.Owner.IsCurrent && target.Context.Owner.IsCurrent &&
             IsRegistered(source.Entry) && IsRegistered(targetEntry) && ReferenceEquals(source.Entry.Current, source) &&
             ReferenceEquals(targetEntry.Current, target) && ReferenceEquals(origin.PartyDungeon, party) &&
-            ReferenceEquals(destination.PartyDungeon, party) && (party is null ||
-                party.Members.Any(member => member.IsCurrent() && ReferenceEquals(member.Actor.Session, origin)) &&
-                party.Members.Any(member => member.IsCurrent() && ReferenceEquals(member.Actor.Session, destination)));
+            ReferenceEquals(destination.PartyDungeon, party);
     }
 }

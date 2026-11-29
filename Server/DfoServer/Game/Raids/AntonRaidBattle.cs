@@ -83,7 +83,19 @@ internal sealed partial class AntonRaidBattle
     readonly LukeResourceRewards? lukeResourceRewards;
     readonly decimal epicMultiplier;
     readonly HashSet<(ushort Character, int Phase, byte Kind)> rewards = [];
-    AntonRaidBattleView current;
+    AntonRaidBattleView currentValue = null!;
+    AntonRaidBattleView current
+    {
+        get => currentValue;
+        set
+        {
+            var previous = currentValue;
+            Volatile.Write(ref currentValue, value);
+            if (previous is not null && previous.Phase != value.Phase)
+                foreach (var member in members.Keys) member.Session.InvalidateNativeScenePublication();
+        }
+    }
+    internal AntonRaidBattleView NativeView => Volatile.Read(ref currentValue);
     int? rewardWeek;
     public Guid Instance { get; }
     public RaidKind Kind { get; }

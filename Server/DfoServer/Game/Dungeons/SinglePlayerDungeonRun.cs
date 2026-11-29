@@ -164,8 +164,19 @@ internal sealed partial class SinglePlayerDungeonRun
     private PreparedDungeonPassiveClear? committedPassiveClear;
     private PreparedDungeonSettlement? pendingSettlement;
     private PreparedDungeonSettlement? committedSettlement;
-    private Room current;
-    private DungeonRunIdentity identity;
+    internal event Action? SceneChanging;
+    private Room currentValue = null!;
+    private Room current
+    {
+        get => currentValue;
+        set { SceneChanging?.Invoke(); currentValue = value; }
+    }
+    private DungeonRunIdentity identityValue = null!;
+    private DungeonRunIdentity identity
+    {
+        get => identityValue;
+        set { SceneChanging?.Invoke(); identityValue = value; }
+    }
     private uint consumedFatigue;
     internal bool HasCommittedPassiveClearCondition { get; private set; }
     private readonly int? passiveClearTarget;

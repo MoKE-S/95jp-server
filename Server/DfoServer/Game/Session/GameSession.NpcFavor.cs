@@ -4,23 +4,6 @@ namespace DfoServer.Game.Session;
 
 internal sealed partial class GameSession
 {
-    // 共享Run退场可能已清空成员，但迟到Native帧仍持有Session引用；不构造无成员的完整场景回执。
-    internal FormalDungeonReceipt? CaptureNativeScene()
-    {
-        try
-        {
-            return owner.Execute(() => PartyDungeon is { } party && !party.Members.Any(member =>
-                member.IsCurrent() && ReferenceEquals(member.Actor.Session, this)) ? null : CurrentFormalDungeonScene());
-        }
-        catch (InvalidOperationException) when (!owner.IsCurrent) { return null; }
-    }
-
-    public bool CanPublishNativeScene(FormalDungeonReceipt capture) => owner.Execute(() =>
-        Ready && owner.Generation == capture.Generation && SelectionEpoch == capture.SelectionEpoch &&
-        Selected?.Id == capture.Character.Id && Phase is SessionPhase.Loading or SessionPhase.Dungeon or SessionPhase.Settlement &&
-        formalDungeon is { } dungeon && IsCurrentRaidDungeon(dungeon.Entry) && dungeon.Run.Snapshot.Identity == capture.Snapshot.Identity &&
-        dungeon.Run.Snapshot.CurrentMap == capture.Snapshot.CurrentMap);
-
     public NpcFavorDungeonCapture? CaptureNpcFavorDungeon() => owner.Execute(() =>
         Ready && Selected is not null && Phase is SessionPhase.Dungeon or SessionPhase.Settlement && formalDungeon is { } dungeon &&
         IsCurrentRaidDungeon(dungeon.Entry) &&

@@ -35,7 +35,7 @@ internal sealed partial class RaidRegistry
                 Leader = expected.Members.IsEmpty ? replacement.Character : expected.Leader, Revision = revision + 1 };
             if (!install()) return null;
             revision++;
-            parties[expected.Key] = restored;
+            StoreNativeRaid(restored);
             return restored;
         }
     }
