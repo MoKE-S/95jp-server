@@ -42,7 +42,7 @@ internal static class CreatureSystemTcpTests
                 resources.Towns.InitialReturn, resources.Learning.Get);
             var created = repository.Create(owner, candidate with { Inventory = candidate.Inventory with { Items = candidate.Inventory.Items
                 .Add(new(0, CreatureRules.EquippedSlot, new(63032, ItemKind.Creature, 0)) { Creature = new() { Satiety = 10 } })
-                .Add(new(0, new(InventoryListType.Pet, 189), new(24, ItemKind.CreatureConsumable, 2)))
+                .Add(new(0, new(InventoryListType.Pet, 189), new(24, ItemKind.CreatureConsumable, 3)))
                 .Add(new(0, new(InventoryListType.Pet, 190), new(25, ItemKind.CreatureConsumable, 2)))
                 .Add(new(0, new(InventoryListType.Pet, 191), new(10005895, ItemKind.CreatureConsumable, 2)))
                 .Add(new(0, new(InventoryListType.Pet, 192), new(490004549, ItemKind.CreatureConsumable, 2))) } });
@@ -95,7 +95,7 @@ internal static class CreatureSystemTcpTests
             peer.Send(44, use);
             peer.Expect(1, 44, [1, 189, 0, 7, 0, 0, 0, 0, 24, 0, 0, 0]);
             peer.Expect(0, 103, Build(writer => { writer.Write((int)uid); writer.Write(40); })); peer.Barrier();
-            That(Count(189) == 1 && ReadPet().Creature is { Satiety: 40, FeedSkillRecoveryRate: -20 },
+            That(Count(189) == 2 && ReadPet().Creature is { Satiety: 40, FeedSkillRecoveryRate: -20 },
                 "升级券后可立即喂食，只扣一次饲料，103按i32饱食同步且无获得动画");
             peer.Send(44, Upgrade(4));
             peer.Expect(1, 44, [0, 123, 0, 7, 4, 0, 0, 0, .. Build(writer => writer.Write(490004549))]); peer.Barrier();
@@ -105,13 +105,20 @@ internal static class CreatureSystemTcpTests
             peer.Expect(1, 44, [1, 192, 0, 7, 5, 0, 0, 0, .. Build(writer => writer.Write(490004549))]);
             peer.Expect(0, 102, [4, 0, .. Build(writer => writer.Write(catalog.ExperienceAtLevel(4)))]); peer.Barrier();
             That(Count(192) == 0 && ReadPet().Creature is { Level: 4, Satiety: 40 }, "饲料十秒冷却不阻塞自身冷却已结束的升级券");
-            peer.Send(44, use); peer.Closed();
-            That(Count(189) == 1, "升级券不覆盖饲料成功记录，跨道具后同请求重放仍关闭原连接且不重发扣源ACK");
+            byte[] secondFeed = (byte[])use.Clone();
+            secondFeed[3] = 2;
+            peer.Send(44, secondFeed);
+            peer.Expect(1, 44, [1, 189, 0, 7, 2, 0, 0, 0, 24, 0, 0, 0]);
+            peer.Expect(0, 103, Build(writer => { writer.Write((int)uid); writer.Write(70); }));
+            peer.Send(44, use);
+            peer.Expect(1, 44, [0, 123, 0, 7, 0, 0, 0, 0, 24, 0, 0, 0]); peer.Barrier();
+            That(Count(189) == 1 && ReadPet().Creature is { Satiety: 70 },
+                "城镇可连续喂普通饲料，较早请求重放仍拒绝，连接保持且不重复扣源");
         }
         using (var peer = Open(fixture))
         {
             peer.Select(); peer.Barrier();
-            That(ReadPet().Uid == uid && ReadPet().Creature is { Level: 4, Satiety: 40, Name: "小伙伴" } &&
+            That(ReadPet().Uid == uid && ReadPet().Creature is { Level: 4, Satiety: 70, Name: "小伙伴" } &&
                 ReadPet().Creature!.Experience == catalog.ExperienceAtLevel(4),
                 "重新连接保留胶囊经验、宠物名称和饱食，不自动再消费道具");
             peer.Send(100, [190, 0, 7, .. Name("")]);

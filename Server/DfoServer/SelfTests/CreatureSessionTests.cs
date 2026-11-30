@@ -29,7 +29,7 @@ internal static class CreatureSessionTests
                 { Creature = new() { Satiety = 10 } };
             repository.Create(owner, candidate with { Inventory = candidate.Inventory with { Items = candidate.Inventory.Items
                 .Add(Pet(equipped)).Add(Pet(new(InventoryListType.Pet, 0)))
-                .Add(new(0, new(InventoryListType.Pet, 192), new(24, ItemKind.CreatureConsumable, 1)))
+                .Add(new(0, new(InventoryListType.Pet, 192), new(24, ItemKind.CreatureConsumable, 2)))
                 .Add(new(0, new(InventoryListType.Pet, 189), new(24, ItemKind.CreatureConsumable, 1)))
                 .Add(new(0, new(InventoryListType.Pet, 190), new(200, ItemKind.CreatureConsumable, 2)))
                 .Add(new(0, new(InventoryListType.Pet, 191), new(201, ItemKind.CreatureConsumable, 1))) } });
@@ -45,8 +45,8 @@ internal static class CreatureSessionTests
             var request = new ConsumableUseRequest(new(InventoryListType.Pet, 189), 0, 24, 0);
             var fed = session.FeedCreature(request, service);
             That(fed.Outcome == ConsumableUseOutcome.Committed && session.Selected!.Inventory.Find(request.Position) is null &&
-                session.RecentCreatureFeed(request, service) && session.FeedCreature(request, service).Outcome == ConsumableUseOutcome.CloseConnection,
-                "最后一份饲料消费后仍识别歧义重放，不再次扣除或盲发失败ACK");
+                session.RecentCreatureFeed(request, service) && session.FeedCreature(request, service).Outcome == ConsumableUseOutcome.Rejected,
+                "最后一份普通饲料消费后仍识别重放，以失败ACK保留连接和库存");
             var capsuleRequest = new ConsumableUseRequest(new(InventoryListType.Pet, 190), 1, 200, 0);
             var beforeCapsule = session.Selected!;
             Sql("CREATE TRIGGER fail_creature_capsule AFTER INSERT ON inventory_audit_log WHEN NEW.action_name='creature_feed' " +
@@ -70,8 +70,9 @@ internal static class CreatureSessionTests
                 repository.LoadCharacter(owner, 0).Inventory.Find(equipped) is { Core.ItemId: 7002, Creature: { Level: 2, Experience: 2 } } &&
                 session.Selected!.Inventory.Find(capsuleRequest.Position) is null,
                 "冷却后最后一件胶囊可消费，经验与同UID进化保存后可重载");
-            That(session.FeedCreature(request with { Position = new(InventoryListType.Pet, 192), OpaqueCheck = 3 }, service).Outcome == ConsumableUseOutcome.Rejected,
-                "使用其它宠物道具不清除原饲料模板的冷却");
+            That(session.FeedCreature(request with { Position = new(InventoryListType.Pet, 192), OpaqueCheck = 3 }, service).Outcome == ConsumableUseOutcome.Committed &&
+                session.RecentCreatureFeed(request, service) && session.FeedCreature(request, service).Outcome == ConsumableUseOutcome.Rejected,
+                "城镇普通饲料允许不同请求连续使用，后一次成功不覆盖先前请求的重放记录");
             clock.Advance(TimeSpan.FromSeconds(9));
             var levelRequest = new ConsumableUseRequest(new(InventoryListType.Pet, 191), 4, 201, 0);
             That(session.FeedCreature(levelRequest, service).Outcome == ConsumableUseOutcome.Committed &&

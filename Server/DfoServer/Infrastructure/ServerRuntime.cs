@@ -775,7 +775,8 @@ internal static class ServerRuntime
                 epicRoadHiddenBoss: epicRoad2019Enabled
                     ? new EpicRoad2019HiddenBossDropPolicy(harlemEpics.Super
                         ?? throw new InvalidDataException("超星河隐藏领主缺少 area54/list5 超界史诗池")) : null,
-                tayberrs: tayberrsDrops, carbonCrystal: new CarbonCrystalDropPolicy(itemResources.Items.Get));
+                tayberrs: tayberrsDrops, carbonCrystal: new CarbonCrystalDropPolicy(itemResources.Items.Get),
+                lostLandCrystals: new LostLandCrystalDropPolicy(itemResources.Items.Get));
             dropControl.Inspect = new DungeonDropInspection(dungeonCatalog, rooms, resourceDrops, dropControl.Settings).Query;
             passiveDrops = new(dungeonCatalog.Get, itemResources.Items.Get, DungeonDropRuleCatalog.LoadObjects(pvf), dropCandidates, amplificationDrops,
                 dropControl.Settings);

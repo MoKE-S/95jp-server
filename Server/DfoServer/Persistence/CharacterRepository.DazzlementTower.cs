@@ -299,6 +299,12 @@ internal sealed partial class CharacterRepository
         if (plan.Changed)
             WriteInventory(db, tx, owner, current.Id, plan, plan.After);
         WriteDazzlementTowerProgress(db, tx, owner.Account, current.Id, after);
+        if (claimedSlots.Length > 0 && current.ActiveMainQuests.Any(quest => quest is { QuestId: 6403, ConditionState: not 0 }))
+        {
+            var active = current.ActiveMainQuests.Select(quest => quest.QuestId == 6403
+                ? quest with { ConditionState = 0 } : quest).ToArray();
+            WriteQuestConditions(db, tx, current.Id, current.ActiveMainQuests, active);
+        }
         var updated = Require(db, tx, owner.Account, expected.Name);
         tx.Commit();
         return new(true, 0, updated, plan.Changed ? plan : null, after, claimedSlots);

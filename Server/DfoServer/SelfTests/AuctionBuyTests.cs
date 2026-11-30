@@ -641,18 +641,22 @@ internal static class AuctionBuyTests
                 sent[1].Opcode == 502 && CharacterName.Encoding.GetString(sent[1].Body.AsSpan(5)) == "无法购买自己上架的物品。",
                 "买自己不扣款，失败ACK与专用信息窗各一次");
 
-            // ④ 金币不足 ⇒ 0xd2；金额不符 ⇒ 0x7e。
+            // ④ 金币不足和金额变化均使用静默ACK和独立提示。
             sent.Clear();
             await commands.DispatchAsync(context, new Packet(1, 185, Body(expensive, 900_000_000, SampleTemplate, now + 86_400)));
-            That(sent.Count == 1 && sent[0].Body.SequenceEqual<byte>([0x00, 0xd2, 0]), "金币不足保留原D2策略并补齐u16；客户端安全模式文案仍属领域映射缺口");
+            That(sent.Count == 2 && sent[0].Body.SequenceEqual<byte>([0x00, 0x7e, 0]) &&
+                sent[1].Opcode == 502 && CharacterName.Encoding.GetString(sent[1].Body.AsSpan(5)) == "金币不足，无法购买。",
+                "金币不足返回静默失败ACK和实际原因");
             sent.Clear();
             await commands.DispatchAsync(context, new Packet(1, 185, Body(later, 123, SampleTemplate, now + 86_400)));
-            That(sent.Count == 1 && sent[0].Body.SequenceEqual<byte>([0x00, 0x7e, 0]), "★ 金额与库内不符 ⇒ 0x7e");
+            That(sent.Count == 2 && sent[0].Body.SequenceEqual<byte>([0x00, 0x7e, 0]) &&
+                sent[1].Opcode == 502 && CharacterName.Encoding.GetString(sent[1].Body.AsSpan(5)) == "商品信息已变化，请刷新后重试。",
+                "请求金额与挂牌金额不符提示刷新");
 
             // ⑤ 不足 30 字节 ⇒ 白名单码（绝不能走进「未知码 = 成功」）。
             sent.Clear();
             await commands.DispatchAsync(context, new Packet(1, 185, Convert.FromHexString(SampleA)[..20]));
-            That(sent.Count == 1 && sent[0].Body.SequenceEqual<byte>([0x00, 0xd2, 0]), "★ 请求体不足 30 字节 ⇒ 0xd2（读不到 [26..29] 就拒绝）");
+            That(sent.Count == 1 && sent[0].Body.SequenceEqual<byte>([0x00, 0x7e, 0]), "请求体不足30字节时只发静默失败ACK");
             That(Dump(path) == afterFirst,
                 "★★ 买自己的挂牌 / 金币不足 / 金额不符 / 短包这几次拒绝全部零副作用（整库 dump 仍与成交后一致）");
             That(buyerAlarms == 1 && sellerAlarms == 1, "重复购买和自买等拒绝不发布邮件到达提醒");
@@ -680,7 +684,7 @@ internal static class AuctionBuyTests
 
             log.Flush();
             var rejected = Logged(Path.Combine(logDirectory, "server.jsonl"), "auction_buy_rejected");
-            That(rejected.Count >= 5 && rejected.All(entry => entry.GetProperty("ClientCode").GetInt32() is 0xd2 or 0x7e or 0x69),
+            That(rejected.Count >= 5 && rejected.All(entry => entry.GetProperty("ClientCode").GetInt32() is 0x7e or 0x69),
                 $"★ 每次拒绝都写 auction_buy_rejected 并带上实际下发的白名单码（{rejected.Count} 条）");
             var bought = Logged(Path.Combine(logDirectory, "server.jsonl"), "auction_buy");
             That(bought.Count == 1 && bought[0].GetProperty("AmountBasis").GetString() == "UnitEqualsTotal" &&

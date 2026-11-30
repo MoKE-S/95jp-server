@@ -44,6 +44,23 @@ internal static class LostLandSessionTests
         var entered = Enter();
         That(entered is { Entry.LostLand: not null, Entry.Maze.StaticTopology.Rooms.Count: 87, Entry.Maze.StaticTopology.Links.Count: 81 },
             "匹配PVF整条87房正式资源准备成功，保留81条普通连接");
+        var lostLandRooms = entered!.Entry.Maze.StaticTopology.Rooms!
+            .Select(location => rooms.WithLostLandWarps(rooms.Get(location.Map))).ToArray();
+        var warps = lostLandRooms.SelectMany(room => room.LostLandWarps).ToArray();
+        That(warps.Any(warp => warp.ObjectId == 37052) && warps.Any(warp => warp.ObjectId == 37053) &&
+            warps.Count(warp => warp.ObjectId == 18185 && warp.RequiredDeadMonsterId is not null) == 6,
+            "当前资源识别纠纷之森双门及六个绑定已提交护卫死亡的传送");
+        var forest = lostLandRooms.First(room => room.Map.Path.StartsWith("map/lost_land/distraction_forest/",
+            StringComparison.OrdinalIgnoreCase) && room.Monsters.Any(row => row.RankKind == "[normal]"));
+        var source = forest.Monsters.First(row => row.RankKind == "[normal]");
+        var native = new DungeonPlannedMonster(0, 60000, source.MonsterId, 95, source) { SourceMap = forest.Map };
+        var reward = LostLandCrystalDropPolicy.RewardFor(entered.Entry, native);
+        var crystals = new LostLandCrystalDropPolicy(items.Get);
+        var trial = crystals.Extend(new DungeonDropGenerationPlan("lost-land-test", []), reward.CrystalId, reward.Tier).Trials.Single();
+        That(trial is { Threshold: 350, ProbabilityDenominator: 1000, MinimumCount: 1, MaximumCount: 2 } &&
+            trial.Items?.Entries.Single().Template.Id == 10092845 &&
+            LostLandCrystalDropPolicy.RewardFor(entered.Entry, native with { IsFriendly = true }).CrystalId == 0,
+            "纠纷之森普通怪掉落对应区域晶石，友方不进入奖励计划");
         string installed = State();
         That(Enter() is null && State() == installed && Convert.ToInt64(f.Query("SELECT daily_used FROM character_dungeon_incount WHERE dungeon=4000")) == 1,
             "重复16不再次扣次或递增尝试，沿既有角色次数事务扣一次");

@@ -35,6 +35,10 @@ internal static partial class FormalDungeonTcpTests
             });
         }
 
+        fixture.Sql("""
+            INSERT INTO character_active_main_quests(character_id,slot,quest_id,condition_state,acceptance_id)
+            VALUES($p0,0,6403,1,'b8155bf4aa804f2d9ce24ccb195715b9')
+            """, created.Id);
         var dazzlementCatalog = resources.Dungeons.DazzlementTower;
         var enteredDungeons = new List<int>();
         using (var peer = Open(fixture))
@@ -154,6 +158,7 @@ internal static partial class FormalDungeonTcpTests
             WirePacket? claimReply = null;
             bool sawInventoryUpdate = false;
             bool sawStateReset = false;
+            bool sawQuestProgress = false;
             for (int i = 0; i < 40; i++)
             {
                 var p = peer.Read();
@@ -163,6 +168,11 @@ internal static partial class FormalDungeonTcpTests
                     peer.ExpectDazzlementBindings(p);
                     sawStateReset = U32(peer.DazzlementState, 1) == 0 && peer.DazzlementState[10] == 0;
                 }
+                else if (p is { Kind: 1, Opcode: 33 })
+                {
+                    Bytes(p.Body, DfoServer.Network.Builders.QuestPackets.ClearTrigger(6403, 0), "领奖原位刷新6403的任务条件");
+                    sawQuestProgress = true;
+                }
                 else if (p is { Kind: 1, Opcode: 1592 })
                 {
                     Bytes(p.Body, [1], "CMD 1592 领奖成功返回 [1]");
@@ -170,8 +180,10 @@ internal static partial class FormalDungeonTcpTests
                     break;
                 }
             }
-            That(claimReply is not null && sawInventoryUpdate && sawStateReset,
-                "CMD 1592 领奖原子发包入包、刷新1605回到新周 B1 状态并清空未领阻断");
+            That(claimReply is not null && sawInventoryUpdate && sawStateReset && sawQuestProgress &&
+                fixture.Query("SELECT condition_state FROM character_active_main_quests WHERE character_id=$p0 AND quest_id=6403",
+                    created.Id) is [[0L]],
+                "CMD 1592 同事务发奖和推进6403，并在成功ACK前同步背包、塔状态和任务条件");
             peer.Barrier();
 
             // 5) 领完跨周奖励后立即允许进入新周 B1。

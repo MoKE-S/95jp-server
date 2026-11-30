@@ -205,6 +205,14 @@ internal sealed class DungeonRoomCatalog
     public DungeonRoomDefinition WithLostLandWarps(DungeonRoomDefinition room)
     {
         var warps = new List<DungeonLostLandWarp>();
+        IReadOnlyList<PvfToken> ReadOptional(string file) => archive.Contains(file) ? archive.ReadTokens(file) : [];
+        try
+        {
+            if (DungeonLostLandGuardianGate.Read(room, passiveObjects, ReadOptional, archive.ResolveString) is { } guardian)
+                warps.Add(guardian);
+        }
+        catch (InvalidDataException) { }
+
         for (int ordinal = 0; ordinal < room.PassiveObjects.Count; ordinal++)
         {
             var source = room.PassiveObjects[ordinal];
@@ -217,7 +225,10 @@ internal sealed class DungeonRoomCatalog
                 string path = PvfArchive.NormalizePath(objectPath[..(objectPath.LastIndexOf('/') + 1)] + action);
                 if (!path.StartsWith("passiveobject/",StringComparison.Ordinal) || !path.EndsWith(".act",StringComparison.Ordinal) ||
                     !archive.Contains(path)) continue;
-                if (DungeonLostLandWarpRules.UnconditionalMove(archive.ReadTokens(path),archive.ResolveString) is { } move)
+                const string forestActionRoot = "passiveobject/actionobject/map/lostland/movemap/action/";
+                int range = (source.ObjectId, path) is
+                    (37052, forestActionRoot + "basic8.act") or (37053, forestActionRoot + "basic9.act") ? 35 : 40;
+                if (DungeonLostLandWarpRules.UnconditionalMove(archive.ReadTokens(path), archive.ResolveString, range) is { } move)
                     warps.Add(new(ordinal,source.ObjectId,objectPath,path,move.Destination,move.PlayerX,move.PlayerY));
                 else if (DungeonLostLandWhirlwind.Read(ordinal,source,passiveObjects,
                     file => archive.Contains(file) ? archive.ReadTokens(file) : [],archive.ResolveString) is { } whirlwind)
