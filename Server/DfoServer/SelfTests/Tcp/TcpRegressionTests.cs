@@ -240,6 +240,7 @@ internal static class TcpRegressionTests
         ("town", TownProtocolTcpTests.RunAsync),
         ("raid-npc-travel", RaidChannelLandingTcpTests.RunNpcTravelAsync),
         ("party-dungeon", PartyDungeonTcpTests.RunAsync),
+        ("party-loading-timeout", PartyDungeonTcpTests.RunLoadingTimeoutAsync),
         ("dungeon-map-members", (_, _, resources) =>
         {
             DungeonMonsterPacketsTests.RunCore();
@@ -876,6 +877,7 @@ internal static class TcpRegressionTests
         ("authentication", AuthenticationTcpTests.RunAsync),
         ("native-login", NativeLoginTcpTests.RunAsync),
         ("native-channel", NativeChannelTcpTests.RunAsync),
+        ("native-pump-diagnostics", (_, _, _) => NativePumpDiagnosticsTests.RunAsync()),
         ("native-transport-rules", async (_, _, _) =>
         {
             await NativeFrameTests.RunAsync();

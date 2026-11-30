@@ -23,11 +23,15 @@ internal static class EvildomWarTcpTests
     public static Task RunUnlimitedAsync(ServerOptions source, string root, TcpTestResources resources) =>
         RunScenariosAsync(source with { EvildomWarUnlimited = true }, root, resources, unlimited: true);
 
-    static async Task RunScenariosAsync(ServerOptions source, string root, TcpTestResources resources, bool unlimited)
+    internal static Task RunLoadingTimeoutAsync(ServerOptions source, string root, TcpTestResources resources) =>
+        RunScenariosAsync(source with { EvildomWarUnlimited = false }, root, resources, unlimited: false, loadingTimeoutProbe: true);
+
+    static async Task RunScenariosAsync(ServerOptions source, string root, TcpTestResources resources, bool unlimited,
+        bool loadingTimeoutProbe = false)
     {
         int before = Count;
         var catalog = EvildomWarCatalog.Load(resources.Archive, SelfTestCatalogs.Dungeons(resources.Archive));
-        if (!unlimited)
+        if (!unlimited && !loadingTimeoutProbe)
         {
             EvildomWarPacketTests.RunCore();
             EvildomWarTransactionTests.Run(resources, catalog, root);
@@ -59,7 +63,7 @@ internal static class EvildomWarTcpTests
         var clock = new Inventory.DailyBoosterTestClock(unlimited
             ? new DateTimeOffset(2026, 11, 19, 8, 0, 0, TimeSpan.Zero) : DateTimeOffset.UtcNow);
         bool skipHidden = false;
-        await using var fixture = new TcpTestFixture(source, Path.Combine(root, unlimited ? "evildom-war-unlimited" : "evildom-war"), resources: resources, gm: true,
+        await using var fixture = new TcpTestFixture(source, Path.Combine(root, loadingTimeoutProbe ? "evildom-loading-timeout" : unlimited ? "evildom-war-unlimited" : "evildom-war"), resources: resources, gm: true,
             evildomHiddenDraw: bound => skipHidden ? bound - 1 : 0, clock: clock);
         await fixture.StartAsync();
         That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "infinite-fatigue off", out var fatigueMode) &&
@@ -68,7 +72,7 @@ internal static class EvildomWarTcpTests
         int sequence = 0;
         int completedBattles = 0;
         var fullRouteCoverage = new HashSet<(byte Mode, int Members, uint Dungeon)>();
-        string[] scenarios = unlimited ? ["guide", "guide"] : ["training-solo", "normal-solo", "hard-solo", "hard-duo", "hard-chapel-duo", "normal-trio", "guide-overfull", "ticket-solo",
+        string[] scenarios = loadingTimeoutProbe ? ["normal-duo-full"] : unlimited ? ["guide", "guide"] : ["training-solo", "normal-solo", "hard-solo", "hard-duo", "hard-chapel-duo", "normal-trio", "guide-overfull", "ticket-solo",
             "no-party", "wrong-kind", "wrong-mode", "not-leader", "fatigue", "daily", "weekly", "rollback", "hard", "normal", "guide", "hard-esc-duo",
             "normal-duo-full", "normal-duo-hidden", "hard-duo-hidden", "guide-no-hidden"];
         foreach (string scenario in scenarios)
@@ -318,7 +322,6 @@ internal static class EvildomWarTcpTests
                     {
                         int stage = stageOrder[step];
                         var beforeReward = unlimited && stage == 4 ? peers.ToDictionary(peer => peer.Id, peer => ReadRewardBag(peer.Id)) : null;
-                        if (stage == 4) clock.Advance(TimeSpan.FromMilliseconds(256780));
                         if (step == 1 && scenario is "hard" or "normal-solo")
                         {
                             foreach (var peer in peers) { peer.Send(37, new byte[8]); All(peer); }
@@ -371,6 +374,16 @@ internal static class EvildomWarTcpTests
                             if (room > 0 || step > 0)
                                 foreach (var peer in peers)
                                 {
+                                    if (loadingTimeoutProbe && individualParty && room > 0 && ReferenceEquals(peer, peers[^1]))
+                                    {
+                                        var deadline = clock.GetUtcNow().AddMilliseconds(source.PartyLoadingTimeoutMilliseconds);
+                                        await clock.WaitForOneShotTimerAsync(deadline);
+                                        PartyDungeonTcpTests.NoLoadingRelease(All().SelectMany(rows => rows));
+                                        int beforeTimeout = PartyDungeonTcpTests.TimeoutCount(fixture);
+                                        clock.Advance(deadline - clock.GetUtcNow());
+                                        await PartyDungeonTcpTests.CheckTimedOutLoadingAsync(fixture, peers[0], memberSlots[0], beforeTimeout);
+                                        return;
+                                    }
                                     peer.Send(37, new byte[8]);
                                     var loadedRoom = All(peer);
                                     if (room > 0 && ReferenceEquals(peer, peers[^1]))
@@ -392,6 +405,8 @@ internal static class EvildomWarTcpTests
                                         That(loadedRoom.All(rows => !rows.Any(p => p is { Kind: 0, Opcode: 29 or 30 })),
                                             "最后一人37前不发送队友过房或提前释放屏障");
                                 }
+                            // 本回归推进战斗时钟，先完成房间加载，避免跨过独立的加载期限。
+                            if (stage == 4 && room == 0) clock.Advance(TimeSpan.FromMilliseconds(256780));
                             var point = new DungeonPoint(map[0], map[1]);
                             visited.Add(point);
                             foreach (int offset in Enumerable.Range(0, map[18]).Select(i => 19 + i * 22)
@@ -737,6 +752,7 @@ internal static class EvildomWarTcpTests
             }
             finally { foreach (var peer in peers) peer.Dispose(); }
         }
+        That(!loadingTimeoutProbe, "超时专项必须触达真实独立移动后续房");
         if (!unlimited)
         {
             var expectedCoverage = catalog.Dungeons.Select(row => (row.Mode, row.Mode == 2 ? 1 : 2, (uint)row.Id))

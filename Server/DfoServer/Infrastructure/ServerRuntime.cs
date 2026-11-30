@@ -853,7 +853,8 @@ internal static class ServerRuntime
                 evildomRewards: warPolicy, evildomRewardStore: repository, imperialArena: imperialArenaProjection, fiendwarRaid: fiendwarRun, raidStart: raidStart,
                 strongwayRoute: strongwayRoutes, strongwayMatching: strongwayMatching,
                 strongwayProjection: strongwayProjection, strongwayRewards: strongwayRewards, altarProjectionBusy: SqliteBusyRetry.IsBusy,
-                secretShop: secretShop, announcementOnline: online);
+                secretShop: secretShop, announcementOnline: online,
+                partyLoadingTimeout: TimeSpan.FromMilliseconds(options.PartyLoadingTimeoutMilliseconds), partyLoadingClock: clock);
             strongwayProjection.Depart = (context, holds) => ((DungeonHandler)dungeon).DepartStrongway2019Async(context, holds);
             strongwayHandler = new(strongwayMatching, strongwayProjection,
                 new Strongway2019MatchingEntryService(strongwayMatching, parties, repository, repository, clock),

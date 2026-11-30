@@ -73,6 +73,8 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --launcher-session <标识>  启动器宿主代次（N 格式 GUID），须与 logical-root 配套
           --logical-root <目录>      启动器宿主的逻辑服务端根目录
           --session-ttl <秒>         认证元数据有效期，默认 300
+          --party-loading-timeout-ms <毫秒>  组队房间加载时限，默认 90000
+          --native-pump-diagnostics <On|Off>  Native 写泵聚合诊断，默认 Off
           --promotion-page <Off|On>  自制累计赠礼页面协议，默认 Off；独立于活动购买开关
           --epic-road-2019 <Off|On>  星河裂缝活动入口和准入，默认 Off
           --epic-road-2019-simulated-drops <Off|On>  本服模拟末房一件95史诗，默认 Off，须同时开启活动
@@ -240,7 +242,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
         int index = 0;
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         while (index < args.Length && args[index] is "--server-ip" or "--listen-ip" or
-            "--channel-port" or "--game-port" or "--native-port" or "--channel-entry-port-base" or "--gm-port" or "--gm-web-port" or "--packet-http-port" or "--session-ttl" or "--log-dir" or "--file-logs" or "--resources-dir" or "--launcher-session" or "--logical-root" or "--display-world-path" or
+            "--channel-port" or "--game-port" or "--native-port" or "--channel-entry-port-base" or "--gm-port" or "--gm-web-port" or "--packet-http-port" or "--session-ttl" or "--party-loading-timeout-ms" or "--native-pump-diagnostics" or "--log-dir" or "--file-logs" or "--resources-dir" or "--launcher-session" or "--logical-root" or "--display-world-path" or
             "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--pvf-path" or "--data-dir" or "--pvf-server-salt" or "--pvf-allow-plaintext")
         {
             string name = args[index++];

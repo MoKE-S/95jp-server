@@ -67,6 +67,14 @@ internal sealed partial class GameSession
     internal bool CanCompletePartyLoading() => owner.Execute(() => Ready && formalDungeon is { } dungeon &&
         (Phase == SessionPhase.Loading || dungeon.Run.HasScriptedReturn));
 
+    internal (DungeonRunIdentity Identity, DungeonMap Map)? PendingPartyLoadingRoom(PartyDungeonInstance instance) => owner.Execute<(DungeonRunIdentity, DungeonMap)?>(() =>
+    {
+        if (!Ready || Phase != SessionPhase.Loading || !ReferenceEquals(PartyDungeon, instance) ||
+            formalDungeon is not { } dungeon || !IsCurrentRaidDungeon(dungeon.Entry)) return null;
+        var snapshot = dungeon.Run.Snapshot;
+        return snapshot.Phase == SinglePlayerDungeonPhase.Loading ? (snapshot.Identity, snapshot.CurrentMap) : null;
+    });
+
     // 英雄ACT可在活怪房间跨图；共享owner先确认每个投影的相同资源证据，不能推进首成员后才发现另一成员拒绝。
     internal bool CanMoveEvildomWarChallengeWithParty(byte x, byte y, byte kind) => owner.Execute(() =>
         formalDungeon is { } dungeon && (dungeon.Entry.DungeonId != EvildomWarChallengeEntryPolicy.DungeonId ||

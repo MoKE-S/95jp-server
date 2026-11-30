@@ -27,6 +27,7 @@ internal sealed partial class PartyDungeonInstance
             PartyDungeonNotice[] notices = [AntonRejoinLoadedNotice(member, current, scene)];
             if (!businessLoading) return notices;
             loaded.Clear();
+            CancelLoadingTimeout();
             return GameSession.ObserveRaidPartyRun(current, Id, notices, observeMap: true);
         }
         return null;

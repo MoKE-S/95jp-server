@@ -60,6 +60,8 @@ internal sealed record ServerOptions
     // 每周地下城信息下发；默认 Slots（就绪后回读配置并下发721/720），Full 另发719，Off 回退旧行为。
     public Game.Adventure.AdventureWeeklyMode AdventureWeekly { get; init; } = Game.Adventure.AdventureWeeklyMode.Slots;
     public int SessionTtlSeconds { get; init; } = 300;
+    public int PartyLoadingTimeoutMilliseconds { get; init; } = 90_000;
+    public bool EnableNativePumpDiagnostics { get; init; }
     // 自制累计赠礼页面协议独立开关，不改变活动购买资格。
     public bool EnablePromotionPage { get; init; }
     // 星河裂缝运行开关；默认关闭，开启后由 Runtime 显式装配活动目录、商店门禁和 10005 状态。
@@ -124,6 +126,8 @@ internal sealed record ServerOptions
                     "--data-dir" => value with { DataDirectory = StoragePath(argument, name) },
                     "--display-world-path" => value with { DisplayWorldPath = StoragePath(argument, name) },
                     "--session-ttl" => value with { SessionTtlSeconds = Number(argument, name) },
+                    "--party-loading-timeout-ms" => value with { PartyLoadingTimeoutMilliseconds = Number(argument, name) },
+                    "--native-pump-diagnostics" => value with { EnableNativePumpDiagnostics = argument switch { "On" => true, "Off" => false, _ => throw new InvalidDataException("--native-pump-diagnostics 必须为 On 或 Off") } },
                     "--battle-pass-start" => value with { BattlePassSeasonStart = BattlePassStart(argument, name) },
                     "--battle-pass-season" => value with { BattlePassSeasonKey = !string.IsNullOrWhiteSpace(argument) && argument == argument.Trim()
                         ? argument : throw new InvalidDataException(name + " 必须为非空且无首尾空白的稳定赛季标识") },
@@ -177,6 +181,8 @@ internal sealed record ServerOptions
             value.ChannelEntryPortBase != 0 && value.ChannelEntryPortBase == value.RechargeWebPort)
             throw new InvalidDataException("Invalid recharge web port configuration");
         // 种子逐条写库并在启动时构造条目快照，必须有上限；0 表示不种子。
+        if (value.PartyLoadingTimeoutMilliseconds is < 1 or > 3_600_000)
+            throw new InvalidDataException("--party-loading-timeout-ms 必须在 1..3600000 之间");
         if (value.AuctionSeedCount > 10_000)
             throw new InvalidDataException("--auction-seed 必须在 0..10000 之间");
         try

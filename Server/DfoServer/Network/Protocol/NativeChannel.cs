@@ -83,7 +83,8 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
                 }
                 migrated = true;
             }
-            var value = new NativeLease(entry, connection, () => Disconnect(connection), log);
+            var value = new NativeLease(entry, connection, () => Disconnect(connection), log,
+                options.EnableNativePumpDiagnostics, timeProvider);
             previous = Interlocked.Exchange(ref entry.Current, value);
             return value;
         });
@@ -176,12 +177,13 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
         public NativeStateObservation StateObservations { get; } = new();
         internal int PeerConnectionQueued;
         public Registration Entry { get; }
-        public NativeLease(Registration entry, ConnectionContext connection, Action disconnect, ServerLog? log = null)
+        public NativeLease(Registration entry, ConnectionContext connection, Action disconnect, ServerLog? log = null,
+            bool enableDiagnostics = false, TimeProvider? clock = null)
         {
             Entry = entry;
             this.disconnect = disconnect;
             this.connection = connection;
-            sender = new(connection, entry.Context.Stop, disconnect, log);
+            sender = new(connection, entry.Context.Stop, disconnect, log, enableDiagnostics, clock);
         }
         internal IPAddress Peer => connection.Peer;
         internal bool IsAlive => !connection.Stop.IsCancellationRequested && !Context.Stop.IsCancellationRequested;

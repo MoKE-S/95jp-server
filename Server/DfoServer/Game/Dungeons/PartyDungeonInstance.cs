@@ -117,6 +117,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
             if (!members.Any(row => row.Actor == member.Actor && row.Slot == member.Slot))
                 member.Actor.Session.InvalidateNativeScenePublication();
         Volatile.Write(ref members, next);
+        if (next.Length == 0) CancelLoadingTimeout();
     }
     readonly HashSet<ushort> loaded = [];
     readonly HashSet<ushort> deaths = [];
@@ -313,6 +314,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
             return rejoining ? AntonRejoinLoadedNotice(m, current, scene) : new PartyDungeonNotice(PartyDungeonNoticeKind.Loaded, m, current, scene);
         }).ToArray();
         loaded.Clear();
+        CancelLoadingTimeout();
         // 震颤等终点在全员完成加载后才生成ClearFact，不能只在死亡请求路径登记团本贡献。
         var completed = notices.ToList();
         if (notices.Any(notice => notice.Scene is { Entry.RaidEntry: not null, Snapshot.Phase: SinglePlayerDungeonPhase.Settlement }))
@@ -336,8 +338,12 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         var notices = current.Select(m => new PartyDungeonNotice(PartyDungeonNoticeKind.Move, m, current,
             ReferenceEquals(m.Actor.Session, reporter) ? first : m.Actor.Session.MoveFormalDungeon(x, y, kind, helperForced) ??
                 throw new InvalidOperationException("共享房间推进的角色投影不一致"))).ToArray();
-        loaded.Clear();
-        if (!first.NavigationReplay) SetStoryRoom(null);
+        if (!first.NavigationReplay)
+        {
+            loaded.Clear();
+            CancelLoadingTimeout();
+            SetStoryRoom(null);
+        }
         return notices;
     });
 
@@ -629,6 +635,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
                 storyResumes[leaving.Slot] |= storyPaused[leaving.Slot];
                 storyPaused[leaving.Slot] = 0;
                 settlementReports[leaving.Slot] = null;
+                loaded.Remove(removed);
             }
             SetMembers(members.Where(m => !ReferenceEquals(m.Actor.Session, session)).ToArray());
             session.RemovePartyDungeon(this);

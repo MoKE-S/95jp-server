@@ -96,6 +96,13 @@ internal sealed partial class DungeonHandler
 
     async Task PublishPartyNoticeAsync(GameConnectionContext context, PartyDungeonNotice notice)
     {
+        if (partyLoadingTimeout is { } timeout && notice.Kind is PartyDungeonNoticeKind.Entry or PartyDungeonNoticeKind.Move &&
+            notice.Scene is { NavigationReplay: false } loading && context.Session.PartyDungeon is { } instance)
+        {
+            instance.ArmLoadingTimeout(notice.Recipient, loading, timeout, partyLoadingClock ?? TimeProvider.System,
+                (generation, map, disconnected, error) => log.Write(error is null ? "party_loading_timeout" : "party_loading_timeout_failed",
+                    new { Instance = instance.Id, Generation = generation, Map = map, Disconnected = disconnected, ErrorType = error }));
+        }
         if (notice.Kind == PartyDungeonNoticeKind.FiendwarTitles)
         {
             if (titles is null || titleProjection is null || inventoryProjection is null) return;
