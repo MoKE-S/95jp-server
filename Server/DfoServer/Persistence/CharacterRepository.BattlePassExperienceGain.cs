@@ -1,4 +1,5 @@
 using System.Data.Common;
+
 using DfoServer.Game.BattlePass;
 using Microsoft.Data.Sqlite;
 
@@ -7,23 +8,41 @@ namespace DfoServer.Persistence;
 internal sealed partial class CharacterRepository
 {
     void ApplyBattlePassExperienceGain(DbConnection db, DbTransaction tx, string account,
-        string domain, string identity, ulong gainedExperience, DateTimeOffset? sampledAt = null)
+        string domain, string identity, ulong gainedExperience, DateTimeOffset? sampledAt = null,
+        MariaGrowthBatchState? batchState = null)
     {
         if (battlePassMissionPolicy is not { } policy || gainedExperience == 0) return;
         var at = sampledAt ?? battlePassClock.GetUtcNow();
-        if (ActiveBattlePassMissions(db, tx, policy, at).IsEmpty) return;
+        var active = batchState?.ActiveBattlePassMissions(policy, at) ?? ActiveBattlePassMissions(db, tx, policy, at);
+        if (active.IsEmpty) return;
+        string source = BattlePassExperienceGainSource.SourceKey(domain, identity);
+        if (batchState is not null)
+        {
+            batchState.EnsureBattlePassSeason();
+            var before = batchState.ReadBattlePassMissionState(policy, at)!;
+            var eligible = before.Slots
+                .Where(row => BattlePassExperienceGainSource.Matches(row.Instance.Key.Category, row.Instance.Definition))
+                .ToArray();
+            if (eligible.Length == 0) return;
+            batchState.RecordBattlePassSource("character_experience_gain", source, at);
+            foreach (var slot in eligible.Where(row => !row.Completed && row.Count < row.Instance.Definition.RequiredCount))
+            {
+                ulong capped = Math.Min((ulong)slot.Instance.Definition.RequiredCount, (ulong)slot.Count + gainedExperience);
+                batchState.AddBattlePassProgress(slot, checked((int)capped));
+            }
+            return;
+        }
         using var command = db.CreateCommand();
         command.Transaction = tx;
         DirectoryBind(command, "@account", DirectoryText(db, account));
         DirectoryBind(command, "@season", policy.SeasonKey);
         command.CommandText = (db is SqliteConnection ? "INSERT INTO account_battle_pass_seasons(account,season_key) VALUES(@account,@season) ON CONFLICT(account,season_key) DO NOTHING" : "INSERT INTO account_battle_pass_seasons(account,season_key) SELECT @account,@season WHERE NOT EXISTS(SELECT 1 FROM account_battle_pass_seasons WHERE account=@account AND season_key=@season)");
         command.ExecuteNonQuery();
-        var before = ReadBattlePassMissionState(db, tx, account, policy, at);
-        var eligible = before.Slots
+        var beforeState = ReadBattlePassMissionState(db, tx, account, policy, at);
+        var eligibleState = beforeState.Slots
             .Where(row => BattlePassExperienceGainSource.Matches(row.Instance.Key.Category, row.Instance.Definition))
             .ToArray();
-        if (eligible.Length == 0) return;
-        string source = BattlePassExperienceGainSource.SourceKey(domain, identity);
+        if (eligibleState.Length == 0) return;
         command.CommandText = (db is SqliteConnection ? """
             INSERT INTO account_battle_pass_source_events(account,source_kind,source_id,season_key,occurred_at)
             VALUES(@account,'character_experience_gain',@source,@season,@at)
@@ -33,7 +52,7 @@ internal sealed partial class CharacterRepository
         DirectoryBind(command, "@at", at.ToUnixTimeSeconds());
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("角色经验战令来源已提交，不能重复累计");
         int changed = 0;
-        foreach (var slot in eligible.Where(row => !row.Completed && row.Count < row.Instance.Definition.RequiredCount))
+        foreach (var slot in eligibleState.Where(row => !row.Completed && row.Count < row.Instance.Definition.RequiredCount))
         {
             ulong capped = Math.Min((ulong)slot.Instance.Definition.RequiredCount, (ulong)slot.Count + gainedExperience);
             using var update = db.CreateCommand();
@@ -56,8 +75,8 @@ internal sealed partial class CharacterRepository
         }
         if (changed == 0) return;
         command.CommandText = "UPDATE account_battle_pass_seasons SET revision=@next WHERE account=@account AND season_key=@season AND revision=@before";
-        DirectoryBind(command, "@next", checked(before.Season.Revision + 1));
-        DirectoryBind(command, "@before", before.Season.Revision);
+        DirectoryBind(command, "@next", checked(beforeState.Season.Revision + 1));
+        DirectoryBind(command, "@before", beforeState.Season.Revision);
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("角色经验战令赛季版本在同事务内变化");
     }
 }

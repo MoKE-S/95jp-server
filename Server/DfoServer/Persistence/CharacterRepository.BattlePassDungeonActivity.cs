@@ -8,20 +8,32 @@ namespace DfoServer.Persistence;
 internal sealed partial class CharacterRepository
 {
     void ApplyBattlePassDungeonDeath(DbConnection db, DbTransaction tx, string account,
-        SinglePlayerDungeonRun run, PreparedDungeonDeath prepared)
+        SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, MariaGrowthBatchState? batchState = null)
     {
         if(prepared.BattlePassActivity is not {} fact || battlePassMissionPolicy is not {} policy ||
             policy.Active(fact.Clock.GetUtcNow()).IsEmpty) return;
         if(!fact.MatchesDeath(run,prepared)) throw new InvalidDataException("战令死亡来源与原权威准备不一致");
-        ApplyBattlePassDungeonActivity(db,tx,account,fact);
+        ApplyBattlePassDungeonActivity(db,tx,account,fact,batchState);
     }
 
-    void ApplyBattlePassDungeonActivity(DbConnection db, DbTransaction tx, string account, BattlePassDungeonActivity? fact)
+    void ApplyBattlePassDungeonActivity(DbConnection db, DbTransaction tx, string account,
+        BattlePassDungeonActivity? fact, MariaGrowthBatchState? batchState = null)
     {
         if(battlePassMissionPolicy is not {} policy || fact is null) return;
         var at=fact.Clock.GetUtcNow();
-        if(ActiveBattlePassMissions(db, tx, policy, at).IsEmpty) return;
+        if((batchState?.ActiveBattlePassMissions(policy, at) ?? ActiveBattlePassMissions(db, tx, policy, at)).IsEmpty) return;
         if(at<fact.PlannedAt || fact.Amount<=0) throw new InvalidDataException("战令副本来源时刻或实际增量无效");
+        if(batchState is not null)
+        {
+            batchState.EnsureBattlePassSeason();
+            var batchBefore=batchState.ReadBattlePassMissionState(policy,at)!;
+            var batchEligible=batchBefore.Slots.Where(row=>fact.MatchesMission(row.Instance.Key.Category,row.Instance.Definition)).ToArray();
+            if(batchEligible.Length==0)return;
+            batchState.RecordBattlePassSource(fact.SourceKind,fact.SourceId,at);
+            foreach(var slot in batchEligible.Where(row=>!row.Completed && row.Count<row.Instance.Definition.RequiredCount))
+                batchState.AddBattlePassProgress(slot,(int)Math.Min(slot.Instance.Definition.RequiredCount,(long)slot.Count+fact.Amount));
+            return;
+        }
         using var command=db.CreateCommand();command.Transaction=tx;
         DirectoryBind(command, "@account", DirectoryText(db, account));DirectoryBind(command, "@season",policy.SeasonKey);
         command.CommandText=(db is SqliteConnection ? "INSERT INTO account_battle_pass_seasons(account,season_key) VALUES(@account,@season) ON CONFLICT(account,season_key) DO NOTHING" : "INSERT INTO account_battle_pass_seasons(account,season_key) SELECT @account,@season WHERE NOT EXISTS(SELECT 1 FROM account_battle_pass_seasons WHERE account=@account AND season_key=@season)");

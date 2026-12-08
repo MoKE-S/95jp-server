@@ -71,11 +71,21 @@ internal static partial class BattlePassMissionTests
     }
 
     internal static BattlePassCatalog Catalog(int weeklyGroups = 15, bool dailyLogin = false, bool completion = false, bool shopVisit = false, bool disjoint = false, bool repair = false,
-        bool progressionStorage = false)
+        bool progressionStorage = false, bool growthHot = false)
     {
         var source = new List<object> { "[ui path]", "UI/MissionCoreFixture.xui" };
         for (int id = 1; id <= 70; id++)
         {
+            if (growthHot && id is (1 or 14 or 27 or 28 or 52))
+            {
+                (int count, int xp, int type) = id switch
+                {
+                    1 => (10, 100, 1), 14 => (3_000_000, 100, 14), 27 => (10_000_000, 1000, 14),
+                    28 => (1, 1000, 26), _ => (2_000_000_000, 1600, 14)
+                };
+                source.AddRange(new object[] { "[mission]", id, count, xp, type, "成长批量夹具", -1, "[/mission]" });
+                continue;
+            }
             if (repair && id is (19 or 47))
             {
                 source.AddRange(new object[] { "[mission]", id, id == 19 ? 1 : 3, id == 19 ? 100 : 1000, 18, "修理存储夹具", -1, "[/mission]" });
@@ -94,7 +104,7 @@ internal static partial class BattlePassMissionTests
                 complete ? "累积完成日周任务" : dailyLogin && id is (43 or 56) ? "每日登录游戏" : id is 12 or 38 ? "派遣冒险团远征队" : "合成任务夹具", complete ? id - 54 : -1, "[/mission]" });
         }
         source.Add("[daily mission]");
-        for (int day = 0; day < 100; day++) source.AddRange(progressionStorage ? new object[] { 11, 12, 3, 4 } : day switch
+        for (int day = 0; day < 100; day++) source.AddRange(growthHot ? new object[] { 1, 14, 3, 4 } : progressionStorage ? new object[] { 11, 12, 3, 4 } : day switch
         {
             14 => new object[] { 1, 2, 3, 12 },
             58 => shopVisit ? new object[] { 1, 11, 3, 4 } : new object[] { 1, 12, 3, 4 },
@@ -103,7 +113,7 @@ internal static partial class BattlePassMissionTests
             _ => repair ? new object[] { 19, 2, 3, 4 } : disjoint ? new object[] { 1, 18, 3, 4 } : new object[] { 1, 2, 3, 4 }
         });
         source.AddRange(new object[] { "[/daily mission]", "[weekly mission]" });
-        for (int week = 0; week < weeklyGroups; week++) source.AddRange(progressionStorage ? new object[] { 38, 43, 39, 28 } : repair ? new object[] { 25, 26, 47, 28 } : dailyLogin ? new object[] { 25, 26, 43, 28 } : week == 8 ?
+        for (int week = 0; week < weeklyGroups; week++) source.AddRange(growthHot ? new object[] { 25, 26, 27, 28 } : progressionStorage ? new object[] { 38, 43, 39, 28 } : repair ? new object[] { 25, 26, 47, 28 } : dailyLogin ? new object[] { 25, 26, 43, 28 } : week == 8 ?
             new object[] { 25, 26, 38, 28 } : disjoint ? new object[] { 25, 26, 42, 28 } : new object[] { 25, 26, 27, 28 });
         source.AddRange(new object[] { "[/weekly mission]", "[season mission]" });
         source.AddRange(Enumerable.Range(51, 18).Cast<object>());

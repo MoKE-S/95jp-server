@@ -9,13 +9,24 @@ namespace DfoServer.Persistence;
 internal sealed partial class CharacterRepository
 {
     void ApplyBattlePassBraveCrystalAcquisition(DbConnection db, DbTransaction tx, string account,
-        AdventureCreditPlan plan, AdventureCreditSource source, AdventureCatalog catalog)
+        AdventureCreditPlan plan, AdventureCreditSource source, AdventureCatalog catalog, MariaGrowthBatchState? batchState = null)
     {
         if (battlePassMissionPolicy is not { } policy) return;
         uint acquired = BattlePassBraveCrystalSource.Acquired(plan, source, catalog);
         if (acquired == 0) return;
         var now = BattlePassBraveCrystalSource.OccurredAt(plan);
-        if (!ActiveBattlePassMissions(db, tx, policy, now).Any(row => BattlePassBraveCrystalSource.Matches(row.Key.Category, row.Definition))) return;
+        if (!(batchState?.ActiveBattlePassMissions(policy, now) ?? ActiveBattlePassMissions(db, tx, policy, now)).Any(row => BattlePassBraveCrystalSource.Matches(row.Key.Category, row.Definition))) return;
+        if (batchState is not null)
+        {
+            var batchBefore = batchState.ReadBattlePassMissionState(policy, now)!;
+            var eligible = batchBefore.Slots.Where(row => BattlePassBraveCrystalSource.Matches(row.Instance.Key.Category, row.Instance.Definition)).ToArray();
+            if (eligible.Length == 0) return;
+            batchState.RecordBattlePassSource(BattlePassBraveCrystalSource.SourceKind,
+                BattlePassBraveCrystalSource.SourceId(plan.Before.Revision), now);
+            foreach (var slot in eligible.Where(row => !row.Completed && row.Count < row.Instance.Definition.RequiredCount))
+                batchState.AddBattlePassProgress(slot, BattlePassBraveCrystalSource.NextCount(slot.Instance.Definition, slot.Count, acquired));
+            return;
+        }
         using var command = db.CreateCommand(); command.Transaction = tx;
         DirectoryBind(command, "@account", DirectoryText(db, account)); DirectoryBind(command, "@season", policy.SeasonKey);
         command.CommandText = (db is SqliteConnection ? "INSERT INTO account_battle_pass_seasons(account,season_key) VALUES(@account,@season) ON CONFLICT(account,season_key) DO NOTHING" : "INSERT INTO account_battle_pass_seasons(account,season_key) SELECT @account,@season WHERE NOT EXISTS(SELECT 1 FROM account_battle_pass_seasons WHERE account=@account AND season_key=@season)");

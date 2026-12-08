@@ -58,7 +58,7 @@ internal static partial class SqlBatchStorageTests
         return Task.CompletedTask;
     }
 
-    static void CreateMaria(MySqlConnectionStringBuilder settings, ref bool created)
+    internal static void CreateMaria(MySqlConnectionStringBuilder settings, ref bool created)
     {
         var admin = new MySqlConnectionStringBuilder(settings.ConnectionString) { Database = "" };
         using var db = new MySqlConnection(admin.ConnectionString); db.Open();

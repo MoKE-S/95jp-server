@@ -522,11 +522,11 @@ internal static partial class DungeonGrowthRepositoryTests
     }
 
     internal static (SinglePlayerDungeonRun Run, FixtureAuthority Authority) CreateRun(Character character,
-        float experienceWeight = 1, bool disableExperience = false, ushort firstMonsterKey = 20)
+        float experienceWeight = 1, bool disableExperience = false, ushort firstMonsterKey = 20, bool ordinary = false)
     {
         var map = new DungeonMap("boss", new(0, 0), 76126, "map/growth-fixture.map");
         var maze = new DungeonMaze(0, 1, 1, "fixture-only", [map.Position], [map.Position], [map], []);
-        var entry = new DungeonEntryPlan(character.Id, character.Revision, 3, 3145, 0, 0, maze, map, map)
+        var entry = new DungeonEntryPlan(character.Id, character.Revision, 3, ordinary ? (ushort)0 : (ushort)3145, ordinary ? byte.MaxValue : (byte)0, 0, maze, map, map)
         { QuestAcceptances = character.ActiveMainQuests.ToImmutableArray(), ExperienceWeight = experienceWeight,
             DisableMonsterAndClearExperience = disableExperience };
         var sources = new ushort[] { firstMonsterKey, checked((ushort)(firstMonsterKey + 1)) }.Select(_ => new DungeonRoomMonster(1,
@@ -535,8 +535,8 @@ internal static partial class DungeonGrowthRepositoryTests
         var plan = new DungeonMonsterPlan(room, Array.AsReadOnly(sources.Select((source, index) =>
             new DungeonPlannedMonster(index, checked((ushort)(firstMonsterKey + index)), 1, 3, source)).ToArray()));
         var authority = new FixtureAuthority();
-        if (!SinglePlayerDungeonRun.TryCreate(entry, 1, 1, new([plan], []), authority, out var run, out _))
-            throw new InvalidOperationException("成长fixture实例未建立");
+        if (!SinglePlayerDungeonRun.TryCreate(entry, 1, 1, new([plan], []), authority, out var run, out var reason))
+            throw new InvalidOperationException("成长fixture实例未建立: " + reason);
         run!.CompleteLoading(run.Snapshot.Identity, Guid.NewGuid());
         return (run, authority);
     }

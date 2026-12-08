@@ -11,7 +11,8 @@ internal sealed partial class CharacterRepository
     public void SwapSlots(AccountOwners.Lease owner, ushort slotA, ushort slotB) => owner.Execute(() =>
     {
         if (slotA == slotB) return true;
-        using var db = database.Open();
+        // 满槽交换会临时修改会话约束；连接不回业务池。
+        using var db = database.OpenIsolated();
         using var write = database.BeginWrite(db, "CharacterRepository.SwapSlots");
         using var transaction = write.Transaction;
         using var command = db.CreateCommand();

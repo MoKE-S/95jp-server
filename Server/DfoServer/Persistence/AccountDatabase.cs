@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
 using System.Security.Cryptography;
@@ -11,6 +12,7 @@ namespace DfoServer.Persistence;
 internal abstract class AccountDatabase
 {
     internal abstract DbConnection Open();
+    internal virtual DbConnection OpenIsolated() => Open();
     internal abstract AccountWriteLease BeginWrite(DbConnection connection, string action);
     internal AccountWriteLease BeginWrite(DbConnection connection, string action, bool deferred)
     {
@@ -66,6 +68,8 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
     readonly string connectionString;
     readonly string writerLeaseConnectionString;
     readonly bool boundedAccountKeys;
+    readonly MySqlDataSource businessDataSource;
+    static readonly ConcurrentDictionary<string, MySqlDataSource> businessDataSources = new(StringComparer.Ordinal);
     readonly bool runtime;
     string? runtimeWriterToken;
     internal string Schema { get; }
@@ -80,6 +84,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
     {
         this.runtime = runtime;
         (connectionString, writerLeaseConnectionString) = CreateConnectionStrings(selectedConnectionString);
+        businessDataSource = businessDataSources.GetOrAdd(connectionString, CreateBusinessDataSource);
         Schema = new MySqlConnectionStringBuilder(connectionString).Database;
         using var db = Open();
         using var metadata = db.CreateCommand();
@@ -138,7 +143,8 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         {
             var settings = new MySqlConnectionStringBuilder(selectedConnectionString)
             {
-                Pooling = true, MinimumPoolSize = 0, MaximumPoolSize = 32, ConnectionReset = true, ConnectionIdleTimeout = 60,
+                // 普通借用不改会话变量；需要改变量的入口使用独立物理连接。
+                Pooling = true, MinimumPoolSize = 0, MaximumPoolSize = 32, ConnectionReset = false, ConnectionIdleTimeout = 60,
                 AllowLoadLocalInfile = false, AllowUserVariables = false, UseAffectedRows = false,
                 AutoEnlist = false, ConnectionTimeout = 5, DefaultCommandTimeout = 5
             };
@@ -185,7 +191,24 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         if (command.ExecuteScalar() is not "InnoDB") throw new InvalidDataException("MariaDB account transactional engine differs");
     }
 
-    internal override DbConnection Open() => Open(connectionString);
+    internal override DbConnection Open()
+    {
+        try { return businessDataSource.OpenConnection(); }
+        catch (MySqlException error)
+        { throw new InvalidDataException("MariaDB account connection failed, provider code " + error.Number); }
+    }
+
+    internal override DbConnection OpenIsolated() => Open(writerLeaseConnectionString);
+
+    static MySqlDataSource CreateBusinessDataSource(string selectedConnectionString) =>
+        new MySqlDataSourceBuilder(selectedConnectionString).UseConnectionOpenedCallback(async (context, cancellationToken) =>
+        {
+            if ((context.Conditions & (MySqlConnectionOpenedConditions.New | MySqlConnectionOpenedConditions.Reset)) == 0)
+                return;
+            await using var settings = context.Connection.CreateCommand();
+            settings.CommandText = "SET SESSION sql_mode='STRICT_ALL_TABLES,NO_AUTO_VALUE_ON_ZERO,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION'";
+            await settings.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        }).Build();
 
     static MySqlConnection Open(string connectionString)
     {
@@ -213,15 +236,20 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         {
             if (runtime)
             {
-                // 共享行锁持有到业务事务结束。接管者须先经过同一行的排他锁。
-                RequireRuntimeFence(connection, transaction, exclusive: false);
-                using var check = connection.CreateCommand();
-                check.Transaction = transaction;
-                check.CommandText = "SELECT IS_USED_LOCK(@name)=IS_USED_LOCK(@token)";
-                Bind(check, "@name", RuntimeWriterLockName(Schema));
+                // 两项身份校验在一个批量往返中完成；共享行锁一直持有到业务事务结束。
                 string? token = Volatile.Read(ref runtimeWriterToken);
-                if (token is not null) Bind(check, "@token", token);
-                if (token is null || check.ExecuteScalar() is not { } actual || actual is DBNull || Convert.ToInt32(actual) != 1)
+                if (token is null) throw new InvalidOperationException("MariaDB运行实例已失去writer锁，请停止旧实例后重启");
+                using var batch = new MySqlBatch((MySqlConnection)connection, (MySqlTransaction)transaction);
+                batch.BatchCommands.Add(new MySqlBatchCommand(
+                    "SELECT id FROM __r95_runtime_writer WHERE id=1 LOCK IN SHARE MODE"));
+                var lockCheck = new MySqlBatchCommand("SELECT IS_USED_LOCK(@name)=IS_USED_LOCK(@token)");
+                lockCheck.Parameters.Add(new MySqlParameter("@name", RuntimeWriterLockName(Schema)));
+                lockCheck.Parameters.Add(new MySqlParameter("@token", token));
+                batch.BatchCommands.Add(lockCheck);
+                using var reader = batch.ExecuteReader();
+                if (!reader.Read() || Convert.ToInt32(reader.GetValue(0)) != 1)
+                    throw new InvalidDataException("MariaDB运行实例锁行缺失");
+                if (!reader.NextResult() || !reader.Read() || reader.IsDBNull(0) || Convert.ToInt32(reader.GetValue(0)) != 1)
                     throw new InvalidOperationException("MariaDB运行实例已失去writer锁，请停止旧实例后重启");
             }
             return new(transaction);
@@ -232,7 +260,6 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
             throw;
         }
     }
-
     static void RequireRuntimeFence(DbConnection connection, DbTransaction transaction, bool exclusive)
     {
         using var command = connection.CreateCommand();

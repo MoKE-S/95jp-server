@@ -8,14 +8,25 @@ namespace DfoServer.Persistence;
 internal sealed partial class CharacterRepository
 {
     void ApplyBattlePassHellCosmoCompletion(DbConnection db, DbTransaction tx, string account,
-        SinglePlayerDungeonRun run, PreparedDungeonDeath prepared)
+        SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, MariaGrowthBatchState? batchState = null)
     {
         if (prepared.BattlePassHellCosmoCompletion is not { } fact) return;
         if (!fact.Matches(run, prepared)) throw new InvalidDataException("原深渊完成来源与权威pending不一致");
         if (battlePassMissionPolicy is not { } policy) return;
         var at=fact.Clock.GetUtcNow();
-        if(ActiveBattlePassMissions(db, tx, policy, at).IsEmpty) return;
-        if(at<fact.PlannedAt) throw new InvalidDataException("深渊完成时刻早于原计划");
+        if ((batchState?.ActiveBattlePassMissions(policy, at) ?? ActiveBattlePassMissions(db, tx, policy, at)).IsEmpty) return;
+        if (at<fact.PlannedAt) throw new InvalidDataException("深渊完成时刻早于原计划");
+        if (batchState is not null)
+        {
+            batchState.EnsureBattlePassSeason();
+            var batchBefore=batchState.ReadBattlePassMissionState(policy,at)!;
+            var batchEligible=batchBefore.Slots.Where(row=>fact.MatchesMission(row.Instance.Key.Category,row.Instance.Definition)).ToArray();
+            if(batchEligible.Length==0)return;
+            batchState.RecordBattlePassSource(fact.SourceKind,fact.SourceId,at);
+            foreach(var slot in batchEligible.Where(row=>!row.Completed && row.Count<row.Instance.Definition.RequiredCount))
+                batchState.AddBattlePassProgress(slot,(int)Math.Min(slot.Instance.Definition.RequiredCount,(long)slot.Count+1));
+            return;
+        }
         using var command=db.CreateCommand();command.Transaction=tx;
         DirectoryBind(command, "@account", DirectoryText(db, account));DirectoryBind(command, "@season",policy.SeasonKey);
         command.CommandText=(db is SqliteConnection ? "INSERT INTO account_battle_pass_seasons(account,season_key) VALUES(@account,@season) ON CONFLICT(account,season_key) DO NOTHING" : "INSERT INTO account_battle_pass_seasons(account,season_key) SELECT @account,@season WHERE NOT EXISTS(SELECT 1 FROM account_battle_pass_seasons WHERE account=@account AND season_key=@season)");

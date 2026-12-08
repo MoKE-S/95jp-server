@@ -4,6 +4,7 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Guild;
 using DfoServer.Game.Adventure;
+using DfoServer.Game.BattlePass;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Quests;
 using DfoServer.GameWorld.Characters;
@@ -79,7 +80,7 @@ internal sealed partial class CharacterRepository
     }
 
     sealed record MariaGrowthPreflight(Character? Character, bool Duplicate, uint Gained,
-        uint ProficiencyGained, ExperienceBonuses? Bonuses);
+        uint ProficiencyGained, ExperienceBonuses? Bonuses, MariaGrowthBatchState? BatchState);
 
     static bool RequiresFullDungeonGrowthRead(Character expected, QuestDropPlan? drops,
         DfoServer.GameWorld.Quests.QuestCatalog? quests) => drops is { ReadsInventory: true } || drops?.Inventory.Changed == true ||
@@ -140,6 +141,10 @@ internal sealed partial class CharacterRepository
             ("@joined", reward.Bonuses?.GuildEntitlement?.JoinedAtUnix ?? 0),
             ("@percent", reward.Bonuses?.GuildEntitlement?.Percent ?? 0), ("@now", guildObservedAt)));
 
+        bool readAdventure = AdventureCreditEnabled;
+        var battlePassPolicy = battlePassMissionPolicy;
+        AddMariaGrowthAccountReads(batch, db, owner, expected, readAdventure, battlePassPolicy);
+
         using var reader = batch.ExecuteReader();
         bool duplicate = reader.Read();
         uint gained = 0, proficiencyGained = 0;
@@ -155,7 +160,7 @@ internal sealed partial class CharacterRepository
             gained = checked((uint)(reader.GetInt64(14) - reader.GetInt64(13)));
             proficiencyGained = checked((uint)reader.GetInt64(15));
             reader.Close();
-            return new(null, true, gained, proficiencyGained, reward.Bonuses);
+            return new(null, true, gained, proficiencyGained, reward.Bonuses, null);
         }
         NextGrowthResult(reader);
         if (!reader.Read()) throw new InvalidDataException("角色不存在");
@@ -176,7 +181,7 @@ internal sealed partial class CharacterRepository
         {
             reader.Close();
             return new(Require(db, tx, owner.Account, expected.Name, expected.Inventory), false, 0, 0,
-                RevalidateGuildExperience(db, tx, owner.Account, expected.Id, reward.Bonuses, guildObservedAt));
+                RevalidateGuildExperience(db, tx, owner.Account, expected.Id, reward.Bonuses, guildObservedAt), null);
         }
 
         NextGrowthResult(reader);
@@ -202,6 +207,7 @@ internal sealed partial class CharacterRepository
         ExperienceBonuses? bonuses = reward.Bonuses;
         if (bonuses?.GuildEntitlement is not null && !guildValid)
             bonuses = bonuses with { Parts = bonuses.Parts.Where(part => part.Source != ExperienceBonusSource.Guild).ToImmutableArray() };
+        var batchState = ReadMariaGrowthBatchState(reader, db, owner, expected, readAdventure, battlePassPolicy);
 
         var current = expected with
         {
@@ -214,7 +220,138 @@ internal sealed partial class CharacterRepository
             AccountCompletedQuests = accountCompleted.Completed, AccountQuestDailyClaims = accountCompleted.Daily,
             AccountQuestAnswers = accountCompleted.Answers
         };
-        return new(current, false, 0, 0, bonuses);
+        return new(current, false, 0, 0, bonuses, batchState);
+    }
+
+    static void AddMariaGrowthAccountReads(MySqlBatch batch, MySqlConnection db, AccountOwners.Lease owner,
+        Character expected, bool readAdventure, BattlePassMissionPolicy? battlePassPolicy)
+    {
+        if (readAdventure)
+        {
+            batch.BatchCommands.Add(GrowthReadCommand(
+                "SELECT EXISTS(SELECT 1 FROM account_pvp_private_characters WHERE character_id=@id)", ("@id", expected.Id)));
+            batch.BatchCommands.Add(GrowthReadCommand("""
+                SELECT revision,name,created_date,level,experience,remainder,capsule_experience,brave_experience,points,month,
+                  name_initialized,capsule_week,login_streak_days,last_login_day,opening_experience,excluded_experience
+                FROM account_adventures WHERE account=@account
+                """, ("@account", DirectoryText(db, owner.Account))));
+            batch.BatchCommands.Add(GrowthReadCommand(
+                "SELECT baseline_experience,position_experience FROM character_adventure_credits WHERE character_id=@id AND account=@account",
+                ("@id", expected.Id), ("@account", DirectoryText(db, owner.Account))));
+        }
+
+
+
+        if (battlePassPolicy is not null)
+        {
+            if (battlePassPolicy.EventControlled)
+                batch.BatchCommands.Add(GrowthReadCommand(
+                    "SELECT revision,starts_at,ends_at,override_active FROM server_events WHERE event_id=@id",
+                    ("@id", DfoServer.Game.Events.ServerEventService.BattlePassId)));
+            batch.BatchCommands.Add(GrowthReadCommand("""
+                SELECT total_experience,pass_type,revision FROM account_battle_pass_seasons
+                WHERE account=@account AND season_key=@season
+                """, ("@account", DirectoryText(db, owner.Account)), ("@season", battlePassPolicy.SeasonKey)));
+            batch.BatchCommands.Add(GrowthReadCommand("""
+                SELECT category,period_key,mission_id,current_count FROM account_battle_pass_mission_progress
+                WHERE account=@account AND season_key=@season
+                """, ("@account", DirectoryText(db, owner.Account)), ("@season", battlePassPolicy.SeasonKey)));
+            batch.BatchCommands.Add(GrowthReadCommand("""
+                SELECT category,period_key,mission_id FROM account_battle_pass_mission_claims
+                WHERE account=@account AND season_key=@season
+                """, ("@account", DirectoryText(db, owner.Account)), ("@season", battlePassPolicy.SeasonKey)));
+            batch.BatchCommands.Add(GrowthReadCommand("""
+                SELECT level,track FROM account_battle_pass_claims WHERE account=@account AND season_key=@season
+                """, ("@account", DirectoryText(db, owner.Account)), ("@season", battlePassPolicy.SeasonKey)));
+        }
+    }
+
+    MariaGrowthBatchState? ReadMariaGrowthAccountState(MySqlConnection db, MySqlTransaction tx,
+        AccountOwners.Lease owner, Character expected)
+    {
+        bool readAdventure = AdventureCreditEnabled;
+        var policy = battlePassMissionPolicy;
+        if (!readAdventure && policy is null) return null;
+        using var batch = new MySqlBatch(db, tx);
+        AddMariaGrowthAccountReads(batch, db, owner, expected, readAdventure, policy);
+        using var reader = batch.ExecuteReader();
+        return ReadMariaGrowthBatchState(reader, db, owner, expected, readAdventure, policy, firstResult: true);
+    }
+
+    MariaGrowthBatchState? ReadMariaGrowthBatchState(MySqlDataReader reader, MySqlConnection db,
+        AccountOwners.Lease owner, Character expected, bool readAdventure,
+        BattlePassMissionPolicy? battlePassPolicy, bool firstResult = false)
+    {
+        void Advance()
+        {
+            if (!firstResult) NextGrowthResult(reader);
+            firstResult = false;
+        }
+
+        MariaGrowthAdventureSnapshot? adventure = null;
+        if (readAdventure)
+        {
+            Advance();
+            bool privateCharacter = reader.Read() && reader.GetInt64(0) != 0;
+            Advance();
+            AdventureState? adventureState = null;
+            int storedMonth = 0;
+            if (reader.Read())
+            {
+                byte[] bytes = (byte[])reader[8];
+                var points = ImmutableArray.CreateBuilder<uint>(5);
+                for (int index = 0; index < 5; index++)
+                    points.Add(System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(index * 4, 4)));
+                adventureState = new AdventureState(reader.GetInt64(0), DirectoryName(reader, 1), reader.GetInt32(2),
+                    reader.GetInt32(3), checked((ulong)reader.GetInt64(4)),
+                    decimal.Parse(DirectoryName(reader, 5), System.Globalization.CultureInfo.InvariantCulture),
+                    checked((ulong)reader.GetInt64(6)), checked((ulong)reader.GetInt64(7)), points.ToImmutable(),
+                    reader.GetInt32(9))
+                {
+                    NameInitialized = reader.GetBoolean(10), CapsuleWeek = reader.GetInt32(11),
+                    LoginStreakDays = reader.GetInt32(12), LastLoginDay = reader.GetInt32(13),
+                    OpeningExperience = decimal.Parse(DirectoryName(reader, 14), System.Globalization.CultureInfo.InvariantCulture),
+                    ExcludedExperience = decimal.Parse(DirectoryName(reader, 15), System.Globalization.CultureInfo.InvariantCulture)
+                };
+                storedMonth = adventureState.Month;
+            }
+            Advance();
+            bool creditExists = reader.Read();
+            ulong baseline = creditExists ? checked((ulong)reader.GetInt64(0)) : 0;
+            ulong position = creditExists ? checked((ulong)reader.GetInt64(1)) : 0;
+            adventure = new(privateCharacter, adventureState, storedMonth, creditExists, baseline, position);
+        }
+
+        MariaGrowthBattlePassSnapshot? battlePass = null;
+        if (battlePassPolicy is not null)
+        {
+            var schedule = new DfoServer.Game.Events.ServerEventSchedule(DfoServer.Game.Events.ServerEventService.BattlePassId);
+            if (battlePassPolicy.EventControlled)
+            {
+                Advance();
+                if (reader.Read())
+                    schedule = new(schedule.EventId, reader.GetInt64(0), reader.IsDBNull(1) ? null : reader.GetInt64(1),
+                        reader.IsDBNull(2) ? null : reader.GetInt64(2), reader.IsDBNull(3) ? null : reader.GetInt64(3) != 0);
+            }
+            Advance();
+            bool seasonExists = reader.Read();
+            long totalExperience = seasonExists ? reader.GetInt64(0) : 0;
+            byte passType = seasonExists ? checked((byte)reader.GetInt64(1)) : (byte)0;
+            long revision = seasonExists ? reader.GetInt64(2) : 0;
+            Advance();
+            var progress = new Dictionary<BattlePassMissionKey, long>();
+            while (reader.Read())
+                progress.Add(new(checked((byte)reader.GetInt32(0)), reader.GetInt64(1), reader.GetInt32(2)), reader.GetInt64(3));
+            Advance();
+            var claims = new HashSet<BattlePassMissionKey>();
+            while (reader.Read()) claims.Add(new(checked((byte)reader.GetInt32(0)), reader.GetInt64(1), reader.GetInt32(2)));
+            Advance();
+            var rewardClaims = ImmutableHashSet.CreateBuilder<BattlePassRewardKey>();
+            while (reader.Read()) rewardClaims.Add(new(checked((byte)reader.GetInt64(1)), reader.GetInt32(0)));
+            battlePass = new(schedule, seasonExists, totalExperience, passType, revision, rewardClaims.ToImmutable(), progress, claims);
+        }
+        return adventure is null && battlePass is null ? null : new(owner.Account, DirectoryText(db, owner.Account), expected.Id, adventure,
+            adventureCatalog, growthCatalog, battlePassPolicy, battlePass);
     }
 
     static MySqlBatchCommand GrowthReadCommand(string sql, params (string Name, object Value)[] parameters)

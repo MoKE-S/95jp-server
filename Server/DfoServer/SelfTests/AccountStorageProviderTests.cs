@@ -250,7 +250,7 @@ internal static class AccountStorageProviderTests
             var business = new MySqlConnectionStringBuilder(strings.Business);
             var writer = new MySqlConnectionStringBuilder(strings.WriterLease);
             TestCheck.That(business.Pooling && business.MinimumPoolSize == 0 && business.MaximumPoolSize == 32 &&
-                business.ConnectionReset && business.ConnectionIdleTimeout == 60, "普通MariaDB连接强制使用0..32池、reset及60秒空闲回收");
+                !business.ConnectionReset && business.ConnectionIdleTimeout == 60, "普通MariaDB连接强制使用0..32池、按物理会话初始化及60秒空闲回收");
             TestCheck.That(!writer.Pooling, "writer租约独占非池化连接，释放时物理断连而非归还池");
             foreach (var settings in new[] { business, writer })
             {
@@ -280,15 +280,11 @@ internal static class AccountStorageProviderTests
         using (var first = database.Open())
         {
             var settings = new MySqlConnectionStringBuilder(first.ConnectionString);
-            TestCheck.That(settings.Pooling && settings.MaximumPoolSize == 32 && settings.ConnectionReset && settings.ConnectionIdleTimeout == 60,
+            TestCheck.That(settings.Pooling && settings.MaximumPoolSize == 32 && !settings.ConnectionReset && settings.ConnectionIdleTimeout == 60,
                 "实际Open使用普通业务池配置");
             using var command = first.CreateCommand();
             command.CommandText = "SELECT CONNECTION_ID(),@@SESSION.wait_timeout";
             using (var row = command.ExecuteReader()) { row.Read(); session = row.GetInt64(0); waitTimeout = row.GetInt64(1); }
-            command.CommandText = "SET SESSION wait_timeout=123";
-            command.ExecuteNonQuery();
-            command.CommandText = "SET SESSION sql_mode=''";
-            command.ExecuteNonQuery();
         }
         using var reused = database.Open();
         using var check = reused.CreateCommand();
@@ -297,7 +293,7 @@ internal static class AccountStorageProviderTests
         TestCheck.That(actual.Read() && actual.GetInt64(0) == session, "连续短业务连接复用同一物理会话");
         TestCheck.That(actual.GetInt64(1) == waitTimeout && actual.GetString(2).Split(',').Order().SequenceEqual(
             new[] { "STRICT_ALL_TABLES", "NO_AUTO_VALUE_ON_ZERO", "ERROR_FOR_DIVISION_BY_ZERO", "NO_ENGINE_SUBSTITUTION" }.Order()),
-            "归还再借出重置会话变量并重新应用完整sql_mode");
+            "同一物理会话复用不重复发送sql_mode且保留正确会话状态");
     }
 
     static void RuntimeConfigurationContract()

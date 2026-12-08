@@ -16,7 +16,7 @@ internal sealed partial class CharacterRepository : IImmediateTownSave
         {
             if (database is not SqliteAccountDatabase sqlite)
             {
-                using var connection = database.Open();
+                using var connection = database.OpenIsolated();
                 using (var settings = connection.CreateCommand())
                 {
                     // 本连接不入池；0仅约束这次候战保存的行锁等待，不改变其它业务预算。

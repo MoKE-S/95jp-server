@@ -92,9 +92,12 @@ internal sealed partial class CharacterRepository
     // levelBefore/levelAfter 用于40级门槛：40级前只推进里程，自然升级到40时整段追溯，
     // 直升类跨越40级不追溯历史。
     AdventureCreditPlan? CreditAdventure(DbConnection db, DbTransaction tx, string account, uint characterId,
-        AdventureCreditSource source, ulong amount, ulong effectivePosition, int levelBefore, int levelAfter, DateTimeOffset now)
+        AdventureCreditSource source, ulong amount, ulong effectivePosition, int levelBefore, int levelAfter,
+        DateTimeOffset now, MariaGrowthBatchState? batchState = null)
     {
         if (adventureCatalog is not { } catalog || growthCatalog is null) return null;
+        if (batchState is not null)
+            return batchState.PlanAdventureCredit(source, amount, effectivePosition, levelBefore, levelAfter, now);
         // 专用角色原经验照常提交，但不计入账号冒险团；复用当前事务，不另开写锁。
         using(var identity=db.CreateCommand())
         {
@@ -157,8 +160,19 @@ internal sealed partial class CharacterRepository
 
     // 计入来源走完整进度写入（等级、经验、余数、结晶、胶囊、排除额）；排除来源只写排除额。
     AdventureProgressionCommit? WriteAdventureCredit(DbConnection db, DbTransaction tx, string account,
-        AdventureCreditPlan plan, AdventureCreditSource source, AdventureCatalog catalog)
+        AdventureCreditPlan plan, AdventureCreditSource source, AdventureCatalog catalog,
+        MariaGrowthBatchState? batchState = null)
     {
+        if (batchState is not null)
+        {
+            batchState.RecordAdventureCredit(plan);
+            if (plan.After != plan.Before && source == AdventureCreditSource.Earned)
+                ApplyBattlePassBraveCrystalAcquisition(db, tx, account, plan, source, catalog, batchState);
+            return plan.After == plan.Before ? null : source == AdventureCreditSource.Earned &&
+                (plan.After.Level != plan.Before.Level || plan.After.Experience != plan.Before.Experience ||
+                 plan.After.CapsuleExperience != plan.Before.CapsuleExperience)
+                ? new(plan.After with { Revision = checked(plan.Before.Revision + 1) }, plan.RawOverflow) : null;
+        }
         if (plan.After == plan.Before) return null;
         if (source == AdventureCreditSource.Earned)
         {

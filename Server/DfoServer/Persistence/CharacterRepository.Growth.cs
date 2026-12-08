@@ -249,10 +249,13 @@ internal sealed partial class CharacterRepository
             WriteCanonicalSkills(db, tx, expected.Id, plan.Learning);
         // 副本击杀经验计入冒险团：按角色更新前的有效位置推进里程，满级部分按资源倍率折算。
         AdventureProgressionCommit? adventureCommit = null;
+        var mariaBatchState = mariaPreflight?.BatchState;
+        if (mariaBatchState is null && db is MySqlConnection mariaConnection)
+            mariaBatchState = ReadMariaGrowthAccountState(mariaConnection, (MySqlTransaction)tx, owner, expected);
         if (CreditAdventure(db, tx, owner.Account, expected.Id, AdventureCreditSource.Earned, amount,
                 EffectivePosition(current.Level, current.Learning.Experience), current.Level, plan.TargetLevel,
-                DateTimeOffset.UtcNow) is { } credit)
-            adventureCommit = WriteAdventureCredit(db, tx, owner.Account, credit, AdventureCreditSource.Earned, adventureCatalog!);
+                DateTimeOffset.UtcNow, mariaBatchState) is { } credit)
+            adventureCommit = WriteAdventureCredit(db, tx, owner.Account, credit, AdventureCreditSource.Earned, adventureCatalog!, mariaBatchState);
         // 熟练度与角色经验同源：满级溢出全额、跨过95级入口线只计入口线以上部分。
         // 回执保存这笔经验里真正记入熟练度的额度，重复报告与显示层都按同一有效经验回放。
         bool proficiencyChanged = false;
@@ -270,9 +273,10 @@ internal sealed partial class CharacterRepository
                 proficiencyGained = checked((uint)proficiency.Credited);
             }
         }
+        if (mariaBatchState is not null) ApplyGrowthBattlePass();
         if (mariaDb)
             ExecuteMariaDbGrowthWriteBatch(db, tx, characterUpdateBatch!, owner, expected, prepared, reward, plan,
-                proficiencyBefore, proficiencyChanged ? proficiencyAfter : null, proficiencyGained, committedBonuses);
+                proficiencyBefore, proficiencyChanged ? proficiencyAfter : null, proficiencyGained, committedBonuses, mariaBatchState);
         else
         {
             if (proficiencyChanged) WriteProficiency(db, tx, owner.Account, expected.Id, proficiencyBefore!.Value, proficiencyAfter!.Value);
@@ -298,6 +302,20 @@ internal sealed partial class CharacterRepository
         }
         // 复用本事务实读的角色和库存提交结果，只重读成长及任务实际可变的字段。
         // 不能使用调用方旧expected替代current，也不能发布带临时UID的库存规划。
+        var committedDungeonState = inventoryCharacter.DungeonState;
+        if (proficiencyChanged)
+        {
+            if (mariaDb && committedDungeonState is { } mariaDungeonState && proficiencyAfter is { } mariaProficiencyAfter)
+            {
+                committedDungeonState = mariaDungeonState with
+                {
+                    ProficiencyLevel = mariaProficiencyAfter.Level,
+                    ProficiencyExperience = mariaProficiencyAfter.Experience
+                };
+                committedDungeonState.Validate();
+            }
+            else committedDungeonState = ReadDungeonState(db, expected.Id, tx);
+        }
         var committed = inventoryCharacter with
         {
             Marriage = current.Marriage,
@@ -306,18 +324,12 @@ internal sealed partial class CharacterRepository
             Learning = learningChanged ? ReadLearning(db, expected.Id, tx) : inventoryCharacter.Learning with { Experience = plan.Learning.Experience },
             Skills = skillsChanged ? ReadCharacterSkills(db, expected.Id, tx) : current.Skills,
             SkillSwitchInventory = skillsChanged ? ReadSkillSwitchInventory(db, expected.Id, tx) : inventoryCharacter.SkillSwitchInventory,
-            DungeonState = proficiencyChanged ? ReadDungeonState(db, expected.Id, tx) : inventoryCharacter.DungeonState,
+            DungeonState = committedDungeonState,
             ActiveMainQuests = questConditionsChanged ? ReadActiveMainQuests(db, expected.Id, tx) : inventoryCharacter.ActiveMainQuests
         };
         if (committed.Level != plan.TargetLevel || committed.Revision != plan.Revision + 1 || !SameLearning(committed.Learning, plan.Learning))
             throw new InvalidOperationException("持久成长结果与候选不一致");
-        ApplyBattlePassDungeonDeath(db,tx,owner.Account,run,prepared);
-        ApplyBattlePassHellCosmoCompletion(db, tx, owner.Account, run, prepared);
-        if (!run.Entry.IsPractice && !run.Entry.IsTrainingRoom && !run.Entry.IsTutorial &&
-            !run.Entry.IsClassExperience && !run.Entry.IsQuestReplay && amount > 0)
-            ApplyBattlePassExperienceGain(db, tx, owner.Account, "dungeon_growth",
-                FormattableString.Invariant($"{expected.Id}:{death.EventId:N}"), amount,
-                prepared.BattlePassActivity?.Clock.GetUtcNow());
+        if (mariaBatchState is null) ApplyGrowthBattlePass();
         var directPickupCommit = SaveDirectPickupCommit(db, tx, owner, committed, appliedDirectPickup);
         return new DungeonGrowthCommit(committed, false, checked((uint)plan.GainedExperience), proficiencyGained)
         {
@@ -328,6 +340,17 @@ internal sealed partial class CharacterRepository
             SpecialClearRewardSlots = specialClearReward?.Plan.ChangedSlots ?? [],
             SpecialClearRewardMailOverflow = specialClearReward is { Plan.OverflowItems.IsEmpty: false }
         };
+
+        void ApplyGrowthBattlePass()
+        {
+            ApplyBattlePassDungeonDeath(db,tx,owner.Account,run,prepared,mariaBatchState);
+            ApplyBattlePassHellCosmoCompletion(db, tx, owner.Account, run, prepared, mariaBatchState);
+            if (!run.Entry.IsPractice && !run.Entry.IsTrainingRoom && !run.Entry.IsTutorial &&
+                !run.Entry.IsClassExperience && !run.Entry.IsQuestReplay && amount > 0)
+                ApplyBattlePassExperienceGain(db, tx, owner.Account, "dungeon_growth",
+                    FormattableString.Invariant($"{expected.Id}:{death.EventId:N}"), amount,
+                    prepared.BattlePassActivity?.Clock.GetUtcNow(), mariaBatchState);
+        }
     }
 
     static void WriteDungeonGrowthReceipt(DbConnection db, DbTransaction tx,
@@ -392,11 +415,19 @@ internal sealed partial class CharacterRepository
     static void ExecuteMariaDbGrowthWriteBatch(DbConnection db, DbTransaction tx, MySqlBatchCommand characterUpdate,
         AccountOwners.Lease owner, Character expected, PreparedDungeonDeath prepared,
         DungeonExperienceReward reward, CharacterGrowthPlan plan, ProficiencyProgress? proficiencyBefore,
-        ProficiencyProgress? proficiencyAfter, uint proficiencyGained, ExperienceBonuses? bonuses)
+        ProficiencyProgress? proficiencyAfter, uint proficiencyGained, ExperienceBonuses? bonuses,
+        MariaGrowthBatchState? batchState = null)
     {
         using var receipt = CreateDungeonGrowthReceiptCommand(db, tx, owner, expected, prepared, reward, plan, proficiencyGained);
         using var batch = new MySqlBatch((MySqlConnection)db, (MySqlTransaction)tx);
+        var checks = new List<Action<Func<int>>>();
+        void ExpectOne(string failure) => checks.Add(read =>
+        {
+            if (read() != 1) throw new InvalidOperationException(failure);
+        });
+
         batch.BatchCommands.Add(characterUpdate);
+        ExpectOne("成长revision或账号已变化");
         MySqlBatchCommand? proficiency = null;
         if (proficiencyBefore is { } before && proficiencyAfter is { } after)
         {
@@ -412,9 +443,11 @@ internal sealed partial class CharacterRepository
             AddParameter(proficiency, "@oldLevel", before.Level);
             AddParameter(proficiency, "@oldExperience", checked((long)before.Experience));
             batch.BatchCommands.Add(proficiency);
+            ExpectOne("熟练度状态已变化");
         }
         var receiptBatch = ToMariaBatchCommand(receipt);
         batch.BatchCommands.Add(receiptBatch);
+        ExpectOne("成长回执写入行数异常");
         MySqlBatchCommand? guildReceipt = null;
         if (bonuses?.GuildEntitlement is not null)
         {
@@ -426,7 +459,10 @@ internal sealed partial class CharacterRepository
             AddParameter(guildReceipt, "@event", prepared.Death.EventId.ToString("N"));
             AddParameter(guildReceipt, "@bonuses", System.Text.Json.JsonSerializer.Serialize(bonuses));
             batch.BatchCommands.Add(guildReceipt);
+            ExpectOne("公会经验回执写入行数异常");
         }
+        batchState?.AppendWrites(batch, checks);
+
         using var reader = batch.ExecuteReader();
         int ReadAffected()
         {
@@ -438,12 +474,8 @@ internal sealed partial class CharacterRepository
                     throw new InvalidOperationException("MariaDB成长批量写入结果集不完整");
             }
         }
-        if (ReadAffected() != 1) throw new InvalidOperationException("成长revision或账号已变化");
-        if (proficiency is not null && ReadAffected() != 1) throw new InvalidOperationException("熟练度状态已变化");
-        if (ReadAffected() != 1) throw new InvalidOperationException("成长回执写入行数异常");
-        if (guildReceipt is not null && ReadAffected() != 1) throw new InvalidOperationException("公会经验回执写入行数异常");
+        foreach (var check in checks) check(ReadAffected);
     }
-
     static void AddParameter(MySqlBatchCommand command, string name, object value) =>
         command.Parameters.Add(new MySqlParameter(name, value));
 

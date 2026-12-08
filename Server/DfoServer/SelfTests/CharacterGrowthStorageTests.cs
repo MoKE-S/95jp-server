@@ -19,7 +19,7 @@ using PvfLib;
 
 namespace DfoServer;
 
-internal static class CharacterGrowthStorageTests
+internal static partial class CharacterGrowthStorageTests
 {
     sealed record Fixture(string Purpose, string PvfPath, string? ConnectionString);
 
@@ -39,6 +39,8 @@ internal static class CharacterGrowthStorageTests
             else
             {
                 if (!new MySqlConnectionStringBuilder(fixture.ConnectionString).Database.StartsWith("r95_progress_", StringComparison.Ordinal)) throw new InvalidDataException("Isolated growth schema required");
+                if (Environment.GetEnvironmentVariable("DFO_GROWTH_HOT_FIXTURE") is { } mode)
+                    return MariaGrowthHotFixture(fixture, pvf, growth, mode);
                 database = new MariaDbAccountDatabase(fixture.ConnectionString);
             }
             var quest = QuestEligibilityTests.Quest(100);
