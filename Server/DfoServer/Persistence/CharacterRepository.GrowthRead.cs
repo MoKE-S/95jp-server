@@ -1,7 +1,14 @@
 using System.Data.Common;
+using System.Collections.Immutable;
+using DfoServer.Game.Accounts;
+using DfoServer.Game.Dungeons;
+using DfoServer.Game.Guild;
+using DfoServer.Game.Adventure;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Quests;
+using DfoServer.GameWorld.Characters;
 using Microsoft.Data.Sqlite;
+using MySqlConnector;
 
 namespace DfoServer.Persistence;
 
@@ -69,5 +76,210 @@ internal sealed partial class CharacterRepository
             Guild = ReadGuildMembership(db, expected.Id, tx)
         };
         return ReadQuestProgress(db, current, tx);
+    }
+
+    sealed record MariaGrowthPreflight(Character? Character, bool Duplicate, uint Gained,
+        uint ProficiencyGained, ExperienceBonuses? Bonuses);
+
+    static bool RequiresFullDungeonGrowthRead(Character expected, QuestDropPlan? drops,
+        DfoServer.GameWorld.Quests.QuestCatalog? quests) => drops is { ReadsInventory: true } || drops?.Inventory.Changed == true ||
+        drops is not null && quests is not null && expected.ActiveMainQuests.Any(active =>
+            quests.TryGet(active.QuestId, out var quest) && quest.Condition is "[seeking]" or "[seek n meet npc]");
+
+    MariaGrowthPreflight ReadMariaGrowthPreflight(MySqlConnection db, MySqlTransaction tx,
+        AccountOwners.Lease owner, Character expected, PreparedDungeonDeath prepared,
+        DungeonExperienceReward reward, QuestDropPlan? drops, long guildObservedAt)
+    {
+        var death = prepared.Death;
+        var identity = death.Identity;
+        using var batch = new MySqlBatch(db, tx);
+        batch.BatchCommands.Add(new MySqlBatchCommand("""
+            SELECT account,instance_id,quest_id,task_attempt,epoch,map_id,monster_key,combat_sequence,amount,
+              rule_id,resource_source,monster_id,monster_level,before_experience,after_experience,proficiency_gain
+            FROM character_dungeon_growth_receipts WHERE character_id=@id AND event_id=@event
+            """)
+        {
+            Parameters = { new("@id", expected.Id), new("@event", death.EventId.ToString("N")) }
+        });
+        batch.BatchCommands.Add(GrowthReadCommand("""
+            SELECT c.*,COALESCE(w.revision,0) AS wallet_revision,COALESCE(a.revision,0) AS cargo_revision,
+              COALESCE(e.revision,0) AS epic_revision,COALESCE(a.inventory_items_revision,0) AS account_items_revision
+            FROM characters c LEFT JOIN account_wallets w ON w.account=c.account
+            LEFT JOIN account_cargo a ON a.account=c.account LEFT JOIN account_epic_books e ON e.account=c.account
+            WHERE c.account=@account AND c.__r95_name_key=
+            """ + CharacterDirectorySchema.NameKey("@name"),
+            ("@account", DirectoryText(db, owner.Account)), ("@name", DirectoryText(db, expected.Name))));
+        AddMariaLearningCommands(batch, expected.Id);
+        batch.BatchCommands.Add(GrowthReadCommand("SELECT skill_id,level FROM character_skills WHERE character_id=@id ORDER BY skill_id", ("@id", expected.Id)));
+        batch.BatchCommands.Add(GrowthReadCommand("SELECT slot,quest_id,condition_state,acceptance_id FROM character_active_main_quests WHERE character_id=@id ORDER BY slot", ("@id", expected.Id)));
+        batch.BatchCommands.Add(GrowthReadCommand("""
+            SELECT s.account,s.next_object_key,s.last_attempt,s.capsule_experience,s.proficiency_level,
+              s.proficiency_experience,c.account,s.practice_day,s.practice_used FROM character_dungeon_state s
+            JOIN characters c ON c.id=s.character_id WHERE s.character_id=@id
+            """, ("@id", expected.Id)));
+        batch.BatchCommands.Add(GrowthReadCommand("""
+            SELECT g.guild_id,g.name,g.level,
+                (SELECT count(*) FROM guild_members members WHERE members.guild_id=g.guild_id),
+                c.name,g.notice,g.experience,g.created_at_unix,g.tier,g.guild_crystal,g.master_character_id,m.grade
+            FROM guild_members m JOIN guilds g ON g.guild_id=m.guild_id
+            JOIN characters c ON c.id=g.master_character_id WHERE m.character_id=@id
+            """, ("@id", expected.Id)));
+        batch.BatchCommands.Add(GrowthReadCommand("""
+            SELECT mark,aura_mark,aura_frame FROM guild_appearance
+            WHERE guild_id=(SELECT guild_id FROM guild_members WHERE character_id=@id)
+            """, ("@id", expected.Id)));
+        batch.BatchCommands.Add(GrowthReadCommand("SELECT quest_id,daily_period,answer FROM character_completed_quests WHERE character_id=@id ORDER BY quest_id", ("@id", expected.Id)));
+        batch.BatchCommands.Add(GrowthReadCommand("SELECT q.quest_id,q.daily_period,q.answer FROM account_completed_quests q JOIN characters c ON c.account=q.account WHERE c.id=@id ORDER BY q.quest_id", ("@id", expected.Id)));
+        batch.BatchCommands.Add(GrowthReadCommand("""
+            SELECT 1 FROM guild_members m JOIN characters c ON c.id=m.character_id
+            JOIN guild_benefits b ON b.guild_id=m.guild_id AND b.type=1
+            WHERE m.character_id=@id AND c.account=@account AND m.guild_id=@guild AND m.joined_at_unix=@joined
+              AND b.value>=@percent AND b.expires_unix>@now
+            """, ("@id", expected.Id), ("@account", DirectoryText(db, owner.Account)),
+            ("@guild", reward.Bonuses?.GuildEntitlement?.GuildId ?? 0),
+            ("@joined", reward.Bonuses?.GuildEntitlement?.JoinedAtUnix ?? 0),
+            ("@percent", reward.Bonuses?.GuildEntitlement?.Percent ?? 0), ("@now", guildObservedAt)));
+
+        using var reader = batch.ExecuteReader();
+        bool duplicate = reader.Read();
+        uint gained = 0, proficiencyGained = 0;
+        if (duplicate)
+        {
+            if (DirectoryName(reader, 0) != owner.Account || DirectoryName(reader, 1) != identity.InstanceId.ToString("N") ||
+                reader.GetInt64(2) != identity.QuestId || reader.GetInt64(3) != identity.TaskAttempt || reader.GetInt64(4) != identity.Epoch ||
+                reader.GetInt64(5) != prepared.Result.Snapshot.CurrentMap.Id || reader.GetInt64(6) != death.MonsterKey ||
+                reader.GetInt64(7) != death.CombatSequence || reader.GetInt64(8) != checked((long)reward.Amount) ||
+                DirectoryName(reader, 9) != reward.RuleId || DirectoryName(reader, 10) != reward.ResourceSource ||
+                reader.GetInt64(11) != reward.MonsterId || reader.GetInt64(12) != reward.MonsterLevel)
+                throw new InvalidDataException("同一成长事件ID的来源或奖励被修改");
+            gained = checked((uint)(reader.GetInt64(14) - reader.GetInt64(13)));
+            proficiencyGained = checked((uint)reader.GetInt64(15));
+            reader.Close();
+            return new(null, true, gained, proficiencyGained, reward.Bonuses);
+        }
+        NextGrowthResult(reader);
+        if (!reader.Read()) throw new InvalidDataException("角色不存在");
+        var stored = Read(reader);
+        long Value(string name) => reader.GetInt64(reader.GetOrdinal(name));
+        var inventory = expected.Inventory;
+        bool reload = stored.Id != expected.Id || stored.Revision != expected.Revision ||
+            !CanReuseInventoryItems(inventory, new(InventoryDatabaseIdentity(db), owner.Account, expected.Id,
+                Value("inventory_items_revision"), Value("account_items_revision"))) ||
+            Value("wallet_revision") != inventory.AccountWallet.Revision || Value("cargo_revision") != inventory.AccountCargo.Revision ||
+            Value("epic_revision") != inventory.EpicPieces.Revision || Value("gold") != inventory.Gold ||
+            Value("revive_coins") != inventory.ReviveCoins || Value("win_points") != inventory.WinPoints ||
+            Value("gold_carry_limit") != inventory.GoldCarryLimit || Value("auction_gold_limit") != inventory.AuctionGoldLimit ||
+            Value("inventory_expansion") != inventory.Expansion || Value("avatar_expansion") != inventory.AvatarExpansion ||
+            Value("cargo_capacity") != inventory.CargoCapacity || Value("stamina_until") != inventory.StaminaUntil ||
+            stored.EquipmentSlotFlags != expected.EquipmentSlotFlags;
+        if (reload)
+        {
+            reader.Close();
+            return new(Require(db, tx, owner.Account, expected.Name, expected.Inventory), false, 0, 0,
+                RevalidateGuildExperience(db, tx, owner.Account, expected.Id, reward.Bonuses, guildObservedAt));
+        }
+
+        NextGrowthResult(reader);
+        var learning = ReadMariaLearningResults(reader);
+        NextGrowthResult(reader);
+        var skills = ReadGrowthSkills(reader);
+        NextGrowthResult(reader);
+        var active = ReadGrowthActiveQuests(reader);
+        NextGrowthResult(reader);
+        var dungeon = ReadGrowthDungeonState(reader);
+        NextGrowthResult(reader);
+        var guild = ReadGrowthGuild(reader, expected.Id);
+        NextGrowthResult(reader);
+        var appearance = reader.Read() ? new GuildAppearance(checked((uint)reader.GetInt64(0)),
+            checked((uint)reader.GetInt64(1)), checked((uint)reader.GetInt64(2))) : new GuildAppearance();
+        if (guild is not null) guild = guild with { Appearance = appearance };
+        NextGrowthResult(reader);
+        var completed = ReadGrowthAccountQuestRows(reader);
+        NextGrowthResult(reader);
+        var accountCompleted = ReadGrowthAccountQuestRows(reader);
+        NextGrowthResult(reader);
+        bool guildValid = reader.Read();
+        ExperienceBonuses? bonuses = reward.Bonuses;
+        if (bonuses?.GuildEntitlement is not null && !guildValid)
+            bonuses = bonuses with { Parts = bonuses.Parts.Where(part => part.Source != ExperienceBonusSource.Guild).ToImmutableArray() };
+
+        var current = expected with
+        {
+            Slot = stored.Slot, Name = stored.Name, Position = stored.Position, Return = stored.Return,
+            Job = stored.Job, GrowType = stored.GrowType, Level = stored.Level,
+            AcceptedStoryLevel = stored.AcceptedStoryLevel, QuestCycleDay = stored.QuestCycleDay,
+            Emotion = stored.Emotion, CloneTitleItemId = stored.CloneTitleItemId, BlacklistCount = stored.BlacklistCount,
+            Learning = learning, Skills = skills, ActiveMainQuests = active, DungeonState = dungeon, Guild = guild,
+            CompletedQuests = completed.Completed, QuestDailyClaims = completed.Daily, QuestAnswers = completed.Answers,
+            AccountCompletedQuests = accountCompleted.Completed, AccountQuestDailyClaims = accountCompleted.Daily,
+            AccountQuestAnswers = accountCompleted.Answers
+        };
+        return new(current, false, 0, 0, bonuses);
+    }
+
+    static MySqlBatchCommand GrowthReadCommand(string sql, params (string Name, object Value)[] parameters)
+    {
+        var command = new MySqlBatchCommand(sql);
+        foreach (var (name, value) in parameters) command.Parameters.Add(new MySqlParameter(name, value));
+        return command;
+    }
+
+    static void NextGrowthResult(MySqlDataReader reader)
+    {
+        if (!reader.NextResult()) throw new InvalidDataException("MariaDB成长读取结果集不完整");
+    }
+
+    static CharacterSkill[] ReadGrowthSkills(DbDataReader reader)
+    {
+        var skills = new List<CharacterSkill>();
+        while (reader.Read()) skills.Add(new(checked((ushort)reader.GetInt32(0)), checked((byte)reader.GetInt32(1))));
+        return skills.ToArray();
+    }
+
+    static ActiveMainQuest[] ReadGrowthActiveQuests(DbDataReader reader)
+    {
+        var active = new List<ActiveMainQuest>();
+        while (reader.Read()) active.Add(new(checked((byte)reader.GetInt32(0)), checked((ushort)reader.GetInt32(1)), checked((uint)reader.GetInt64(2)))
+        { AcceptanceId = Guid.ParseExact(DirectoryName(reader, 3), "N") });
+        return active.ToArray();
+    }
+
+    static CharacterDungeonState? ReadGrowthDungeonState(DbDataReader reader)
+    {
+        if (!reader.Read()) return null;
+        if (DirectoryName(reader, 0) != DirectoryName(reader, 6)) throw new InvalidDataException("副本owner账号归属损坏");
+        var state = new CharacterDungeonState(checked((uint)reader.GetInt64(1)), reader.GetInt64(2),
+            checked((uint)reader.GetInt64(3)), checked((uint)reader.GetInt64(4)), checked((ulong)reader.GetInt64(5)))
+        { PracticeDay = reader.GetInt32(7), PracticeUsed = checked((byte)reader.GetInt32(8)) };
+        state.Validate();
+        return state;
+    }
+
+    static GuildMembership? ReadGrowthGuild(DbDataReader reader, ushort characterId)
+    {
+        if (!reader.Read()) return null;
+        return new GuildMembership(checked((uint)reader.GetInt64(0)), DirectoryName(reader, 1), checked((byte)reader.GetInt32(2)),
+            checked((ushort)reader.GetInt32(3)), DirectoryName(reader, 4), DirectoryName(reader, 5),
+            checked((uint)reader.GetInt64(6)), checked((uint)reader.GetInt64(7)))
+        {
+            Tier = checked((byte)reader.GetInt32(8)), Crystals = checked((uint)reader.GetInt64(9)),
+            Grade = GuildRoleRules.NormalizeGrade(characterId, checked((ushort)reader.GetInt32(10)), checked((byte)reader.GetInt32(11)))
+        };
+    }
+
+    static (int[] Completed, ImmutableDictionary<int, int> Daily, ImmutableDictionary<int, byte> Answers)
+        ReadGrowthAccountQuestRows(DbDataReader reader)
+    {
+        var completed = new List<int>();
+        var daily = ImmutableDictionary.CreateBuilder<int, int>();
+        var answers = ImmutableDictionary.CreateBuilder<int, byte>();
+        while (reader.Read())
+        {
+            int id = reader.GetInt32(0), period = reader.GetInt32(1);
+            completed.Add(id);
+            if (period != 0) daily.Add(id, period);
+            if (!reader.IsDBNull(2)) answers.Add(id, checked((byte)reader.GetInt32(2)));
+        }
+        return (completed.ToArray(), daily.ToImmutable(), answers.ToImmutable());
     }
 }

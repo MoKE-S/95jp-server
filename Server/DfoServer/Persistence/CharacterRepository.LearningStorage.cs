@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Text.Json;
 using DfoServer.Game.Characters;
 using Microsoft.Data.Sqlite;
+using MySqlConnector;
 
 namespace DfoServer.Persistence;
 
@@ -92,6 +93,9 @@ internal sealed partial class CharacterRepository
 
     internal static CharacterLearningState ReadLearning(DbConnection db, ushort id, DbTransaction? transaction)
     {
+        if (db is MySqlConnection maria)
+            return ReadMariaLearning(maria, transaction as MySqlTransaction, id);
+
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         DirectoryBind(command, "@id", id);
@@ -153,6 +157,106 @@ internal sealed partial class CharacterRepository
         return state;
     }
 
+    static CharacterLearningState ReadMariaLearning(MySqlConnection db, MySqlTransaction? transaction, ushort id)
+    {
+        using var batch = new MySqlBatch(db, transaction);
+        AddMariaLearningCommands(batch, id);
+        using var reader = batch.ExecuteReader();
+        return ReadMariaLearningResults(reader);
+    }
+
+    static void AddMariaLearningCommands(MySqlBatch batch, ushort id)
+    {
+        batch.BatchCommands.Add(ReadCommand("SELECT experience FROM characters WHERE id=@id", id));
+        batch.BatchCommands.Add(ReadCommand("SELECT selected_skill_tree FROM characters WHERE id=@id", id));
+        batch.BatchCommands.Add(ReadCommand("SELECT bonus_sp FROM character_skill_point_sources WHERE character_id=@id", id));
+        batch.BatchCommands.Add(ReadCommand("SELECT bonus_tp FROM character_tp_sources WHERE character_id=@id", id));
+        batch.BatchCommands.Add(ReadCommand("""
+            SELECT e.expires_at,w.premium_contracts FROM characters c
+            LEFT JOIN account_expert_contracts e ON e.account=c.account
+            LEFT JOIN account_wallets w ON w.account=c.account WHERE c.id=@id
+            """, id));
+        batch.BatchCommands.Add(ReadCommand("""
+            SELECT p.context,p.sp,p.tp,b.slot,b.skill_id,b.level,c.`keys`
+            FROM character_skill_points p LEFT JOIN character_skill_bindings b
+            ON b.character_id=p.character_id AND b.context=p.context
+            LEFT JOIN character_skill_commands c ON c.character_id=b.character_id AND c.context=b.context AND c.skill_id=b.skill_id
+            WHERE p.character_id=@id ORDER BY p.context,b.slot
+            """, id));
+        batch.BatchCommands.Add(ReadCommand("SELECT context,root_id,children FROM character_skill_combos WHERE character_id=@id ORDER BY context,root_id", id));
+    }
+
+    static CharacterLearningState ReadMariaLearningResults(MySqlDataReader reader)
+    {
+        ulong experience = checked((ulong)ReadSingleLong(reader, "角色经验"));
+        NextResult(reader);
+        int selectedTree = checked((int)ReadSingleLong(reader, "技能树选择"));
+        NextResult(reader);
+        int? bonus = ReadOptionalInt(reader);
+        NextResult(reader);
+        int? tpBonus = ReadOptionalInt(reader);
+        NextResult(reader);
+        if (!reader.Read()) throw new InvalidDataException("达人契约角色不存在");
+        long expires = ReadEffectiveExpertContractExpiry(reader);
+        NextResult(reader);
+        var balances = new Dictionary<byte, (ushort Sp, ushort Tp, List<LearnedSkill> Skills)>();
+        while (reader.Read())
+        {
+            byte context = checked((byte)reader.GetInt32(0));
+            ushort sp = checked((ushort)reader.GetInt32(1));
+            ushort tp = checked((ushort)reader.GetInt32(2));
+            if (!balances.TryGetValue(context, out var tree))
+            {
+                tree = (sp, tp, []);
+                balances.Add(context, tree);
+            }
+            if (!reader.IsDBNull(3))
+                tree.Skills.Add(new(checked((byte)reader.GetInt32(3)), checked((ushort)reader.GetInt32(4)), checked((byte)reader.GetInt32(5)))
+                { Command = reader.IsDBNull(6) ? "" : Convert.ToHexString((byte[])reader[6]) });
+        }
+        NextResult(reader);
+        var combos = new Dictionary<byte, List<SkillCombo>>();
+        while (reader.Read())
+        {
+            byte context = checked((byte)reader.GetInt32(0));
+            byte[] bytes = (byte[])reader[2];
+            var children = Enumerable.Range(0, bytes.Length / 2).Select(i => System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(bytes.AsSpan(i * 2))).ToArray();
+            if (!combos.TryGetValue(context, out var list)) combos[context] = list = [];
+            list.Add(new(checked((ushort)reader.GetInt32(1)), Array.AsReadOnly(children)));
+        }
+
+        if (balances.Count == 0 && experience == 0 && !bonus.HasValue && !tpBonus.HasValue && expires == 0 && selectedTree == -1)
+            return CharacterLearningState.Uninitialized;
+        var state = new CharacterLearningState(experience, Array.AsReadOnly(balances.OrderBy(pair => pair.Key)
+            .Select(pair => new CharacterSkillTree(pair.Key, pair.Value.Sp, pair.Value.Tp, pair.Value.Skills.AsReadOnly())
+            {
+                Combos = combos.TryGetValue(pair.Key, out var list) ? Array.AsReadOnly(list
+                    .OrderBy(combo => pair.Value.Skills.Where(skill => skill.Id == combo.Root).Select(skill => (int)skill.Slot)
+                        .DefaultIfEmpty(int.MaxValue).First()).ToArray()) : Array.Empty<SkillCombo>()
+            }).ToArray()))
+        { BonusSp = bonus, BonusTp = tpBonus, ExpertContractExpiresAt = expires, SelectedTree = selectedTree };
+        state.Validate();
+        return state;
+    }
+
+    static MySqlBatchCommand ReadCommand(string sql, ushort id)
+    {
+        var command = new MySqlBatchCommand(sql);
+        command.Parameters.Add(new MySqlParameter("@id", id));
+        return command;
+    }
+
+    static long ReadSingleLong(MySqlDataReader reader, string field) =>
+        reader.Read() && !reader.IsDBNull(0) ? reader.GetInt64(0) : throw new InvalidDataException($"{field}缺失");
+
+    static int? ReadOptionalInt(MySqlDataReader reader) =>
+        reader.Read() && !reader.IsDBNull(0) ? checked((int)reader.GetInt64(0)) : null;
+
+    static void NextResult(MySqlDataReader reader)
+    {
+        if (!reader.NextResult()) throw new InvalidDataException("MariaDB成长读取结果集不完整");
+    }
+
     internal static long ReadEffectiveExpertContractExpiry(DbConnection db, ushort id, DbTransaction? transaction)
     {
         using var command = db.CreateCommand();
@@ -165,6 +269,11 @@ internal sealed partial class CharacterRepository
             """;
         using var reader = command.ExecuteReader();
         if (!reader.Read()) throw new InvalidDataException("达人契约角色不存在");
+        return ReadEffectiveExpertContractExpiry(reader);
+    }
+
+    static long ReadEffectiveExpertContractExpiry(DbDataReader reader)
+    {
         long legacy = reader.IsDBNull(0) ? 0 : reader.GetInt64(0);
         long purchased = 0;
         if (!reader.IsDBNull(1))

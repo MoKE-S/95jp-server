@@ -64,7 +64,7 @@ internal sealed partial class CharacterRepository
     });
 
     // 清图事实与末次死亡经验共用事务；C2S33及诊断状态不能进入此入口。
-    private void SaveOrVerifyQuestClear(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
+    private bool SaveOrVerifyQuestClear(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, Character current, bool verifyOnly)
     {
         var entry = run.Entry;
@@ -96,7 +96,7 @@ internal sealed partial class CharacterRepository
                 saved.Add(acceptance);
             }
         }
-        if (clearIdentity is null) return;
+        if (clearIdentity is null) return false;
         // 接取身份在入场时冻结；资源缺失或玩法未支持不产生完成事实。
         var targets = current.ActiveMainQuests.Where(row => row.ConditionState > 0 && QuestHuntProgress.Bound(row, entry) &&
             quests is not null && quests.TryGet(row.QuestId, out var quest) && QuestCoverage.HasOrdinaryDeclarations(quest) &&
@@ -106,7 +106,7 @@ internal sealed partial class CharacterRepository
              clear is not null && (QuestEligibility.InspectResource(quest).Entry is QuestResourceEntry.Ordinary or QuestResourceEntry.Dialogue or QuestResourceEntry.Creature ||
                     QuestAutoDailyPlan.Supports(quest)) &&
                 QuestDungeonClearProgress.Matches(quest,entry,run) && QuestDungeonClearProgress.ValidScalar(quest,row.ConditionState))).ToArray();
-        if (targets.Length == 0 && saved.Count == 0) return;
+        if (targets.Length == 0 && saved.Count == 0) return false;
         if (!(roomClear is null ? QuestClearEligibility.TryValidate(entry, prepared) : QuestClearEligibility.TryValidateRoom(run,prepared)))
             throw new InvalidDataException("任务清图需要同一正式实例的终点或目标房末次可信死亡事实");
         if (verifyOnly)
@@ -115,7 +115,7 @@ internal sealed partial class CharacterRepository
             if (targets.Any(row => quests!.TryGet(row.QuestId,out var quest) && QuestClearEligibility.IsSingleMap(quest) &&
                 !saved.Contains(row.AcceptanceId)))
                 throw new InvalidDataException("已提交的末次死亡缺少同事务清图账本");
-            return;
+            return false;
         }
         if (saved.Count != 0) throw new InvalidDataException("新死亡不能覆盖已有清图账本");
         DirectoryBind(command, "@instance", clearIdentity.InstanceId.ToString("N"));
@@ -138,6 +138,7 @@ internal sealed partial class CharacterRepository
         DirectoryBind(command, "@slot", 0); DirectoryBind(command, "@quest", 0);
         DirectoryBind(command, "@before", 0L); DirectoryBind(command, "@remaining", 0L);
         DirectoryBind(command, "@acceptance", "");
+        bool changed = false;
         foreach (var target in targets)
         {
             if (QuestDungeonClearProgress.CountOncePerDay(quests!.Get(target.QuestId)))
@@ -165,6 +166,7 @@ internal sealed partial class CharacterRepository
                 WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND condition_state=@before AND acceptance_id=@acceptance
                 """;
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("原任务条件不能原子达成");
+            changed = true;
             if (target.ConditionState != 1) continue;
             command.CommandText = """
                 INSERT INTO character_quest_clear_receipts(character_id,account,acceptance_id,quest_id,quest_slot,event_id,
@@ -174,5 +176,6 @@ internal sealed partial class CharacterRepository
                 """;
             command.ExecuteNonQuery();
         }
+        return changed;
     }
 }

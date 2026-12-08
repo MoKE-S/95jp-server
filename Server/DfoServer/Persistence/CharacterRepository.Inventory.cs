@@ -628,11 +628,12 @@ internal sealed partial class CharacterRepository
             before.NpcFavor == after.NpcFavor && before.StaminaUntil == after.StaminaUntil;
     }
 
-    static void WriteQuestConditions(DbConnection db, DbTransaction transaction, ushort characterId,
+    static bool WriteQuestConditions(DbConnection db, DbTransaction transaction, ushort characterId,
         IReadOnlyList<ActiveMainQuest> before, IReadOnlyList<ActiveMainQuest> after)
     {
         using var command = db.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "UPDATE character_active_main_quests SET condition_state=@scalar WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND acceptance_id=@acceptance AND condition_state=@before";
+        bool changed = false;
         foreach (var row in after)
         {
             var old = before.Single(value => value.AcceptanceId == row.AcceptanceId);
@@ -643,7 +644,9 @@ internal sealed partial class CharacterRepository
             DirectoryBind(command, "@acceptance", row.AcceptanceId.ToString("N"));
             DirectoryBind(command, "@before", (long)old.ConditionState); DirectoryBind(command, "@scalar", (long)row.ConditionState);
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("库存关联任务状态已变化");
+            changed = true;
         }
+        return changed;
     }
 
     static bool SameInventory(InventorySnapshot left, InventoryPlan plan)

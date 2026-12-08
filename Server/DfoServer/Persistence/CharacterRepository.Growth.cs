@@ -7,6 +7,7 @@ using DfoServer.Game.Dungeons;
 using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.Game.Quests;
+using MySqlConnector;
 
 namespace DfoServer.Persistence;
 
@@ -26,9 +27,11 @@ internal sealed partial class CharacterRepository
         using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonGrowth", deferred: true);
         using var tx = write.Transaction;
         var result = CommitDungeonGrowthInTransaction(db, tx, owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth, fiendwarTitle, directPickup, specialClearReward);
-        var itemRead = ReadInventoryItemRevision(db, tx, owner.Account, result.Character.Id);
+        InventoryItemRead? itemRead = !result.Duplicate
+            ? PrepareInventoryItemRead(db, tx, owner.Account, result.Character.Id, result.Character.Inventory, result.Character.Inventory)
+            : null;
         tx.Commit();
-        if (!result.Duplicate) RememberInventoryItems(result.Character.Inventory, itemRead);
+        if (!result.Duplicate && itemRead is not null) RememberInventoryItems(result.Character.Inventory, itemRead);
         if (!run.Entry.IsAltar) CacheDungeonLoot(owner, expected, prepared, loot);
         return result;
     });
@@ -76,17 +79,29 @@ internal sealed partial class CharacterRepository
         var identity = death.Identity;
         using var command = db.CreateCommand();
         command.Transaction = tx;
-        DirectoryBind(command, "@id", expected.Id);
-        DirectoryBind(command, "@event", death.EventId.ToString("N"));
-        command.CommandText = """
-            SELECT account,instance_id,quest_id,task_attempt,epoch,map_id,monster_key,combat_sequence,amount,
-              rule_id,resource_source,monster_id,monster_level,before_experience,after_experience,proficiency_gain
-            FROM character_dungeon_growth_receipts WHERE character_id=@id AND event_id=@event
-            """;
-        bool duplicate;
+        MariaGrowthPreflight? mariaPreflight = null;
+        if (db is MySqlConnection maria && equipmentGrowth is null && specialClearReward is null &&
+            !RequiresFullDungeonGrowthRead(expected, questDrops, quests))
+            mariaPreflight = ReadMariaGrowthPreflight(maria, (MySqlTransaction)tx, owner, expected, prepared, reward,
+                questDrops, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+
+        bool duplicate = mariaPreflight?.Duplicate ?? false;
         uint gained = 0, proficiencyGained = 0;
-        using (var reader = command.ExecuteReader())
+        if (mariaPreflight is not null)
         {
+            gained = mariaPreflight.Gained;
+            proficiencyGained = mariaPreflight.ProficiencyGained;
+        }
+        else
+        {
+            DirectoryBind(command, "@id", expected.Id);
+            DirectoryBind(command, "@event", death.EventId.ToString("N"));
+            command.CommandText = """
+                SELECT account,instance_id,quest_id,task_attempt,epoch,map_id,monster_key,combat_sequence,amount,
+                  rule_id,resource_source,monster_id,monster_level,before_experience,after_experience,proficiency_gain
+                FROM character_dungeon_growth_receipts WHERE character_id=@id AND event_id=@event
+                """;
+            using var reader = command.ExecuteReader();
             duplicate = reader.Read();
             if (duplicate && (DirectoryName(reader, 0) != owner.Account || DirectoryName(reader, 1) != identity.InstanceId.ToString("N") ||
                 reader.GetInt64(2) != identity.QuestId || reader.GetInt64(3) != identity.TaskAttempt || reader.GetInt64(4) != identity.Epoch ||
@@ -103,7 +118,7 @@ internal sealed partial class CharacterRepository
         }
         var current = duplicate || equipmentGrowth is not null || specialClearReward is not null
             ? Require(db, tx, owner.Account, expected.Name, duplicate ? null : expected.Inventory)
-            : ReadDungeonGrowthCharacter(db, tx, owner.Account, expected, questDrops);
+            : mariaPreflight?.Character ?? ReadDungeonGrowthCharacter(db, tx, owner.Account, expected, questDrops);
         if (current.Id != expected.Id)
             throw new InvalidOperationException("成长角色或账号已变化");
         // 同ID重读返回当前持久角色；不根据旧expected再次加经验，也不重发清图事实。
@@ -131,8 +146,8 @@ internal sealed partial class CharacterRepository
                 SpecialClearRewardMailOverflow = specialClearReward is { Plan.OverflowItems.IsEmpty: false }
             };
         }
-        var committedBonuses = RevalidateGuildExperience(db, tx, owner.Account, expected.Id, reward.Bonuses,
-            DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var committedBonuses = mariaPreflight?.Bonuses ?? RevalidateGuildExperience(db, tx, owner.Account, expected.Id,
+            reward.Bonuses, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         if (committedBonuses is not null) amount = committedBonuses.Total;
         var result = amount == 0 ? CharacterGrowthPlan.WithoutExperience(expected, catalog) : CharacterGrowthPlan.AddExperience(expected, amount, catalog);
         if (!result.Success)
@@ -144,6 +159,8 @@ internal sealed partial class CharacterRepository
             !QuestCycle.Same(current,expected) ||
             !current.Skills.OrderBy(skill => skill.Id).SequenceEqual(expected.Skills.OrderBy(skill => skill.Id)))
             throw new InvalidOperationException("成长revision或完整学习前提已变化");
+        command.Parameters.Clear();
+        DirectoryBind(command, "@id", expected.Id);
         DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
         var inventory = questDrops?.Inventory;
         if (inventory is not null)
@@ -218,7 +235,9 @@ internal sealed partial class CharacterRepository
             UPDATE characters SET level=@level,experience=@experience,revision=revision+@increment
             WHERE id=@id AND account=@account AND revision=@revision
             """;
-        if (command.ExecuteNonQuery() != 1)
+        bool mariaDb = db is MySqlConnection;
+        MySqlBatchCommand? characterUpdateBatch = mariaDb ? ToMariaBatchCommand(command) : null;
+        if (!mariaDb && command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("成长revision或账号已变化");
         // 自动等级、双树余额和既有主树投影随同一经验事实提交。
         bool learningChanged = !SameLearningSkills(current.Learning, plan.Learning);
@@ -237,25 +256,35 @@ internal sealed partial class CharacterRepository
         // 熟练度与角色经验同源：满级溢出全额、跨过95级入口线只计入口线以上部分。
         // 回执保存这笔经验里真正记入熟练度的额度，重复报告与显示层都按同一有效经验回放。
         bool proficiencyChanged = false;
+        ProficiencyProgress? proficiencyAfter = null;
+        ProficiencyProgress? proficiencyBefore = null;
         if (current.DungeonState is { } dungeonState)
         {
-            var proficiencyBefore = new ProficiencyProgress(dungeonState.ProficiencyLevel, dungeonState.ProficiencyExperience);
+            var before = new ProficiencyProgress(dungeonState.ProficiencyLevel, dungeonState.ProficiencyExperience);
+            proficiencyBefore = before;
             var proficiencyGain = ProficiencyProgression.Gain(plan.PreviousLevel, plan.Before.Experience, checked((uint)amount), catalog);
-            if (ProficiencyProgression.Advance(proficiencyBefore, proficiencyGain, catalog) is { } proficiency)
+            if (ProficiencyProgression.Advance(before, proficiencyGain, catalog) is { } proficiency)
             {
-                WriteProficiency(db, tx, owner.Account, expected.Id, proficiency.Before, proficiency.After);
+                proficiencyAfter = proficiency.After;
                 proficiencyChanged = true;
                 proficiencyGained = checked((uint)proficiency.Credited);
             }
         }
-        WriteDungeonGrowthReceipt(db, tx, owner, expected, prepared, reward, plan, proficiencyGained);
+        if (mariaDb)
+            ExecuteMariaDbGrowthWriteBatch(db, tx, characterUpdateBatch!, owner, expected, prepared, reward, plan,
+                proficiencyBefore, proficiencyChanged ? proficiencyAfter : null, proficiencyGained, committedBonuses);
+        else
+        {
+            if (proficiencyChanged) WriteProficiency(db, tx, owner.Account, expected.Id, proficiencyBefore!.Value, proficiencyAfter!.Value);
+            WriteDungeonGrowthReceipt(db, tx, owner, expected, prepared, reward, plan, proficiencyGained);
+            SaveCommittedGuildExperience(db, tx, expected.Id, death.EventId, committedBonuses);
+        }
         RecordFiendwarTitleDeath(db, tx, owner, fiendwarTitle);
-        SaveCommittedGuildExperience(db, tx, expected.Id, death.EventId, committedBonuses);
         if (questDrops is not null) SaveQuestDrops(db,tx,owner.Account,questDrops,inventoryCharacter.Inventory);
         CommitOrdinaryLukeDrop(db, tx, owner, run, prepared, loot);
         SaveFrozenDungeonLoot(db, tx, owner, expected, prepared, loot);
         current = ObserveMarriageClearInTransaction(db, tx, owner, run, prepared, current, MarriageResources);
-        SaveOrVerifyQuestClear(db, tx, owner, run, prepared, current, verifyOnly: false);
+        bool questConditionsChanged = SaveOrVerifyQuestClear(db, tx, owner, run, prepared, current, verifyOnly: false);
         if (quests is not null)
         {
             var active = prepared.Monster.AiCharacter is null
@@ -265,31 +294,20 @@ internal sealed partial class CharacterRepository
             if (inventoryPlan is not null) active = QuestInventoryProgress.Refresh(active,inventoryCharacter.Inventory,quests,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),QuestEligibility.Completed(current));
             active = QuestStateProgress.Refresh(active,current with { Level = plan.TargetLevel, Learning = plan.Learning,
                 Inventory = inventoryCharacter.Inventory },quests);
-            WriteQuestConditions(db,tx,expected.Id,current.ActiveMainQuests,active);
+            questConditionsChanged |= WriteQuestConditions(db,tx,expected.Id,current.ActiveMainQuests,active);
         }
         // 复用本事务实读的角色和库存提交结果，只重读成长及任务实际可变的字段。
         // 不能使用调用方旧expected替代current，也不能发布带临时UID的库存规划。
-        command.CommandText = "SELECT level,revision,experience FROM characters WHERE id=@id AND account=@account";
-        byte committedLevel;
-        long committedRevision;
-        ulong committedExperience;
-        using (var reader = command.ExecuteReader())
-        {
-            if (!reader.Read()) throw new InvalidOperationException("成长角色或账号已变化");
-            committedLevel = checked((byte)reader.GetInt32(0));
-            committedRevision = reader.GetInt64(1);
-            committedExperience = checked((ulong)reader.GetInt64(2));
-        }
         var committed = inventoryCharacter with
         {
             Marriage = current.Marriage,
-            Level = committedLevel,
-            Revision = committedRevision,
-            Learning = learningChanged ? ReadLearning(db, expected.Id, tx) : inventoryCharacter.Learning with { Experience = committedExperience },
+            Level = plan.TargetLevel,
+            Revision = checked(plan.Revision + 1),
+            Learning = learningChanged ? ReadLearning(db, expected.Id, tx) : inventoryCharacter.Learning with { Experience = plan.Learning.Experience },
             Skills = skillsChanged ? ReadCharacterSkills(db, expected.Id, tx) : current.Skills,
             SkillSwitchInventory = skillsChanged ? ReadSkillSwitchInventory(db, expected.Id, tx) : inventoryCharacter.SkillSwitchInventory,
             DungeonState = proficiencyChanged ? ReadDungeonState(db, expected.Id, tx) : inventoryCharacter.DungeonState,
-            ActiveMainQuests = quests is null ? inventoryCharacter.ActiveMainQuests : ReadActiveMainQuests(db, expected.Id, tx)
+            ActiveMainQuests = questConditionsChanged ? ReadActiveMainQuests(db, expected.Id, tx) : inventoryCharacter.ActiveMainQuests
         };
         if (committed.Level != plan.TargetLevel || committed.Revision != plan.Revision + 1 || !SameLearning(committed.Learning, plan.Learning))
             throw new InvalidOperationException("持久成长结果与候选不一致");
@@ -316,10 +334,18 @@ internal sealed partial class CharacterRepository
         AccountOwners.Lease owner, Character expected, PreparedDungeonDeath prepared,
         DungeonExperienceReward reward, CharacterGrowthPlan plan, uint proficiencyGained)
     {
+        using var command = CreateDungeonGrowthReceiptCommand(db, tx, owner, expected, prepared, reward, plan, proficiencyGained);
+        if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("成长回执写入行数异常");
+    }
+
+    static DbCommand CreateDungeonGrowthReceiptCommand(DbConnection db, DbTransaction tx,
+        AccountOwners.Lease owner, Character expected, PreparedDungeonDeath prepared,
+        DungeonExperienceReward reward, CharacterGrowthPlan plan, uint proficiencyGained)
+    {
         var death = prepared.Death;
         var identity = death.Identity;
         ulong amount = reward.Amount;
-        using var command = db.CreateCommand();
+        var command = db.CreateCommand();
         command.Transaction = tx;
         DirectoryBind(command, "@id", expected.Id);
         DirectoryBind(command, "@account", DirectoryText(db, owner.Account));
@@ -352,6 +378,73 @@ internal sealed partial class CharacterRepository
               @rule,@resource,@monster,@monsterLevel,@beforeLevel,@afterLevel,@beforeExperience,@afterExperience,@revision,
               @proficiencyGained)
             """;
-        command.ExecuteNonQuery();
+        return command;
     }
+
+    static MySqlBatchCommand ToMariaBatchCommand(DbCommand command)
+    {
+        var batchCommand = new MySqlBatchCommand(command.CommandText + "; SELECT ROW_COUNT();");
+        foreach (DbParameter parameter in command.Parameters)
+            batchCommand.Parameters.Add(new MySqlParameter(parameter.ParameterName, parameter.Value) { DbType = parameter.DbType });
+        return batchCommand;
+    }
+
+    static void ExecuteMariaDbGrowthWriteBatch(DbConnection db, DbTransaction tx, MySqlBatchCommand characterUpdate,
+        AccountOwners.Lease owner, Character expected, PreparedDungeonDeath prepared,
+        DungeonExperienceReward reward, CharacterGrowthPlan plan, ProficiencyProgress? proficiencyBefore,
+        ProficiencyProgress? proficiencyAfter, uint proficiencyGained, ExperienceBonuses? bonuses)
+    {
+        using var receipt = CreateDungeonGrowthReceiptCommand(db, tx, owner, expected, prepared, reward, plan, proficiencyGained);
+        using var batch = new MySqlBatch((MySqlConnection)db, (MySqlTransaction)tx);
+        batch.BatchCommands.Add(characterUpdate);
+        MySqlBatchCommand? proficiency = null;
+        if (proficiencyBefore is { } before && proficiencyAfter is { } after)
+        {
+            proficiency = new MySqlBatchCommand("""
+                UPDATE character_dungeon_state SET proficiency_level=@level,proficiency_experience=@experience
+                WHERE character_id=@id AND account=@account AND proficiency_level=@oldLevel AND proficiency_experience=@oldExperience;
+                SELECT ROW_COUNT();
+                """);
+            AddParameter(proficiency, "@id", expected.Id);
+            AddParameter(proficiency, "@account", DirectoryText(db, owner.Account));
+            AddParameter(proficiency, "@level", after.Level);
+            AddParameter(proficiency, "@experience", checked((long)after.Experience));
+            AddParameter(proficiency, "@oldLevel", before.Level);
+            AddParameter(proficiency, "@oldExperience", checked((long)before.Experience));
+            batch.BatchCommands.Add(proficiency);
+        }
+        var receiptBatch = ToMariaBatchCommand(receipt);
+        batch.BatchCommands.Add(receiptBatch);
+        MySqlBatchCommand? guildReceipt = null;
+        if (bonuses?.GuildEntitlement is not null)
+        {
+            guildReceipt = new MySqlBatchCommand("""
+                INSERT INTO guild_experience_receipts(character_id,event_id,bonuses) VALUES(@id,@event,@bonuses);
+                SELECT ROW_COUNT();
+                """);
+            AddParameter(guildReceipt, "@id", expected.Id);
+            AddParameter(guildReceipt, "@event", prepared.Death.EventId.ToString("N"));
+            AddParameter(guildReceipt, "@bonuses", System.Text.Json.JsonSerializer.Serialize(bonuses));
+            batch.BatchCommands.Add(guildReceipt);
+        }
+        using var reader = batch.ExecuteReader();
+        int ReadAffected()
+        {
+            while (true)
+            {
+                if (reader.FieldCount > 0 && reader.Read() && !reader.IsDBNull(0))
+                    return checked(reader.GetInt32(0));
+                if (!reader.NextResult())
+                    throw new InvalidOperationException("MariaDB成长批量写入结果集不完整");
+            }
+        }
+        if (ReadAffected() != 1) throw new InvalidOperationException("成长revision或账号已变化");
+        if (proficiency is not null && ReadAffected() != 1) throw new InvalidOperationException("熟练度状态已变化");
+        if (ReadAffected() != 1) throw new InvalidOperationException("成长回执写入行数异常");
+        if (guildReceipt is not null && ReadAffected() != 1) throw new InvalidOperationException("公会经验回执写入行数异常");
+    }
+
+    static void AddParameter(MySqlBatchCommand command, string name, object value) =>
+        command.Parameters.Add(new MySqlParameter(name, value));
+
 }
