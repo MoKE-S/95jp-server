@@ -12,6 +12,19 @@
 
 数据库密码使用任务私有文件或secret，不能在CLI参数、构建日志、Git或截图回报中出现。测试专用口令若曾暴露，重建测试环境时更换；不修改现服GM/SSH证书和口令。SQL测试不以root作为最终运行账户验收，游戏账户、迁移账户和可选只读账户的权限各自明确。
 
+## 运行期必看参数（InnoDB 刷盘调优）
+
+MariaDB 默认 `innodb_flush_log_at_trx_commit = 1` 会在每次事务提交时同步执行物理 `fsync`。在副本击杀小怪（`CommitDungeonGrowth`）高频提交场景下，云盘 `fsync` 延迟会直接拖慢 `NOTI 38` 回包并诱发客户端白怪现象。部署或维护 MariaDB 时**必看**：
+
+- **运行中容器在线生效（无需重启/重建）**：
+  ```sql
+  SET GLOBAL innodb_flush_log_at_trx_commit = 2;
+  SHOW GLOBAL VARIABLES LIKE 'innodb_flush_log_at_trx_commit';
+  ```
+  > 注意：`SET GLOBAL` 为内存态参数，MariaDB 容器或宿主机重启后会恢复默认值 `1`，重启后需重新核验或通过下方配置持久化。
+- **新建/停机重建容器持久化配置**：
+  - 在 `my.cnf` 的 `[mysqld]` 段写入 `innodb_flush_log_at_trx_commit = 2`，或在容器启动参数中追加 `--innodb-flush-log-at-trx-commit=2`。
+
 ## 正式切换前给用户审查的具体材料
 
 须提供精确游戏与GM提交/DLL SHA、MariaDB镜像digest/配置摘要/schema revision、迁移工具指纹、已有副本核验报告、最终停写操作清单、预计停机依据与失败处置、启动恢复预期变更、可用回退模式和未验项。旧训练快照只证明工具可用，不能当作切换时的玩家最新数据。无可核验完整输入不得执行。
