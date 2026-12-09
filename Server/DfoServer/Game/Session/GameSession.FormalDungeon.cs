@@ -1814,7 +1814,8 @@ internal sealed partial class GameSession
                     // 个人掉落沿用第一档；队内有效成长契约人数对应的其余档位尚未接入。
                     int bonus = GrowthContractPolicy.Active(Selected, contracts?.Growth, now.ToUnixTimeSeconds()) &&
                         !dungeon.Entry.IsTutorial && !dungeon.Entry.IsTrainingRoom ? contracts!.Growth!.IndependentDropPercent[0] : 0;
-                    int antoniumBonus = !dungeon.Entry.IsTutorial && !dungeon.Entry.IsTrainingRoom
+                    int antoniumBonus = !dungeon.Entry.IsTutorial && !dungeon.Entry.IsTrainingRoom &&
+                        generation.AcceptsAntoniumDropBonus
                         ? DfoServer.Game.Adventure.AdventureBenefitPolicy.AntoniumDropBasisPoints(ReadAdventureLevel(), repository.AdventureCatalog)
                         : 0;
                     int epicBonus = EpicDropPotionBonus(Selected, now);

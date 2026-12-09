@@ -56,6 +56,8 @@ internal sealed class DungeonDropGenerationPlan
     public EquipmentAmplificationDropPolicy? Amplification { get; }
     public EvildomWarSarpozaDropPlan? Sarpoza { get; }
     public bool AcceptsEpicPieceBonus => Trials.Any(trial => trial.EpicPieceBonusCapacity > 0);
+    public bool AcceptsAntoniumDropBonus => Trials.Any(trial => trial.Items?.Entries.Any(
+        row => row.Template.Id == Adventure.AdventureBenefitPolicy.AntoniumItemId) == true);
 
     public DungeonDropGenerationPlan WithEpicPieceBonus(int count)
     {
@@ -205,8 +207,7 @@ internal sealed class DungeonDropGenerationPlan
     public DungeonDropGenerationPlan WithAntoniumDropBonus(int basisPoints)
     {
         if (basisPoints < 0) throw new InvalidDataException("安徒恩魔能石掉落加成不能为负");
-        if (basisPoints == 0 || !Trials.Any(trial => trial.Items?.Entries.Any(
-            row => row.Template.Id == Adventure.AdventureBenefitPolicy.AntoniumItemId) == true))
+        if (basisPoints == 0 || !AcceptsAntoniumDropBonus)
             return this;
         return new(ResourceSource, Trials.Select(trial =>
             trial.Items?.Entries.Any(row => row.Template.Id == Adventure.AdventureBenefitPolicy.AntoniumItemId) != true
