@@ -9,6 +9,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository : IPartyDungeonStore
 {
+    bool IPartyDungeonStore.SupportsConcurrentDeathWrites => database is MariaDbAccountDatabase;
 
     public const uint GrowthCapsuleFullExperience = 10_000_000;
 

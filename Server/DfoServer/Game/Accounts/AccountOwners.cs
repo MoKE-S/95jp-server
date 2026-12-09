@@ -124,13 +124,15 @@ internal sealed class AccountOwners
 
     internal sealed class Lease(AccountOwners owner, AccountState state, string account, long generation, Action disconnect) : IDisposable
     {
+        [ThreadStatic] static Lease? executingReservedMember;
+
         internal GameCacheScope RuntimeCache { get; } = owner.memory.CreateScope();
         public string Account => account;
         public long Generation => generation;
         internal GameCacheScope CreateCacheScope() => owner.memory.CreateScope();
         // 仅供发布可见性查询；业务写入仍必须使用 Execute，不可用此快照代替锁。
         public bool IsCurrent => !owner.memory.IsDisposed && ReferenceEquals(Volatile.Read(ref state.Current), this);
-        internal bool IsExecuting => Monitor.IsEntered(state.Gate);
+        internal bool IsExecuting => executingReservedMember is { } member ? ReferenceEquals(member, this) : Monitor.IsEntered(state.Gate);
         // 只发布已在原owner内冻结的只读状态；不得取得其它锁、访问仓储或发包。
         internal Action? BeforeUnlock { get; set; }
         internal Action? OwnershipInvalidated { get; set; }
@@ -178,6 +180,28 @@ internal sealed class AccountOwners
         // 成员在锁外固定；重入只能复用原组合，禁止从单锁、双锁升级或临时扩充成员。
         public static T ExecuteGroup<T>(IReadOnlyList<(Lease Owner, ushort Character)> members, Func<T> action)
             => ExecuteFixedGroup(members, action, 1, 4);
+
+        // 调用线程保留原组锁，直到所有工作项返回。每项只可在本成员的锁保护下同步执行。
+        internal static void ExecuteReservedMembers(IReadOnlyList<Lease> members, Action<int> action)
+        {
+            if (executingReservedMember is not null || executingGroup is not { } group ||
+                members.Select(member => member.State).Distinct().Count() != members.Count ||
+                members.Any(member => !group.Contains(member.State) || !member.IsCurrent))
+                throw new InvalidOperationException("并行成员必须属于当前已锁定的不同账号");
+
+            Parallel.For(0, members.Count, index =>
+            {
+                var previous = executing;
+                executingReservedMember = members[index];
+                executing = members[index].State;
+                try { action(index); }
+                finally
+                {
+                    executing = previous;
+                    executingReservedMember = null;
+                }
+            });
+        }
 
         // 攻坚开战固定全团；普通副本的 ExecuteGroup 仍只接受一至四人，不能循环分队提交。
         internal static T ExecuteRaid<T>(IReadOnlyList<(Lease Owner, ushort Character)> members, Func<T> action)
@@ -245,6 +269,8 @@ internal sealed class AccountOwners
                 throw new InvalidOperationException($"组合需要同一目录的{minimum}至{maximum}个不同账号和角色");
             var ordered = members.OrderBy(m => m.Owner.Account, StringComparer.Ordinal).ToArray();
             var states = ordered.Select(m => m.Owner.State).ToArray();
+            if (executingReservedMember is not null)
+                throw new InvalidOperationException("并行成员不能重入组合锁");
             if (executingGroup is { } active)
             {
                 if (!active.SequenceEqual(states)) throw new InvalidOperationException("不能更换已锁定的组合");
@@ -285,6 +311,14 @@ internal sealed class AccountOwners
         internal void Disconnect() => disconnect();
         public T Execute<T>(Func<T> action)
         {
+            if (executingReservedMember is { } member)
+            {
+                if (!ReferenceEquals(member, this))
+                    throw new InvalidOperationException("并行成员不能访问其他账号租约");
+                if (!IsCurrent)
+                    throw new InvalidOperationException("Stale account generation");
+                return action();
+            }
             CheckLockOrder(state);
             lock (state.Gate)
             {
@@ -306,6 +340,8 @@ internal sealed class AccountOwners
 
         public void Dispose()
         {
+            if (executingReservedMember is not null)
+                throw new InvalidOperationException("并行成员不能释放账号租约");
             CheckLockOrder(state);
             lock (state.Gate)
             {

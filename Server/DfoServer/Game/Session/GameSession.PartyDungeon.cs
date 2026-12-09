@@ -22,8 +22,10 @@ internal sealed partial class GameSession
     public Func<PartyDungeonNotice, Task>? PartyDungeonNoticeArrived { get; set; }
     internal Func<DungeonPlayReport, Task<FormalDungeonSettlementResult?>>? PartyResultPreparing { get; set; }
     internal Func<FormalDungeonSettlementResult, DungeonCardView?[], IReadOnlyDictionary<ushort, DungeonPlayResultMember>?, Task<Action>>? PartyResultPublishing { get; set; }
-    bool CanMutatePartyDungeon => (PartyDungeon is null || PartyDungeon.IsExecuting) && !AntonRejoinPresentationPending &&
-        formalDungeon?.Run.FiendwarObjectKeys?.RecoveryRequired != true;
+    bool CanMutatePartyDungeon => CanMutatePartyDungeonCore();
+    bool CanMutatePartyDungeonCore(bool observingDeath = false) =>
+        (PartyDungeon is not { } party || (observingDeath ? party.IsExecutingDeath : party.IsExecuting)) &&
+        !AntonRejoinPresentationPending && formalDungeon?.Run.FiendwarObjectKeys?.RecoveryRequired != true;
 
     internal bool CanBeginPartySelection() => owner.Execute(() => Ready && Selected is not null &&
         CanUseEvildomWarChallengeEntrance() &&

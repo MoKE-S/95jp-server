@@ -1669,7 +1669,7 @@ internal sealed partial class GameSession
         DungeonKillExperienceCatalog rewards, CharacterGrowthCatalog growth,
         DfoServer.Game.Raids.AntonRaidBattle.RaidDeathEligibility? raidEligibility, bool raidEligibilityCaptured) => owner.Execute(() =>
     {
-        if (!CanMutatePartyDungeon || !Ready || Selected is null || Phase is not (SessionPhase.Dungeon or SessionPhase.Settlement) || formalDungeon is not { } dungeon || dungeon.Ground.HasPendingOperation || dungeon.Run.HasPendingPassiveClear || HasPendingQuestScene)
+        if (!CanMutatePartyDungeonCore(observingDeath: true) || !Ready || Selected is null || Phase is not (SessionPhase.Dungeon or SessionPhase.Settlement) || formalDungeon is not { } dungeon || dungeon.Ground.HasPendingOperation || dungeon.Run.HasPendingPassiveClear || HasPendingQuestScene)
             return new FormalDungeonDeathResult(DungeonRunOutcome.Rejected);
         uint objectKey = normal?.MonsterKey ?? scripted!.MonsterKey;
         var currentRoom = dungeon.Run.CurrentMonsterPlan;
@@ -1764,7 +1764,7 @@ internal sealed partial class GameSession
             var at = (timeProvider ?? TimeProvider.System).GetUtcNow();
             var basis = DungeonKillExperiencePolicy.Plan(dungeon.Run, pending, rewards, Selected.Level);
             var bonuses = PlanExperience(Selected, ExperienceEvent.Kill, basis.Amount, 0, at.ToUnixTimeSeconds(), dungeon.Entry.DungeonId, dungeon.Entry.ExperienceEquipmentModule);
-            if (PartyDungeon is { IsExecuting: true } party)
+            if (PartyDungeon is { IsExecutingDeath: true } party)
             {
                 // 只认本实例当前成员，不用城镇队伍或入场时的人数；随原死亡冻结，重放不重新拆分。
                 int members = party.Members.Count(member => member.IsCurrent() && ReferenceEquals(member.Actor.Session.PartyDungeon, party));

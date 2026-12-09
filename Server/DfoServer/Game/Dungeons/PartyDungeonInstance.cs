@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.ExceptionServices;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Party;
@@ -51,6 +52,7 @@ internal sealed class PartySettlementCards
 internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party, IPartyDungeonStore store)
 {
     [ThreadStatic] static PartyDungeonInstance? executing;
+    [ThreadStatic] static PartyDungeonInstance? executingMemberDeath;
     readonly object gate = new();
     readonly object cardGate = new();
     PartySettlementCards? settlementCards;
@@ -181,7 +183,8 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         m.Actor.Session.FormalDungeonResultFocus() is { } scene && m.Actor.Session.CanRetryCosmoDungeon(scene,partyAdmission:true)));
     public Guid Id { get; } = id;
     public SemaphoreSlim Commands => party.Commands;
-    public bool IsExecuting => ReferenceEquals(executing, this);
+    public bool IsExecuting => executingMemberDeath is null && ReferenceEquals(executing, this);
+    internal bool IsExecutingDeath => IsExecuting || ReferenceEquals(executingMemberDeath, this);
     public PartyMember[] Members => Volatile.Read(ref members);
     public byte Leader => Members.Any(m => m.Slot == party.Leader) ? party.Leader : Members.Select(m => m.Slot).DefaultIfEmpty((byte)0).Min();
 
@@ -511,24 +514,68 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
                     pending.RaidEligibilities.Add(member.Actor.Character.Id, capture(member.Actor.Session));
             pending.RaidEligibilitiesCaptured = true;
         }
-        foreach (var member in current)
+        var remaining = current.Where(member => !pending.Completed.ContainsKey(member.Actor.Character.Id)).ToArray();
+        if (store.SupportsConcurrentDeathWrites && remaining.Length > 1 &&
+            remaining.Select(member => member.Actor.Owner.Account).Distinct(StringComparer.Ordinal).Count() == remaining.Length &&
+            !SharesMarriageLedger(remaining))
         {
-            if (pending.Completed.ContainsKey(member.Actor.Character.Id)) continue;
-            var previous = member.Actor.Session.Selected;
-            var result = pending.ObserveRaidDeath is { } observeRaid && pending.RaidEligibilities.TryGetValue(member.Actor.Character.Id, out var eligibility)
-                ? observeRaid(member.Actor.Session, eligibility) : pending.Observe(member.Actor.Session);
-            if (result.Outcome is not (DungeonRunOutcome.Accepted or DungeonRunOutcome.Duplicate))
+            if (!CommitParallelDeaths(pending, current, remaining)) { pendingDeath = null; return; }
+        }
+        else
+        {
+            foreach (var member in remaining)
             {
-                if (pending.Completed.Count == 0) { pendingDeath = null; return; }
-                throw new InvalidOperationException("共享死亡的角色账本状态不一致");
+                var notice = CommitMemberDeath(pending, current, member);
+                if (notice.Death!.Outcome is not (DungeonRunOutcome.Accepted or DungeonRunOutcome.Duplicate))
+                {
+                    if (pending.Completed.Count == 0) { pendingDeath = null; return; }
+                    throw new InvalidOperationException("共享死亡的角色账本状态不一致");
+                }
+                pending.Completed.Add(member.Actor.Character.Id, notice);
             }
-            pending.Completed.Add(member.Actor.Character.Id,
-                new(PartyDungeonNoticeKind.Death, member, current, result.Receipt, Death: result, Previous: previous));
         }
         notices.AddRange(current.Select(m => pending.Completed[m.Actor.Character.Id]).Where(n => n.Death?.Receipt is not null));
         deaths.Add(pending.Key);
         pendingDeath = null;
         RecordAntonConstructorDeath(current, notices, pending.Key);
+    }
+
+    bool SharesMarriageLedger(PartyMember[] remaining) =>
+        // 婚约准备和婚后胶囊的清图计数可能更新同一条婚姻记录，须保持原顺序。
+        marriageParty is not null || remaining.Any(member => member.Actor.Session.Selected?.Marriage is { Active: true } relation &&
+            remaining.Any(other => !ReferenceEquals(member, other) && relation.IsMember(other.Actor.Character.Id)));
+
+    bool CommitParallelDeaths(PendingDeath pending, PartyMember[] current, PartyMember[] remaining)
+    {
+        var results = new (PartyDungeonNotice? Notice, ExceptionDispatchInfo? Failure)[remaining.Length];
+        AccountOwners.Lease.ExecuteReservedMembers(remaining.Select(member => member.Actor.Owner).ToArray(), index =>
+        {
+            executingMemberDeath = this;
+            try { results[index].Notice = CommitMemberDeath(pending, current, remaining[index]); }
+            catch (Exception error) { results[index].Failure = ExceptionDispatchInfo.Capture(error); }
+            finally { executingMemberDeath = null; }
+        });
+
+        // 等全员返回后先登记成功，再抛出原异常。重放只访问尚未完成的成员。
+        foreach (var (notice, _) in results)
+            if (notice?.Death?.Outcome is DungeonRunOutcome.Accepted or DungeonRunOutcome.Duplicate)
+                pending.Completed.Add(notice.Recipient.Actor.Character.Id, notice);
+
+        foreach (var (_, failure) in results) failure?.Throw();
+        if (pending.Completed.Count == 0 && results.All(row => row.Notice?.Death?.Outcome == DungeonRunOutcome.Rejected))
+            return false;
+        if (current.Any(member => !pending.Completed.ContainsKey(member.Actor.Character.Id)))
+            throw new InvalidOperationException("共享死亡的角色账本状态不一致");
+        return true;
+    }
+
+    static PartyDungeonNotice CommitMemberDeath(PendingDeath pending, PartyMember[] current, PartyMember member)
+    {
+        var session = member.Actor.Session;
+        var previous = session.Selected;
+        var result = pending.ObserveRaidDeath is { } observeRaid && pending.RaidEligibilities.TryGetValue(member.Actor.Character.Id, out var eligibility)
+            ? observeRaid(session, eligibility) : pending.Observe(session);
+        return new(PartyDungeonNoticeKind.Death, member, current, result.Receipt, Death: result, Previous: previous);
     }
 
     public PartyDungeonNotice[] Pickup(GameSession reporter, uint key,

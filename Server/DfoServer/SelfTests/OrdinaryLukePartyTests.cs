@@ -17,7 +17,7 @@ using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer;
 
-internal static class OrdinaryLukePartyTests
+internal static partial class OrdinaryLukePartyTests
 {
     internal static (Location Position, int[] Completed) Entrance(TcpTestResources resources)
     {
@@ -70,7 +70,9 @@ internal static class OrdinaryLukePartyTests
             foreach (var session in sessions) session.CurrentParty = () => parties.Current(session);
             That(parties.Invite(sessions[0],sessions[1],sessions[1].Selected!.Id).Accepted &&
                 parties.Respond(sessions[1],sessions[0].Selected!.Id,0,true).Accepted,"卢克领域夹具经原邀请/接受建立两名真实owner队伍");
-            var service = new PartyDungeonService(parties,repository);
+            var store = new ParallelDeathFixtureStore(repository);
+            var service = new PartyDungeonService(parties,store);
+            var parallelCases = new Queue<ParallelDeathCase>([ParallelDeathCase.OutOfOrder, ParallelDeathCase.SqlFailure, ParallelDeathCase.Rejection]);
             That(service.BeginSelection(sessions[0]).Length == 2,"两人进入共同选图");
             string State() => JsonSerializer.Serialize(leases.Select(owner=>repository.LoadCharacter(owner,0)).ToArray());
             void Sql(string sql)
@@ -143,7 +145,10 @@ internal static class OrdinaryLukePartyTests
                         }
                         else
                         {
-                            var notices=Kill();
+                            var notices=pass == 1 && parallelCases.TryDequeue(out var parallelCase)
+                                ? CheckParallelDeath(instance, sessions[0], monster.ObjectKey,
+                                    member => member.ObserveFormalDungeonDeath(observation, kills, growth), store, Sql, parallelCase)
+                                : Kill();
                             That(notices.Length==2,"各成员独立提交正式死亡");
                             if (pass==1 && daily) That(notices.All(n=>n.Death!.Drops.IsEmpty),"同日跨Run各人的同源怪都已消费，不重新抽正常地面");
                             if (personal)
@@ -163,6 +168,7 @@ internal static class OrdinaryLukePartyTests
                     That(instance.Move(sessions[0],(byte)next.X,(byte)next.Y,0).Length==2,"共同清房后正常过图");
                 }
                 if(pass==0) That(checkedFailure && checkedPersonal,"实际5101路线覆盖不同资格与部分SQL失败");
+                else That(parallelCases.Count == 0, "原5101路线覆盖并行死亡乱序、异常和拒绝");
                 var clears=SelfTestCatalogs.ClearExperience(resources.Archive);
                 var cards=new DungeonCardRewardPolicy(SelfTestCatalogs.DropRules(resources.Archive),items.DungeonDropItems,
                     items.Items,items.GoldLimits,items.EpicPieces,prices:SelfTestCatalogs.CardPrices(resources.Archive));
