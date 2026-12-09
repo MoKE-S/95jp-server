@@ -629,8 +629,9 @@ internal sealed partial class CharacterRepository
     }
 
     static bool WriteQuestConditions(DbConnection db, DbTransaction transaction, ushort characterId,
-        IReadOnlyList<ActiveMainQuest> before, IReadOnlyList<ActiveMainQuest> after)
+        IReadOnlyList<ActiveMainQuest> before, IReadOnlyList<ActiveMainQuest> after, MariaDbRowCountWrites? growthWrites = null)
     {
+        var writes = growthWrites;
         using var command = db.CreateCommand(); command.Transaction = transaction;
         command.CommandText = "UPDATE character_active_main_quests SET condition_state=@scalar WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND acceptance_id=@acceptance AND condition_state=@before";
         bool changed = false;
@@ -643,9 +644,14 @@ internal sealed partial class CharacterRepository
             DirectoryBind(command, "@slot", row.Slot); DirectoryBind(command, "@quest", row.QuestId);
             DirectoryBind(command, "@acceptance", row.AcceptanceId.ToString("N"));
             DirectoryBind(command, "@before", (long)old.ConditionState); DirectoryBind(command, "@scalar", (long)row.ConditionState);
-            if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("库存关联任务状态已变化");
+            const string failure = "库存关联任务状态已变化";
+            if (db is MySqlConnector.MySqlConnection)
+                (writes ??= new MariaDbRowCountWrites()).Add(command, failure);
+            else if (command.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException(failure);
             changed = true;
         }
+        if (growthWrites is null) writes?.Execute(db, transaction);
         return changed;
     }
 

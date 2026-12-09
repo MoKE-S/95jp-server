@@ -9,6 +9,7 @@ using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Items;
 using Microsoft.Data.Sqlite;
+using MySqlConnector;
 
 namespace DfoServer.Persistence;
 
@@ -32,9 +33,10 @@ internal sealed partial class CharacterRepository
         SameFrozenMap(left.Reservation.Map, right.Reservation.Map);
 
     static void SaveFrozenDungeonLoot(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
-        Character expected, PreparedDungeonDeath prepared, FrozenDungeonGroundDeath? loot)
+        Character expected, PreparedDungeonDeath prepared, FrozenDungeonGroundDeath? loot, MariaDbRowCountWrites? growthWrites = null)
     {
         if (loot is null) return;
+        var writes = growthWrites ?? (db is MySqlConnection ? new MariaDbRowCountWrites() : null);
         // 复用原来源、预留编号及单件/集合准入，只在提交明确后发布缓存。
         CacheDungeonLoot(owner, expected, prepared, loot, cache: false);
         if (loot.Grounds.Any(ground => ground.InventoryOrigin is not null || ground.PassiveOrigin is not null ||
@@ -62,7 +64,8 @@ internal sealed partial class CharacterRepository
               epoch,map_id,monster_key,rule_id,resource_source,object_count,freeze_format,combat_sequence,committed_epoch,map_snapshot,uses_collection)
             VALUES(@id,@account,@event,@instance,@quest,@attempt,@epoch,@map,@monster,'frozen-death-v1',@resource,@count,1,@sequence,@committed,@mapSnapshot,@collection)
             """;
-        command.ExecuteNonQuery();
+        if (writes is null) command.ExecuteNonQuery();
+        else writes.Add(command, "冻结掉落批次写入行数异常");
         foreach (var ground in loot.Grounds)
         {
             using var item = db.CreateCommand();
@@ -81,8 +84,10 @@ internal sealed partial class CharacterRepository
             DirectoryBind(item, "@x", ground.Reservation.X);
             DirectoryBind(item, "@y", ground.Reservation.Y);
             DirectoryBind(item, "@slot", ground.Reservation.RecordSlot);
-            item.ExecuteNonQuery();
+            if (writes is null) item.ExecuteNonQuery();
+            else writes.Add(item, "冻结掉落对象写入行数异常");
         }
+        if (growthWrites is null) writes?.Execute(db, tx);
     }
 
     static StoredFrozenDungeonLoot? ReadFrozenDungeonLoot(DbConnection db, DbTransaction tx,

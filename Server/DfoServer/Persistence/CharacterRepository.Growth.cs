@@ -273,10 +273,19 @@ internal sealed partial class CharacterRepository
                 proficiencyGained = checked((uint)proficiency.Credited);
             }
         }
+        bool batchFrozenLoot = mariaDb && fiendwarTitle is null && questDrops is null && loot?.OrdinaryLukeDaily is null;
+        bool batchQuestConditions = batchFrozenLoot && prepared.Result.ClearFact is null && prepared.Result.RoomClearFact is null;
+        ActiveMainQuest[]? projectedActive = null;
         if (mariaBatchState is not null) ApplyGrowthBattlePass();
         if (mariaDb)
+        {
+            var growthWrites = new MariaDbRowCountWrites();
+            // 任务掉落回执引用成长回执，普通卢克先确认首掉资格。存在中间写入时保留原顺序。
+            if (batchFrozenLoot) SaveFrozenDungeonLoot(db, tx, owner, expected, prepared, loot, growthWrites);
+            if (batchQuestConditions) UpdateGrowthQuestConditions(growthWrites);
             ExecuteMariaDbGrowthWriteBatch(db, tx, characterUpdateBatch!, owner, expected, prepared, reward, plan,
-                proficiencyBefore, proficiencyChanged ? proficiencyAfter : null, proficiencyGained, committedBonuses, mariaBatchState);
+                proficiencyBefore, proficiencyChanged ? proficiencyAfter : null, proficiencyGained, committedBonuses, mariaBatchState, growthWrites);
+        }
         else
         {
             if (proficiencyChanged) WriteProficiency(db, tx, owner.Account, expected.Id, proficiencyBefore!.Value, proficiencyAfter!.Value);
@@ -286,20 +295,11 @@ internal sealed partial class CharacterRepository
         RecordFiendwarTitleDeath(db, tx, owner, fiendwarTitle);
         if (questDrops is not null) SaveQuestDrops(db,tx,owner.Account,questDrops,inventoryCharacter.Inventory);
         CommitOrdinaryLukeDrop(db, tx, owner, run, prepared, loot);
-        SaveFrozenDungeonLoot(db, tx, owner, expected, prepared, loot);
+        if (!batchFrozenLoot) SaveFrozenDungeonLoot(db, tx, owner, expected, prepared, loot);
+        // 婚约与清图账本读取含本次死亡的成长回执，清图还可能直接修改任务条件。
         current = ObserveMarriageClearInTransaction(db, tx, owner, run, prepared, current, MarriageResources);
-        bool questConditionsChanged = SaveOrVerifyQuestClear(db, tx, owner, run, prepared, current, verifyOnly: false);
-        if (quests is not null)
-        {
-            var active = prepared.Monster.AiCharacter is null
-                ? QuestHuntProgress.MonsterDeath(current.ActiveMainQuests,run.Entry,quests,prepared.Monster)
-                : QuestHuntProgress.AiCharacterDeath(current.ActiveMainQuests,run.Entry,quests,prepared.Monster.MonsterId);
-            active = QuestHuntProgress.QuestObjectRoomClear(active,run.Entry,quests,prepared.Result.ClearFact);
-            if (inventoryPlan is not null) active = QuestInventoryProgress.Refresh(active,inventoryCharacter.Inventory,quests,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),QuestEligibility.Completed(current));
-            active = QuestStateProgress.Refresh(active,current with { Level = plan.TargetLevel, Learning = plan.Learning,
-                Inventory = inventoryCharacter.Inventory },quests);
-            questConditionsChanged |= WriteQuestConditions(db,tx,expected.Id,current.ActiveMainQuests,active);
-        }
+        bool questClearChanged = SaveOrVerifyQuestClear(db, tx, owner, run, prepared, current, verifyOnly: false);
+        bool questConditionsChanged = !batchQuestConditions && UpdateGrowthQuestConditions();
         // 复用本事务实读的角色和库存提交结果，只重读成长及任务实际可变的字段。
         // 不能使用调用方旧expected替代current，也不能发布带临时UID的库存规划。
         var committedDungeonState = inventoryCharacter.DungeonState;
@@ -325,7 +325,9 @@ internal sealed partial class CharacterRepository
             Skills = skillsChanged ? ReadCharacterSkills(db, expected.Id, tx) : current.Skills,
             SkillSwitchInventory = skillsChanged ? ReadSkillSwitchInventory(db, expected.Id, tx) : inventoryCharacter.SkillSwitchInventory,
             DungeonState = committedDungeonState,
-            ActiveMainQuests = questConditionsChanged ? ReadActiveMainQuests(db, expected.Id, tx) : inventoryCharacter.ActiveMainQuests
+            ActiveMainQuests = questClearChanged || (!mariaDb && questConditionsChanged)
+                ? ReadActiveMainQuests(db, expected.Id, tx)
+                : projectedActive ?? inventoryCharacter.ActiveMainQuests
         };
         if (committed.Level != plan.TargetLevel || committed.Revision != plan.Revision + 1 || !SameLearning(committed.Learning, plan.Learning))
             throw new InvalidOperationException("持久成长结果与候选不一致");
@@ -340,6 +342,21 @@ internal sealed partial class CharacterRepository
             SpecialClearRewardSlots = specialClearReward?.Plan.ChangedSlots ?? [],
             SpecialClearRewardMailOverflow = specialClearReward is { Plan.OverflowItems.IsEmpty: false }
         };
+
+        bool UpdateGrowthQuestConditions(MariaDbRowCountWrites? growthWrites = null)
+        {
+            if (quests is null) return false;
+            var active = prepared.Monster.AiCharacter is null
+                ? QuestHuntProgress.MonsterDeath(current.ActiveMainQuests,run.Entry,quests,prepared.Monster)
+                : QuestHuntProgress.AiCharacterDeath(current.ActiveMainQuests,run.Entry,quests,prepared.Monster.MonsterId);
+            active = QuestHuntProgress.QuestObjectRoomClear(active,run.Entry,quests,prepared.Result.ClearFact);
+            if (inventoryPlan is not null) active = QuestInventoryProgress.Refresh(active,inventoryCharacter.Inventory,quests,DateTimeOffset.UtcNow.ToUnixTimeSeconds(),QuestEligibility.Completed(current));
+            active = QuestStateProgress.Refresh(active,current with { Level = plan.TargetLevel, Learning = plan.Learning,
+                Inventory = inventoryCharacter.Inventory },quests);
+            bool changed = WriteQuestConditions(db, tx, expected.Id, current.ActiveMainQuests, active, growthWrites);
+            if (mariaDb && changed) projectedActive = active.OrderBy(row => row.Slot).ToArray();
+            return changed;
+        }
 
         void ApplyGrowthBattlePass()
         {
@@ -416,7 +433,7 @@ internal sealed partial class CharacterRepository
         AccountOwners.Lease owner, Character expected, PreparedDungeonDeath prepared,
         DungeonExperienceReward reward, CharacterGrowthPlan plan, ProficiencyProgress? proficiencyBefore,
         ProficiencyProgress? proficiencyAfter, uint proficiencyGained, ExperienceBonuses? bonuses,
-        MariaGrowthBatchState? batchState = null)
+        MariaGrowthBatchState? batchState, MariaDbRowCountWrites writes)
     {
         using var receipt = CreateDungeonGrowthReceiptCommand(db, tx, owner, expected, prepared, reward, plan, proficiencyGained);
         using var batch = new MySqlBatch((MySqlConnection)db, (MySqlTransaction)tx);
@@ -462,7 +479,40 @@ internal sealed partial class CharacterRepository
             ExpectOne("公会经验回执写入行数异常");
         }
         batchState?.AppendWrites(batch, checks);
+        writes.AppendTo(batch, checks);
+        ExecuteMariaDbCheckedWrites(batch, checks);
+    }
 
+    sealed class MariaDbRowCountWrites
+    {
+        readonly List<(MySqlBatchCommand Command, string Failure)> pending = [];
+
+        public void Add(DbCommand command, string failure) => pending.Add((ToMariaBatchCommand(command), failure));
+
+        public void AppendTo(MySqlBatch batch, List<Action<Func<int>>> checks)
+        {
+            foreach (var (command, failure) in pending)
+            {
+                batch.BatchCommands.Add(command);
+                checks.Add(read =>
+                {
+                    if (read() != 1) throw new InvalidOperationException(failure);
+                });
+            }
+        }
+
+        public void Execute(DbConnection db, DbTransaction tx)
+        {
+            if (pending.Count == 0) return;
+            using var batch = new MySqlBatch((MySqlConnection)db, (MySqlTransaction)tx);
+            var checks = new List<Action<Func<int>>>();
+            AppendTo(batch, checks);
+            ExecuteMariaDbCheckedWrites(batch, checks);
+        }
+    }
+
+    static void ExecuteMariaDbCheckedWrites(MySqlBatch batch, List<Action<Func<int>>> checks)
+    {
         using var reader = batch.ExecuteReader();
         int ReadAffected()
         {
@@ -471,7 +521,7 @@ internal sealed partial class CharacterRepository
                 if (reader.FieldCount > 0 && reader.Read() && !reader.IsDBNull(0))
                     return checked(reader.GetInt32(0));
                 if (!reader.NextResult())
-                    throw new InvalidOperationException("MariaDB成长批量写入结果集不完整");
+                    throw new InvalidOperationException("MariaDB批量写入结果集不完整");
             }
         }
         foreach (var check in checks) check(ReadAffected);
