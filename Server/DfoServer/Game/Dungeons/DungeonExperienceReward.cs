@@ -47,7 +47,7 @@ internal static class DungeonKillExperiencePolicy
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(prepared);
         ArgumentNullException.ThrowIfNull(catalog);
-        if (!run.IsPendingDeath(prepared))
+        if (!run.IsPendingGrowthDeath(prepared))
             throw new InvalidOperationException("击杀经验只能规划当前待提交死亡");
         var monster = prepared.Monster;
         uint amount = run.Entry.DisableMonsterAndClearExperience ? 0 : Calculate(catalog.GetExperience(monster.CandidateLevel), run.Entry.ExperienceWeight,

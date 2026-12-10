@@ -153,6 +153,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
     readonly DfoServer.GameWorld.Items.SecretShopCatalog? secretShopRules;
     internal bool DefaultSecretShopSuppressed => resources is not null && secretShopRules is null;
     int cliSequence;
+    internal DfoServer.GameWorld.Dungeons.DungeonRoomCatalog? DungeonRooms { get; init; }
     readonly string pvfSource;
     string? previousPhase;
     public TcpTestFixture(ServerOptions source, string root, bool gm = false, TcpTestResources? resources = null,
@@ -436,7 +437,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
                     resources.Characters, resources.Learning, resources.ItemResources, log, quests, resources.Tutorials,
                     options.DevelopmentDungeonEntryProbe == DungeonEntryProbeMode.Disabled ? resources.TutorialScenes : null, resources.Adventure, resources.Expeditions, clock,resources.Growth,lukeStartPolicy,evildomHiddenDraw, promotions: CurrentPromotions, enablePromotionPage: enablePromotionPage, fiendwarMazeRandom: fiendwarMazeRandom, promotionItemResolver: promotionItemResolver, epicRoad2019Enabled: options.EpicRoad2019Enabled, dungeonCatalog: resources.Dungeons, enableMonsterMockBattle: monsterMockBattle,
                     // 无关业务隔离随机商人支线，专项显式提供出现表；生产Runtime不使用此缺省。
-                    secretShopRules: secretShopRules ?? Inventory.SecretShopTests.Silent());
+                    secretShopRules: secretShopRules ?? Inventory.SecretShopTests.Silent(), dungeonRooms: DungeonRooms);
                 Volatile.Write(ref runtimeHost, runtime);
                 try { await runtime.RunAsync(hostStop.Token); }
                 finally { Volatile.Write(ref runtimeHost, null); }

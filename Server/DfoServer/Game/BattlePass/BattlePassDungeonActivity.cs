@@ -77,7 +77,7 @@ internal sealed class BattlePassDungeonActivity
     static bool EligibleRaidMonsterDeath(SinglePlayerDungeonRun run, PreparedDungeonDeath prepared)
     {
         var e=run.Entry;var m=prepared.Monster;var id=prepared.Death.Identity;
-        return run.IsPendingDeath(prepared) &&
+        return run.IsPendingGrowthDeath(prepared) &&
             id==run.Snapshot.Identity && id.CharacterId==e.CharacterId && id.InstanceId!=Guid.Empty &&
             prepared.Death.EventId!=Guid.Empty && !e.IsPractice && !e.IsTrainingRoom && !e.IsTutorial &&
             !e.IsClassExperience && !e.IsQuestReplay && !e.IsAltar && !e.IsTagSystem &&

@@ -1,3 +1,4 @@
+using DfoServer.Network.Parsers;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Network.Builders;
@@ -449,9 +450,13 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     Name = name, Stage = stage, Attempts = attempts, ProviderCode = error is SqliteException sqlite ? sqlite.SqliteErrorCode : error.ErrorCode });
 
             var clientSequence = new ClientRequestSequence();
+            var readAhead = new DungeonDeathWaveReader(connection);
             while (!connection.Stop.IsCancellationRequested)
             {
-                var request = GameFrame.ParseClient(await connection.ReadAsync());
+                var request = await readAhead.ReadAsync();
+                var wave = options.DungeonKillWaveEnabled && commands.SupportsDeathWave && session.InFormalKillWaveContext && DungeonDeathWaveReader.IsDeath(request)
+                    ? await readAhead.CollectAsync(request, next => DungeonRequests.TryParseDeath(next.Body, out var death) &&
+                        death?.SinglePlayerStatistics is not null && session.CanBufferOrdinaryKill(death.ObjectKey)) : null;
                 request = request with { RequestSerial = clientSequence.Observe(request.Sequence) };
                 session.ObserveGuildRequest(request.RequestSerial);
                 bool loginPacket = request.Opcode is (ushort)CmdPacketType.LOGIN or (ushort)CmdPacketType.LOGIN_PRECHECK;
@@ -487,6 +492,18 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     await dailyFatigue.PublishAsync();
                     }
                     finally { context.CommandGate.Release(); }
+                    if (wave is { Count: > 1 })
+                    {
+                        var coalesced = await commands.DispatchDeathWaveAsync(context, wave);
+                        if (coalesced is not null)
+                        {
+                            foreach (var row in wave.Skip(1)) session.ObserveGuildRequest(clientSequence.Observe(row.Sequence));
+                            log.Write("formal_death_wave", new { Connection = connection.Id, Count = wave.Count, Outcome = coalesced.Value.ToString() });
+                            return coalesced.Value;
+                        }
+                        readAhead.ReplayTail(wave);
+                        wave = null;
+                    }
                     return await commands.DispatchAsync(context, request);
                 }, connection.Stop, (error, attempts) => LogBusy("dispatch", request, name, attempts, error));
                 // 瞬时忙锁不是连接故障：丢掉这一包继续读下一帧，会话保持在线；其它数据库错误仍按原语义关闭连接。
@@ -624,6 +641,13 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             }
             try
             {
+                if (session.InFormalKillWaveContext)
+                {
+                    // 收包断开也先与原命令门禁会合。队友的已受理波次必须完成提交或回滚。
+                    connection.Disconnect();
+                    await context.CommandGate.WaitAsync(CancellationToken.None);
+                    context.CommandGate.Release();
+                }
                 if (tradeParticipant is { } departing) RunCleanup("trade_release", () => trade?.Release(departing));
                 RunCleanup("native_dispose", () => nativeRegistration?.Dispose());
                 IAsyncDisposable?[] disposables = [context.PreyGuideWaiting, context.PcRoomTimePoint, dailyFatigue, revival, disguise, tagRevival, tagDeadline,

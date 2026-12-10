@@ -23,6 +23,19 @@ internal sealed class GameCommandRegistry(ItemCatalog? items = null)
     sealed record Registration(string Source, GameCommandHandler Handler, UserStateRequirement MinimumState, GameCommandGate? SharedGate);
     readonly Dictionary<ushort, Registration> registrations = [];
     FrozenDictionary<ushort, Registration>? commands;
+    internal Func<GameConnectionContext, IReadOnlyList<Packet>, Task<CommandResult?>>? DeathWaveHandler { private get; set; }
+
+    internal bool SupportsDeathWave => DeathWaveHandler is not null;
+
+    internal async Task<CommandResult?> DispatchDeathWaveAsync(GameConnectionContext context, IReadOnlyList<Packet> wave)
+    {
+        if (DeathWaveHandler is not { } handler) return null;
+        using var gates = await DispatchGateScope.EnterAsync(context, wave[0]);
+        context.DispatchGates = gates;
+        try { return await handler(context, wave); }
+        finally { context.DispatchGates = null; }
+    }
+
     public int Count => commands?.Count ?? registrations.Count;
     public void Register(CmdPacketType opcode, GameCommandHandler handler, string source,
         UserStateRequirement minimumState = UserStateRequirement.Owner, GameCommandGate? sharedGate = null)

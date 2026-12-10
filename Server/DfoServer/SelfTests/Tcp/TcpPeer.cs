@@ -229,6 +229,20 @@ internal sealed partial class TcpPeer : IDisposable
     public void SendAtSequence(ushort opcode, ushort wireSequence, byte[]? body = null)
     {
         body ??= [];
+        stream.Write(BuildRequestFrame(opcode, wireSequence, body));
+        if (opcode == 8 && body.AsSpan().SequenceEqual(new byte[] { 255, 255, 2 })) requestedRoster = true;
+        if (opcode == 7 && body.Length == 0) requestedRoster = false;
+    }
+
+    internal void SendDeathBurst(IEnumerable<byte[]> bodies)
+    {
+        using var frames = new MemoryStream();
+        foreach (var body in bodies) frames.Write(BuildRequestFrame(39, clientSequence++, body));
+        stream.Write(frames.GetBuffer().AsSpan(0, checked((int)frames.Length)));
+    }
+
+    static byte[] BuildRequestFrame(ushort opcode, ushort wireSequence, byte[] body)
+    {
         byte[] frame = new byte[13 + body.Length];
         frame[0] = 1;
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(1), opcode);
@@ -236,9 +250,7 @@ internal sealed partial class TcpPeer : IDisposable
         BinaryPrimitives.WriteUInt16LittleEndian(frame.AsSpan(11), wireSequence);
         body.CopyTo(frame, 13);
         BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(7), Crc(frame.AsSpan(11)));
-        stream.Write(frame);
-        if (opcode == 8 && body.AsSpan().SequenceEqual(new byte[] { 255, 255, 2 })) requestedRoster = true;
-        if (opcode == 7 && body.Length == 0) requestedRoster = false;
+        return frame;
     }
 
     // 可选通知探针会原样归还读到的下一包，后续Expect仍按严格包序断言，不跳过任何业务包。

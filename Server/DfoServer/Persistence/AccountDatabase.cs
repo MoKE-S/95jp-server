@@ -23,6 +23,15 @@ internal abstract class AccountDatabase
         }
         return BeginWrite(connection, action);
     }
+    internal virtual T RunReplayableWrite<T>(string action, Func<DbConnection, DbTransaction, T> body,
+        Action<int, int, int>? onRetry = null, bool deferred = false)
+    {
+        using var db = Open();
+        using var write = BeginWrite(db, action, deferred);
+        var result = body(db, write.Transaction);
+        write.Transaction.Commit();
+        return result;
+    }
     internal static DbTransaction ReadSnapshot(DbConnection connection) => connection is SqliteConnection sqlite
         ? sqlite.BeginRead() : ((MySqlConnection)connection).BeginTransaction(IsolationLevel.RepeatableRead, isReadOnly: true);
     internal abstract object AccountValue(string account);
@@ -273,15 +282,15 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         }
     }
     // 调用方只传入可完整重放的 SQL 主体。开事务或 COMMIT 出错不进入重试。
-    internal T RunReplayableWrite<T>(string action, Func<DbConnection, DbTransaction, T> body,
-        Action<int, int, int>? onRetry = null)
+    internal override T RunReplayableWrite<T>(string action, Func<DbConnection, DbTransaction, T> body,
+        Action<int, int, int>? onRetry = null, bool deferred = false)
     {
         const int retries = 2;
         for (int attempt = 0; ; attempt++)
         {
             int code;
             using (var db = Open())
-            using (var write = BeginWrite(db, action))
+            using (var write = BeginWrite(db, action, deferred))
             {
                 var tx = write.Transaction;
                 T result = default!;

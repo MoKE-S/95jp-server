@@ -76,6 +76,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         commands.Register(CmdPacketType.FINISH_LOADING, LoadedAsync, nameof(DungeonHandler), UserStateRequirement.DungeonContext);
         // 已记录死亡格式跨会话状态接收；实际死亡和奖励仍由当前上下文中的事实决定。
         commands.Register(CmdPacketType.DIE_MONSTER, DeathAsync, nameof(DungeonHandler));
+        commands.DeathWaveHandler = TryDeathWaveAsync;
         commands.Register(CmdPacketType.DIE_CHARACTER, CharacterDeathAsync, nameof(DungeonHandler), UserStateRequirement.DungeonContext);
         commands.Register(CmdPacketType.USE_COIN, UseCoinAsync, nameof(DungeonHandler), UserStateRequirement.DungeonContext);
         commands.Register(CmdPacketType.MOVE_MAP, MoveAsync, nameof(DungeonHandler), UserStateRequirement.DungeonContext);
@@ -763,7 +764,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
     }
 
     async Task<CommandResult> PublishDeathAsync(GameConnectionContext context, FormalDungeonDeathResult result,
-        Character? previousCharacter, uint objectKey, object audit)
+        Character? previousCharacter, uint objectKey, object audit, bool waveGrowthOnly = false)
     {
         var target = result.ReportedTarget;
         log.Write("formal_dungeon_death", new { Connection = context.Id, Recognized = true, context.Session.Phase,
@@ -821,7 +822,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         if (receipt.Entry.IsRevisedBeast && receipt.Entry.RevisedBeastEncounter is { } encounter &&
             target is not null && !encounter.UsesOrdinaryBossDeath(target.MonsterId))
             await context.Reply(CmdPacketType.DIE_MONSTER, RevisedBeastPackets.RetireAnne(result.MonsterKey), "revised_beast_anne_retired", Guard);
-        else
+        else if (!waveGrowthOnly)
             await context.Notify(NotiPacketType.DIE_MONSTER,
                 ExclusiveDropPackets.MonsterDeath(result.MonsterKey, dropRows, enteredDungeon, result.BossPositionUpdate), "formal_monster_death", Guard);
         if (receipt.Entry.IsRevisedBeast)

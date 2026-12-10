@@ -309,7 +309,7 @@ internal sealed class DungeonGroundState
         string source = resourceSource ?? resourceIdentity;
         var current = SynchronizeRoom();
         ushort key = prepared.Death.MonsterKey;
-        if (!run.IsPendingDeath(prepared) || !reservations.TryGetValue(key, out var reserved) ||
+        if (!run.IsPendingGrowthDeath(prepared) || !reservations.TryGetValue(key, out var reserved) ||
             !ReferenceEquals(monsters[key], prepared.Monster) || reserved[0].Map != current.CurrentMap ||
             prepared.Death.Identity != current.Identity || prepared.Result.Snapshot.CurrentMap != current.CurrentMap)
             throw new InvalidOperationException("地面冻结需要本Run当前精确死亡准备及已预留对象");
@@ -331,7 +331,7 @@ internal sealed class DungeonGroundState
             ArgumentNullException.ThrowIfNull(content);
             content.Validate();
         }
-        if (!run.IsPendingDeath(prepared) || run.Snapshot.Identity != current.Identity)
+        if (!run.IsPendingGrowthDeath(prepared) || run.Snapshot.Identity != current.Identity)
             throw new InvalidOperationException("冻结期间原死亡准备已失效");
         var grounds = contents.Select((content, index) => new DungeonGroundObject(prepared.Death.EventId, prepared.Death.Identity,
             reserved[index], content) { ResourceIdentity = source, UsesCollectionLedger = usesCollectionLedger }).ToImmutableArray();

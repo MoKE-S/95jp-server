@@ -80,6 +80,8 @@ internal sealed class DungeonRoomCatalog
         CatalogWarmupStep.From("DungeonRoomCatalog.cinematics", cinematics),
     ];
 
+    internal Func<DungeonRoomDefinition, DungeonRoomDefinition>? TestRoomTransform { private get; set; }
+
     private readonly PvfArchive archive;
     private DfoServer.GameWorld.Maps.MapGeometryConfig geometry = DfoServer.GameWorld.Maps.MapGeometryConfig.Empty;
     private readonly IReadOnlyDictionary<int, string> monsters;
@@ -169,7 +171,7 @@ internal sealed class DungeonRoomCatalog
                     throw new InvalidDataException("祭坛实际生成的怪物定义不存在：" + id);
             }
         // 基础图的ON START MAP也可声明向下换层；和末层返回共用同一严格ACT/CMT识别。
-        return room with
+        var parsed = room with
         {
             CinematicLayerReturn = ReadCinematicLayerReturn(room,tokens),
             ScriptedLayerReturn = room.Map.Kind == "layered" ? ReadScriptedLayerReturn(room) : null,
@@ -181,6 +183,7 @@ internal sealed class DungeonRoomCatalog
                 ? DungeonEvildomWarChallengeSpawnRules.Read(room, file => archive.Contains(file) ? archive.ReadTokens(file) : [],
                     archive.ResolveString, id => monsters.GetValueOrDefault(id)) : null
         };
+        return TestRoomTransform?.Invoke(parsed) ?? parsed;
     }
 
     public DungeonRoomDefinition WithBossRushMonsters(DungeonRoomDefinition room, BossRushCatalog catalog, int offset)

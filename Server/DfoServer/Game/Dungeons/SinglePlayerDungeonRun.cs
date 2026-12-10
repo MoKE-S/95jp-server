@@ -218,7 +218,7 @@ internal sealed partial class SinglePlayerDungeonRun
         room.Plan.Monsters.Any(monster => monster.MonsterId == id && monster.AiCharacter is not null && monster.IsFriendly &&
             !room.Dead.Contains(monster.ObjectKey) && !room.Culled.Contains(monster.ObjectKey) &&
             (!ReferenceEquals(room,current) || snapshot.LivingMonsters.Contains(monster.ObjectKey))));
-    internal bool HasPendingDeath => pendingDeath is not null || pendingPassiveClear is not null;
+    internal bool HasPendingDeath => pendingDeath is not null || pendingPassiveClear is not null || pendingGrowthWave is not null;
     internal bool HasPendingPassiveClear => pendingPassiveClear is not null;
     internal uint DungeonId => entry.DungeonId;
     internal DungeonElevatorState? CurrentElevator => current.Elevator;
@@ -874,7 +874,7 @@ internal sealed partial class SinglePlayerDungeonRun
     public DungeonDeathPreparation PrepareConfirmedDeath(ConfirmedDungeonMonsterDeath confirmed)
     {
         ArgumentNullException.ThrowIfNull(confirmed);
-        if (!ReferenceEquals(confirmed.Authority, authority) || pendingPassiveClear is not null)
+        if (!ReferenceEquals(confirmed.Authority, authority) || pendingPassiveClear is not null || pendingGrowthWave is not null)
             return new(DungeonRunOutcome.Rejected);
         if (deaths.TryGetValue(confirmed.EventId, out ConfirmedDungeonMonsterDeath? old))
             return new(SameDeath(old, confirmed)

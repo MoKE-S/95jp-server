@@ -1762,117 +1762,16 @@ internal sealed partial class GameSession
         if (dungeon.PendingDeathReward is null)
         {
             var at = (timeProvider ?? TimeProvider.System).GetUtcNow();
-            var basis = DungeonKillExperiencePolicy.Plan(dungeon.Run, pending, rewards, Selected.Level);
-            var bonuses = PlanExperience(Selected, ExperienceEvent.Kill, basis.Amount, 0, at.ToUnixTimeSeconds(), dungeon.Entry.DungeonId, dungeon.Entry.ExperienceEquipmentModule);
-            if (PartyDungeon is { IsExecutingDeath: true } party)
-            {
-                // 只认本实例当前成员，不用城镇队伍或入场时的人数；随原死亡冻结，重放不重新拆分。
-                int members = party.Members.Count(member => member.IsCurrent() && ReferenceEquals(member.Actor.Session.PartyDungeon, party));
-                if (members > 1) bonuses = bonuses.SplitPartyDisplay(rewards.GetPartyRate(members));
-            }
-            dungeon.PendingDeathReward = (pending, basis with
-                { BaseAmount = basis.Amount, Amount = bonuses.Total, GrowthContractExperience = bonuses.Amount(ExperienceBonusSource.GrowthContract),
-                    PotionExperience = bonuses.Amount(ExperienceBonusSource.Potion), Bonuses = bonuses }, at,
-                items is null ? default : EquipmentRarityBonusPolicy.Capture(Selected, items, at.ToUnixTimeSeconds(), dungeon.Entry.ExperienceEquipmentModule),
-                epicPieceBonuses is null ? 0 : EpicPieceBonusDropPolicy.Capture(Selected, epicPieceBonuses, at.ToUnixTimeSeconds(), dungeon.Entry.ExperienceEquipmentModule));
+            int partySize = PartyDungeon is { IsExecutingDeath: true } party
+                ? party.Members.Count(member => member.IsCurrent() && ReferenceEquals(member.Actor.Session.PartyDungeon, party)) : 1;
+            dungeon.PendingDeathReward = PlanFormalKill(dungeon, pending, Selected, rewards, at, partySize);
         }
         var frozen = dungeon.PendingDeathReward.Value;
         if (!ReferenceEquals(frozen.Death, pending))
             throw new InvalidOperationException("待提交死亡奖励不能借用另一事件的候选");
         var reward = frozen.Reward;
-        FrozenDungeonGroundDeath? loot = null;
-        int appliedEpicPieceBonus = 0;
-        int appliedHellRewardEpicPotionPercent = 0;
-        int appliedDungeonEpicPercent = 0;
-        ImmutableArray<int> appliedDropBuffIds = [];
-        int appliedBossDropPercent = 0;
-        if (dungeon.Ground.HasReservation(pending.Death.MonsterKey))
-        {
-            if (dungeon.DropPlans.TryGetValue(pending.Death.MonsterKey, out var generation))
-            {
-                if (DisasterDungeonPolicy.IsRewardStone(dungeon.Entry, pending.Monster) &&
-                    !DisasterDungeonPolicy.CanRewardStone(dungeon.Run, dungeon.Authority, pending))
-                    generation = new(generation.ResourceSource, []);
-                if (dungeon.HellRewardPlans.TryGetValue(pending.Death.MonsterKey, out var rewardPlan) &&
-                    dungeon.Run.IsLastLivingHellWaveMember(pending.Death.MonsterKey)) generation = rewardPlan;
-                appliedEpicPieceBonus = generation.AcceptsEpicPieceBonus ? frozen.EpicPieceBonus : 0;
-                if (riftNamedEpics is { } namedEpics && namedEpics.Applies(dungeon.Entry, pending.Monster))
-                    generation = namedEpics.Rewrite(generation, dungeon.Entry, pending.Monster,
-                        dungeon.Run.ConfirmedDistinctMonsterCount(monster => namedEpics.IsNamedKill(dungeon.Entry, monster)));
-                OrdinaryLukeDropClaim? daily = null;
-                if (generation.OrdinaryLukeDailySource is { } source && dungeon.Entry.OrdinaryLukeDay is { } day)
-                {
-                    if (!OrdinaryLukeProgress.Applies(dungeon.Entry) || source != pending.Monster.MonsterId)
-                        throw new InvalidDataException("普通卢克每日源怪与原计划不一致");
-                    var first = repository.LoadOrdinaryLukeDropEvent(owner, Selected.Id, day, source);
-                    // SQL提交返回丢失时，同一event仍恢复原冻结候选；其它Run/房间同源怪不再抽样。
-                    daily = new(day, source, first is null || first == pending.Death.EventId);
-                }
-                loot = dungeon.Ground.GetOrFreezeAssets(pending, () =>
-                {
-                    var now = frozen.At;
-                    // 个人掉落沿用第一档；队内有效成长契约人数对应的其余档位尚未接入。
-                    int bonus = GrowthContractPolicy.Active(Selected, contracts?.Growth, now.ToUnixTimeSeconds()) &&
-                        !dungeon.Entry.IsTutorial && !dungeon.Entry.IsTrainingRoom ? contracts!.Growth!.IndependentDropPercent[0] : 0;
-                    int antoniumBonus = !dungeon.Entry.IsTutorial && !dungeon.Entry.IsTrainingRoom &&
-                        generation.AcceptsAntoniumDropBonus
-                        ? DfoServer.Game.Adventure.AdventureBenefitPolicy.AntoniumDropBasisPoints(ReadAdventureLevel(), repository.AdventureCatalog)
-                        : 0;
-                    int epicBonus = EpicDropPotionBonus(Selected, now);
-                    var boosted = generation.WithGrowthContract(bonus).WithAntoniumDropBonus(antoniumBonus).WithEpicDropBonus(epicBonus);
-                    int lanternBonus = EpicDropPotionBonus(Selected, now, hellRewardOnly: true);
-                    var lanternPlan = boosted.WithEpicDropBonus(lanternBonus, hellRewardOnly: true);
-                    if (!ReferenceEquals(lanternPlan, boosted)) appliedHellRewardEpicPotionPercent = lanternBonus;
-                    boosted = lanternPlan;
-                    if (dungeon.Entry.IsHellLegend)
-                        boosted = boosted.WithEpicDropBonus(HellLegendEpicDropPotionBonus(Selected, now),
-                            HellLegendEpicDropBuffDefinition.BonusScale);
-                    var compositeBuffs = ActiveCompositeDropBuffs(now.ToUnixTimeMilliseconds());
-                    appliedDropBuffIds = compositeBuffs.Where(buff => DungeonEpicDropBuffPolicy.Applies(buff, dungeon.Entry))
-                        .Select(buff => buff.BuffId).ToImmutableArray();
-                    int matchBonus = compositeBuffs.Sum(buff => DungeonEpicDropBuffPolicy.Bonus(buff, dungeon.Entry));
-                    var matchPlan = boosted.WithEpicDropBonus(matchBonus, DungeonEpicDropBuffPolicy.BonusScale, includeDirectEpic: true);
-                    if (!ReferenceEquals(matchPlan, boosted)) appliedDungeonEpicPercent = matchBonus;
-                    boosted = matchPlan;
-                    boosted = boosted.WithEquipmentRarityBonus(frozen.RarityBonus);
-                    boosted = boosted.WithEpicPieceBonus(frozen.EpicPieceBonus);
-                    int bossBonus = compositeBuffs.Sum(buff => DungeonEpicDropBuffPolicy.BossBonus(buff, dungeon.Entry, pending.Monster));
-                    var bossPlan = boosted.WithBossDropBonus(bossBonus);
-                    if (!ReferenceEquals(bossPlan, boosted)) appliedBossDropPercent = bossBonus;
-                    boosted = bossPlan;
-                    var usedEffects = compositeBuffs.Where(buff =>
-                        appliedDungeonEpicPercent > 0 && DungeonEpicDropBuffPolicy.Bonus(buff, dungeon.Entry) > 0 ||
-                        appliedBossDropPercent > 0 && DungeonEpicDropBuffPolicy.BossBonus(buff, dungeon.Entry, pending.Monster) > 0)
-                        .Select(buff => buff.BuffId).ToHashSet();
-                    dungeon.PendingVariousEffectApplications = LiveVariousBuffs(now.ToUnixTimeMilliseconds())
-                        .Where(row => row.Lifetime == VariousBuffLifetime.EffectApplications && usedEffects.Contains(row.BuffId))
-                        .Select(row => row.BuffId).ToImmutableArray();
-                    bool epicRoadAvailable = dungeon.Entry.DungeonId is not (400000097 or 400000098) ||
-                        serverEvents?.Read(Game.Events.ServerEventService.EpicRoadId).Active == true;
-                    var ordinary = boosted.Generate(dungeon.Draw, now, epicRoadAvailable);
-                    if (springTreasure is null || !SpringTreasureDropPolicy.MayDrop(dungeon.Entry, pending.Monster)) return ordinary;
-                    return ordinary.Concat(springTreasure.Generate(Selected, dungeon.Entry, pending.Monster, dungeon.Draw, now,
-                        debugSettings?.IgnoreCashShopAbsoluteExpiration == true, debugSettings?.IgnoreCashShopUsablePeriod == true)).ToArray();
-                }, generation.ResourceSource + (springTreasure is not null && SpringTreasureDropPolicy.MayDrop(dungeon.Entry, pending.Monster)
-                    ? "|" + SpringTreasureDropPolicy.Rule : ""), daily);
-            }
-            else if (springTreasure is not null && SpringTreasureDropPolicy.MayDrop(dungeon.Entry, pending.Monster))
-                loot = dungeon.Ground.GetOrFreezeAssets(pending, () =>
-                {
-                    var choice = DungeonExplicitDropPolicy.Select(dungeon.Pools[pending.Monster.MonsterId],
-                        dungeon.Draw(DungeonExplicitDropPolicy.TriggerDenominator), dungeon.Draw(DungeonExplicitDropPolicy.SelectionDenominator));
-                    var ordinary = choice is null ? Array.Empty<DungeonGroundContent>() :
-                        new[] { new DungeonGroundContent(InventoryRewardGrantService.Create(choice.Template, choice.Count)) };
-                    return ordinary.Concat(springTreasure.Generate(Selected, dungeon.Entry, pending.Monster, dungeon.Draw, frozen.At,
-                        debugSettings?.IgnoreCashShopAbsoluteExpiration == true, debugSettings?.IgnoreCashShopUsablePeriod == true)).ToArray();
-                }, "explicit|" + SpringTreasureDropPolicy.Rule);
-            else loot = dungeon.Ground.GetOrFreeze(pending, () =>
-            {
-                var choice = DungeonExplicitDropPolicy.Select(dungeon.Pools[pending.Monster.MonsterId],
-                    dungeon.Draw(DungeonExplicitDropPolicy.TriggerDenominator), dungeon.Draw(DungeonExplicitDropPolicy.SelectionDenominator));
-                return choice is null ? null : InventoryRewardGrantService.Create(choice.Template, choice.Count);
-            });
-        }
+        var (loot, appliedEpicPieceBonus, appliedHellRewardEpicPotionPercent, appliedDungeonEpicPercent, appliedDropBuffIds, appliedBossDropPercent) =
+            FreezeFormalKillLoot(dungeon, pending, Selected, frozen);
         byte previousLevel = Selected.Level;
         var previousQuests = Selected.ActiveMainQuests;
         if (dungeon.QuestDrops is { } resources)
@@ -1900,30 +1799,7 @@ internal sealed partial class GameSession
         if (loot is not null && !dungeon.Ground.PublishCommitted(pending, loot, directPickup.GroundKeys))
             throw new InvalidOperationException("已提交掉落的原准备不能发布");
         SetState(dungeon.Run.Phase == SinglePlayerDungeonPhase.Settlement ? SessionPhase.Settlement : SessionPhase.Dungeon);
-        // 满级入口线后角色经验到账为 0，击杀累计改用「角色到账 + 熟练度到账」的有效经验。
-        uint effective = checked(committed.Commit.GainedExperience + committed.Commit.ProficiencyGained);
-        var appliedBonuses = reward.Bonuses?.Applied(effective);
-        dungeon.KillExperienceTotal = checked(dungeon.KillExperienceTotal + effective);
-        dungeon.KillGrowthContractExperience = checked(dungeon.KillGrowthContractExperience +
-            (appliedBonuses?.Amount(ExperienceBonusSource.GrowthContract) ??
-            GrowthContractPolicy.AppliedBonus(reward.Amount - reward.GrowthContractExperience,
-                reward.GrowthContractExperience, effective)));
-        // 结果页杀怪侧装备加成行按每只怪实际到账的分项累计；未冻结分项的历史奖励没有该口径，保持 0。
-        dungeon.KillEquipmentExperience = checked(dungeon.KillEquipmentExperience +
-            (appliedBonuses?.Amount(ExperienceBonusSource.Equipment) ?? 0));
-        dungeon.KillFatigueBurningExperience = checked(dungeon.KillFatigueBurningExperience +
-            (appliedBonuses?.Amount(ExperienceBonusSource.FatigueBurning) ?? 0));
-        // 只累计提交后实际到账的分项，保留公会资格事务复核和满级熟练度封顶。
-        dungeon.KillGuildExperience = checked(dungeon.KillGuildExperience +
-            (appliedBonuses?.Amount(ExperienceBonusSource.Guild) ?? 0));
-        dungeon.KillFatigueBuffExperience = checked(dungeon.KillFatigueBuffExperience +
-            (appliedBonuses?.Amount(ExperienceBonusSource.FatigueBuff) ?? 0));
-        dungeon.KillPartyExperience = checked(dungeon.KillPartyExperience +
-            (appliedBonuses?.Amount(ExperienceBonusSource.Party) ?? 0));
-        dungeon.KillObjectExperience.Add(new(pending.Death.MonsterKey, reward.BaseAmount));
-        // 领主行独立于明细列表：客户端用评分段147槽显示，不取该对象在151/155里的条目。
-        if (pending.Monster.IsBoss)
-            dungeon.KillBossExperience = checked(dungeon.KillBossExperience + reward.BaseAmount);
+        RecordFormalKill(dungeon, pending, reward, committed.Commit);
         if (committed.Death.ClearFact is not null)
             dungeon.ClearTimeMilliseconds = ElapsedClearMilliseconds(dungeon);
         var floorDrops = loot?.Grounds ?? [];
@@ -1959,6 +1835,152 @@ internal sealed partial class GameSession
             CulledMonsterKeys = committed.Death.CulledMonsterKeys
         }, dungeon, target);
     });
+
+    static void RecordFormalKill(FormalDungeon dungeon, PreparedDungeonDeath pending, DungeonExperienceReward reward,
+        DungeonGrowthCommit committed)
+    {
+        // 满级入口线后角色经验到账为 0，击杀累计改用「角色到账 + 熟练度到账」的有效经验。
+        uint effective = checked(committed.GainedExperience + committed.ProficiencyGained);
+        var appliedBonuses = reward.Bonuses?.Applied(effective);
+        dungeon.KillExperienceTotal = checked(dungeon.KillExperienceTotal + effective);
+        dungeon.KillGrowthContractExperience = checked(dungeon.KillGrowthContractExperience +
+            (appliedBonuses?.Amount(ExperienceBonusSource.GrowthContract) ??
+            GrowthContractPolicy.AppliedBonus(reward.Amount - reward.GrowthContractExperience,
+                reward.GrowthContractExperience, effective)));
+        // 结果页杀怪侧装备加成行按每只怪实际到账的分项累计；未冻结分项的历史奖励没有该口径，保持 0。
+        dungeon.KillEquipmentExperience = checked(dungeon.KillEquipmentExperience +
+            (appliedBonuses?.Amount(ExperienceBonusSource.Equipment) ?? 0));
+        dungeon.KillFatigueBurningExperience = checked(dungeon.KillFatigueBurningExperience +
+            (appliedBonuses?.Amount(ExperienceBonusSource.FatigueBurning) ?? 0));
+        // 只累计提交后实际到账的分项，保留公会资格事务复核和满级熟练度封顶。
+        dungeon.KillGuildExperience = checked(dungeon.KillGuildExperience +
+            (appliedBonuses?.Amount(ExperienceBonusSource.Guild) ?? 0));
+        dungeon.KillFatigueBuffExperience = checked(dungeon.KillFatigueBuffExperience +
+            (appliedBonuses?.Amount(ExperienceBonusSource.FatigueBuff) ?? 0));
+        dungeon.KillPartyExperience = checked(dungeon.KillPartyExperience +
+            (appliedBonuses?.Amount(ExperienceBonusSource.Party) ?? 0));
+        dungeon.KillObjectExperience.Add(new(pending.Death.MonsterKey, reward.BaseAmount));
+        // 领主行独立于明细列表：客户端用评分段147槽显示，不取该对象在151/155里的条目。
+        if (pending.Monster.IsBoss)
+            dungeon.KillBossExperience = checked(dungeon.KillBossExperience + reward.BaseAmount);
+    }
+
+    (PreparedDungeonDeath Death, DungeonExperienceReward Reward, DateTimeOffset At, EquipmentRarityBonus RarityBonus, int EpicPieceBonus)
+        PlanFormalKill(FormalDungeon dungeon, PreparedDungeonDeath pending, Character character,
+            DungeonKillExperienceCatalog rewards, DateTimeOffset at, int partySize)
+    {
+        var basis = DungeonKillExperiencePolicy.Plan(dungeon.Run, pending, rewards, character.Level);
+        var bonuses = PlanExperience(character, ExperienceEvent.Kill, basis.Amount, 0, at.ToUnixTimeSeconds(), dungeon.Entry.DungeonId, dungeon.Entry.ExperienceEquipmentModule);
+        // 以固定实例名册冻结队伍分量。
+        if (partySize > 1) bonuses = bonuses.SplitPartyDisplay(rewards.GetPartyRate(partySize));
+        return (pending, basis with
+        {
+            BaseAmount = basis.Amount, Amount = bonuses.Total,
+            GrowthContractExperience = bonuses.Amount(ExperienceBonusSource.GrowthContract),
+            PotionExperience = bonuses.Amount(ExperienceBonusSource.Potion), Bonuses = bonuses
+        }, at, items is null ? default : EquipmentRarityBonusPolicy.Capture(character, items, at.ToUnixTimeSeconds(), dungeon.Entry.ExperienceEquipmentModule),
+            epicPieceBonuses is null ? 0 : EpicPieceBonusDropPolicy.Capture(character, epicPieceBonuses, at.ToUnixTimeSeconds(), dungeon.Entry.ExperienceEquipmentModule));
+    }
+
+    (FrozenDungeonGroundDeath? Loot, int EpicPiece, int HellPotion, int EpicPercent, ImmutableArray<int> BuffIds, int BossPercent)
+        FreezeFormalKillLoot(FormalDungeon dungeon, PreparedDungeonDeath pending, Character character,
+            (PreparedDungeonDeath Death, DungeonExperienceReward Reward, DateTimeOffset At, EquipmentRarityBonus RarityBonus, int EpicPieceBonus) frozen)
+    {
+        FrozenDungeonGroundDeath? loot = null;
+        int appliedEpicPieceBonus = 0;
+        int appliedHellRewardEpicPotionPercent = 0;
+        int appliedDungeonEpicPercent = 0;
+        ImmutableArray<int> appliedDropBuffIds = [];
+        int appliedBossDropPercent = 0;
+        if (dungeon.Ground.HasReservation(pending.Death.MonsterKey))
+        {
+            if (dungeon.DropPlans.TryGetValue(pending.Death.MonsterKey, out var generation))
+            {
+                if (DisasterDungeonPolicy.IsRewardStone(dungeon.Entry, pending.Monster) &&
+                    !DisasterDungeonPolicy.CanRewardStone(dungeon.Run, dungeon.Authority, pending))
+                    generation = new(generation.ResourceSource, []);
+                if (dungeon.HellRewardPlans.TryGetValue(pending.Death.MonsterKey, out var rewardPlan) &&
+                    dungeon.Run.IsLastLivingHellWaveMember(pending.Death.MonsterKey)) generation = rewardPlan;
+                appliedEpicPieceBonus = generation.AcceptsEpicPieceBonus ? frozen.EpicPieceBonus : 0;
+                if (riftNamedEpics is { } namedEpics && namedEpics.Applies(dungeon.Entry, pending.Monster))
+                    generation = namedEpics.Rewrite(generation, dungeon.Entry, pending.Monster,
+                        dungeon.Run.ConfirmedDistinctMonsterCount(monster => namedEpics.IsNamedKill(dungeon.Entry, monster)));
+                OrdinaryLukeDropClaim? daily = null;
+                if (generation.OrdinaryLukeDailySource is { } source && dungeon.Entry.OrdinaryLukeDay is { } day)
+                {
+                    if (!OrdinaryLukeProgress.Applies(dungeon.Entry) || source != pending.Monster.MonsterId)
+                        throw new InvalidDataException("普通卢克每日源怪与原计划不一致");
+                    var first = repository.LoadOrdinaryLukeDropEvent(owner, character.Id, day, source);
+                    // SQL提交返回丢失时，同一event仍恢复原冻结候选；其它Run/房间同源怪不再抽样。
+                    daily = new(day, source, first is null || first == pending.Death.EventId);
+                }
+                loot = dungeon.Ground.GetOrFreezeAssets(pending, () =>
+                {
+                    var now = frozen.At;
+                    // 个人掉落沿用第一档；队内有效成长契约人数对应的其余档位尚未接入。
+                    int bonus = GrowthContractPolicy.Active(character, contracts?.Growth, now.ToUnixTimeSeconds()) &&
+                        !dungeon.Entry.IsTutorial && !dungeon.Entry.IsTrainingRoom ? contracts!.Growth!.IndependentDropPercent[0] : 0;
+                    int antoniumBonus = !dungeon.Entry.IsTutorial && !dungeon.Entry.IsTrainingRoom &&
+                        generation.AcceptsAntoniumDropBonus
+                        ? DfoServer.Game.Adventure.AdventureBenefitPolicy.AntoniumDropBasisPoints(ReadAdventureLevel(), repository.AdventureCatalog)
+                        : 0;
+                    int epicBonus = EpicDropPotionBonus(character, now);
+                    var boosted = generation.WithGrowthContract(bonus).WithAntoniumDropBonus(antoniumBonus).WithEpicDropBonus(epicBonus);
+                    int lanternBonus = EpicDropPotionBonus(character, now, hellRewardOnly: true);
+                    var lanternPlan = boosted.WithEpicDropBonus(lanternBonus, hellRewardOnly: true);
+                    if (!ReferenceEquals(lanternPlan, boosted)) appliedHellRewardEpicPotionPercent = lanternBonus;
+                    boosted = lanternPlan;
+                    if (dungeon.Entry.IsHellLegend)
+                        boosted = boosted.WithEpicDropBonus(HellLegendEpicDropPotionBonus(character, now),
+                            HellLegendEpicDropBuffDefinition.BonusScale);
+                    var compositeBuffs = ActiveCompositeDropBuffs(now.ToUnixTimeMilliseconds());
+                    appliedDropBuffIds = compositeBuffs.Where(buff => DungeonEpicDropBuffPolicy.Applies(buff, dungeon.Entry))
+                        .Select(buff => buff.BuffId).ToImmutableArray();
+                    int matchBonus = compositeBuffs.Sum(buff => DungeonEpicDropBuffPolicy.Bonus(buff, dungeon.Entry));
+                    var matchPlan = boosted.WithEpicDropBonus(matchBonus, DungeonEpicDropBuffPolicy.BonusScale, includeDirectEpic: true);
+                    if (!ReferenceEquals(matchPlan, boosted)) appliedDungeonEpicPercent = matchBonus;
+                    boosted = matchPlan;
+                    boosted = boosted.WithEquipmentRarityBonus(frozen.RarityBonus);
+                    boosted = boosted.WithEpicPieceBonus(frozen.EpicPieceBonus);
+                    int bossBonus = compositeBuffs.Sum(buff => DungeonEpicDropBuffPolicy.BossBonus(buff, dungeon.Entry, pending.Monster));
+                    var bossPlan = boosted.WithBossDropBonus(bossBonus);
+                    if (!ReferenceEquals(bossPlan, boosted)) appliedBossDropPercent = bossBonus;
+                    boosted = bossPlan;
+                    var usedEffects = compositeBuffs.Where(buff =>
+                        appliedDungeonEpicPercent > 0 && DungeonEpicDropBuffPolicy.Bonus(buff, dungeon.Entry) > 0 ||
+                        appliedBossDropPercent > 0 && DungeonEpicDropBuffPolicy.BossBonus(buff, dungeon.Entry, pending.Monster) > 0)
+                        .Select(buff => buff.BuffId).ToHashSet();
+                    dungeon.PendingVariousEffectApplications = LiveVariousBuffs(now.ToUnixTimeMilliseconds())
+                        .Where(row => row.Lifetime == VariousBuffLifetime.EffectApplications && usedEffects.Contains(row.BuffId))
+                        .Select(row => row.BuffId).ToImmutableArray();
+                    bool epicRoadAvailable = dungeon.Entry.DungeonId is not (400000097 or 400000098) ||
+                        serverEvents?.Read(Game.Events.ServerEventService.EpicRoadId).Active == true;
+                    var ordinary = boosted.Generate(dungeon.Draw, now, epicRoadAvailable);
+                    if (springTreasure is null || !SpringTreasureDropPolicy.MayDrop(dungeon.Entry, pending.Monster)) return ordinary;
+                    return ordinary.Concat(springTreasure.Generate(character, dungeon.Entry, pending.Monster, dungeon.Draw, now,
+                        debugSettings?.IgnoreCashShopAbsoluteExpiration == true, debugSettings?.IgnoreCashShopUsablePeriod == true)).ToArray();
+                }, generation.ResourceSource + (springTreasure is not null && SpringTreasureDropPolicy.MayDrop(dungeon.Entry, pending.Monster)
+                    ? "|" + SpringTreasureDropPolicy.Rule : ""), daily);
+            }
+            else if (springTreasure is not null && SpringTreasureDropPolicy.MayDrop(dungeon.Entry, pending.Monster))
+                loot = dungeon.Ground.GetOrFreezeAssets(pending, () =>
+                {
+                    var choice = DungeonExplicitDropPolicy.Select(dungeon.Pools[pending.Monster.MonsterId],
+                        dungeon.Draw(DungeonExplicitDropPolicy.TriggerDenominator), dungeon.Draw(DungeonExplicitDropPolicy.SelectionDenominator));
+                    var ordinary = choice is null ? Array.Empty<DungeonGroundContent>() :
+                        new[] { new DungeonGroundContent(InventoryRewardGrantService.Create(choice.Template, choice.Count)) };
+                    return ordinary.Concat(springTreasure.Generate(character, dungeon.Entry, pending.Monster, dungeon.Draw, frozen.At,
+                        debugSettings?.IgnoreCashShopAbsoluteExpiration == true, debugSettings?.IgnoreCashShopUsablePeriod == true)).ToArray();
+                }, "explicit|" + SpringTreasureDropPolicy.Rule);
+            else loot = dungeon.Ground.GetOrFreeze(pending, () =>
+            {
+                var choice = DungeonExplicitDropPolicy.Select(dungeon.Pools[pending.Monster.MonsterId],
+                    dungeon.Draw(DungeonExplicitDropPolicy.TriggerDenominator), dungeon.Draw(DungeonExplicitDropPolicy.SelectionDenominator));
+                return choice is null ? null : InventoryRewardGrantService.Create(choice.Template, choice.Count);
+            });
+        }
+        return (loot, appliedEpicPieceBonus, appliedHellRewardEpicPotionPercent, appliedDungeonEpicPercent, appliedDropBuffIds, appliedBossDropPercent);
+    }
 
     static FormalDungeonDeathResult AttachBossRushHud(FormalDungeonDeathResult result, FormalDungeon dungeon,
         DungeonPlannedMonster? target)

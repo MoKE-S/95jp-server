@@ -36,7 +36,7 @@ internal sealed partial class CharacterRepository
         return result;
     });
 
-    internal void ValidateCommitDungeonGrowth(AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, DungeonExperienceReward reward, CharacterGrowthCatalog catalog, FrozenDungeonGroundDeath? loot, QuestDropPlan? questDrops, DfoServer.Game.Inventory.Services.EquipmentGrowthPlan? equipmentGrowth, DfoServer.Game.Raids.AntonRaidBattle.FiendwarTitleDeath? fiendwarTitle, DungeonDirectPickupPlan? directPickup, SpecialDungeonClearRewardPlan? specialClearReward)
+    internal void ValidateCommitDungeonGrowth(AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, DungeonExperienceReward reward, CharacterGrowthCatalog catalog, FrozenDungeonGroundDeath? loot, QuestDropPlan? questDrops, DfoServer.Game.Inventory.Services.EquipmentGrowthPlan? equipmentGrowth, DfoServer.Game.Raids.AntonRaidBattle.FiendwarTitleDeath? fiendwarTitle, DungeonDirectPickupPlan? directPickup, SpecialDungeonClearRewardPlan? specialClearReward, PreparedDungeonGrowthWave? wave = null)
     {
         ArgumentNullException.ThrowIfNull(expected);
         ArgumentNullException.ThrowIfNull(run);
@@ -51,7 +51,8 @@ internal sealed partial class CharacterRepository
         }
         ulong amount = reward.Amount;
         bool noKillExperience = run.Entry.DisableMonsterAndClearExperience || run.Entry.ExperienceWeight == 0;
-        if (run.TagEvildomLife is not null || !run.IsPendingDeath(prepared) || prepared.Death.Identity.CharacterId != expected.Id ||
+        if (run.TagEvildomLife is not null || !(wave is null ? run.IsPendingDeath(prepared) :
+            run.IsPendingGrowthWave(wave) && wave.Deaths.Contains(prepared)) || prepared.Death.Identity.CharacterId != expected.Id ||
             (noKillExperience ? amount != 0 : amount == 0) ||
             string.IsNullOrWhiteSpace(reward.RuleId) || reward.RuleId.Length > 128 || reward.MonsterId != prepared.Monster.MonsterId ||
             reward.MonsterLevel != prepared.Monster.CandidateLevel || reward.ResourceSource != DungeonKillExperienceCatalog.ResourcePath)
@@ -69,9 +70,9 @@ internal sealed partial class CharacterRepository
     }
 
     // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
-    internal DungeonGrowthCommit CommitDungeonGrowthInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, DungeonExperienceReward reward, CharacterGrowthCatalog catalog, FrozenDungeonGroundDeath? loot, QuestDropPlan? questDrops, DfoServer.Game.Inventory.Services.EquipmentGrowthPlan? equipmentGrowth, DfoServer.Game.Raids.AntonRaidBattle.FiendwarTitleDeath? fiendwarTitle, DungeonDirectPickupPlan? directPickup, SpecialDungeonClearRewardPlan? specialClearReward)
+    internal DungeonGrowthCommit CommitDungeonGrowthInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, DungeonExperienceReward reward, CharacterGrowthCatalog catalog, FrozenDungeonGroundDeath? loot, QuestDropPlan? questDrops, DfoServer.Game.Inventory.Services.EquipmentGrowthPlan? equipmentGrowth, DfoServer.Game.Raids.AntonRaidBattle.FiendwarTitleDeath? fiendwarTitle, DungeonDirectPickupPlan? directPickup, SpecialDungeonClearRewardPlan? specialClearReward, PreparedDungeonGrowthWave? wave = null)
     {
-        ValidateCommitDungeonGrowth(owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth, fiendwarTitle, directPickup, specialClearReward);
+        ValidateCommitDungeonGrowth(owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth, fiendwarTitle, directPickup, specialClearReward, wave);
         if (run.Entry.IsAltar)
             return CommitAltarQuestDeathInTransaction(db, tx, owner, expected, run, prepared, reward, catalog, questDrops);
         ulong amount = reward.Amount;

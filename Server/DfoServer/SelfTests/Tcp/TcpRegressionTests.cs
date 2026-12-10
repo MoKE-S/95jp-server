@@ -453,6 +453,8 @@ internal static class TcpRegressionTests
             DungeonGrowthRepositoryTests.Run(resources.Towns, resources.Archive, resources.Characters);
             await FormalDungeonSessionTests.RunAsync(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
         }),
+        ("dungeon-growth-wave-storage", (_, root, resources) => DungeonGrowthRepositoryTests.RunWaveTransactionFixtureAsync(root, resources)),
+        ("dungeon-growth-wave-wire", PartyDungeonTcpTests.RunGrowthWaveAsync),
         ("grief-tower", FormalDungeonTcpTests.RunGriefAsync),
         ("durability", FormalDungeonTcpTests.RunDurabilityAsync),
         ("dungeon-training", FormalDungeonTcpTests.RunTrainingAsync),

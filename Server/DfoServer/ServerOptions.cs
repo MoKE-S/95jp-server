@@ -60,6 +60,8 @@ internal sealed record ServerOptions
     // 每周地下城信息下发；默认 Slots（就绪后回读配置并下发721/720），Full 另发719，Off 回退旧行为。
     public Game.Adventure.AdventureWeeklyMode AdventureWeekly { get; init; } = Game.Adventure.AdventureWeeklyMode.Slots;
     public int SessionTtlSeconds { get; init; } = 300;
+    // 本地对照夹具用同一接收端测量逐只提交。
+    internal bool DungeonKillWaveEnabled { get; init; } = true;
     public bool PartyRelayEnabled { get; init; }
     public string? PartyRelayAddress { get; init; }
     public string? PartyRelayPorts { get; init; }

@@ -128,7 +128,8 @@ internal static class ServerRuntime
         Func<int, int>? evildomHiddenDraw = null, Func<CashShopPromotionCatalog>? promotions = null, bool enablePromotionPage = false,
         Random? fiendwarMazeRandom = null, CashShopPromotionConfiguration? promotionConfiguration = null,
         Func<int, ItemTemplate>? promotionItemResolver = null, bool epicRoad2019Enabled = false, DungeonCatalog? dungeonCatalog = null,
-        bool enableMonsterMockBattle = true, SecretShopCatalog? secretShopRules = null, AccountDatabase? database = null)
+        bool enableMonsterMockBattle = true, SecretShopCatalog? secretShopRules = null, AccountDatabase? database = null,
+        DungeonRoomCatalog? dungeonRooms = null)
     {
         database ??= new SqliteAccountDatabase(Path.Combine(options.DataDirectory, "game.db"));
         quests = quests.WithCreatures(itemResources.Creatures).WithItems(itemResources.Items);
@@ -725,7 +726,7 @@ internal static class ServerRuntime
         {
             selectionDungeons = dungeonCatalog;
             assaultMode = StartupStage.Run(log, "Assault mode catalog", () => AssaultModeCatalog.Load(pvf, dungeonCatalog));
-            var rooms = StartupStage.Run(log, "Dungeon room catalog", () => fiendwarRooms ?? DungeonRoomCatalog.Load(pvf, towns.Geometry));
+            var rooms = StartupStage.Run(log, "Dungeon room catalog", () => dungeonRooms ?? fiendwarRooms ?? DungeonRoomCatalog.Load(pvf, towns.Geometry));
             operationHope = StartupStage.Run(log, "Operation Hope catalog", () => OperationHopeCatalog.Load(pvf,dungeonCatalog,quests,rooms));
             tutorialScenes ??= new TutorialScenes(pvf, tutorials, dungeonCatalog);
             questRooms = rooms;

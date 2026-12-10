@@ -276,9 +276,14 @@ internal sealed partial class DungeonHandler
                 await GriefTowerProjection.SelectionNoticeAsync(context, notice.LegendDungeon, "party_selection_notice", Guard);
             return;
         }
+        if (notice.WaveVisual is { } wave)
+        {
+            await PublishWaveVisualsAsync(context, wave);
+            return;
+        }
         if (notice.Kind == PartyDungeonNoticeKind.Death && notice.Death is { } death)
         {
-            await PublishDeathAsync(context, death, notice.Previous, death.MonsterKey, new { Party = true });
+            await PublishDeathAsync(context, death, notice.Previous, death.MonsterKey, new { Party = true }, notice.WaveGrowthOnly);
             return;
         }
         if (notice.Kind == PartyDungeonNoticeKind.RevisedBeastDefeat && notice.Scene is { } defeat)

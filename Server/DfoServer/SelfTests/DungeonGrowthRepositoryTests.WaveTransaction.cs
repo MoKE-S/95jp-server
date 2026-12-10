@@ -1,0 +1,224 @@
+using System.Collections.Immutable;
+using System.Diagnostics;
+using System.Text.Json;
+using DfoServer.Game.Accounts;
+using DfoServer.Game.Characters;
+using DfoServer.Game.Dungeons;
+using DfoServer.Game.Quests;
+using DfoServer.GameWorld.Dungeons;
+using DfoServer.GameWorld.Quests;
+using DfoServer.Persistence;
+using DfoServer.Testing;
+using Microsoft.Data.Sqlite;
+using MySqlConnector;
+using System.Data.Common;
+using static DfoServer.Testing.TestCheck;
+
+namespace DfoServer;
+
+internal static partial class DungeonGrowthRepositoryTests
+{
+    sealed record MariaWaveFixture(string Purpose, string ConnectionString);
+    enum WaveFault { None, TailWrite, StaleRevision }
+
+    // 验证原成长公式、逐怪回执和冻结掉落在旧入口及波次入口的事务行为。
+    internal static Task RunWaveTransactionFixtureAsync(string root, TcpTestResources resources)
+    {
+        var connection = Environment.GetEnvironmentVariable("DFO_WAVE_MARIADB_FIXTURE");
+        MySqlConnectionStringBuilder? maria = null;
+        if (connection is not null)
+        {
+            var fixture = JsonSerializer.Deserialize<MariaWaveFixture>(File.ReadAllText(connection));
+            if (fixture?.Purpose != "isolated-r95-wave-storage") throw new InvalidDataException("仅允许本机波次存储夹具");
+            maria = new(fixture.ConnectionString) { Pooling = false };
+            if (maria.Server != "127.0.0.1" || maria.Port is <= 1024 or 3306 ||
+                !maria.Database.StartsWith("r95_wave_", StringComparison.Ordinal) || !maria.Database.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+                throw new InvalidDataException("仅允许本机临时 MariaDB 波次数据库");
+        }
+        _ = Run(3, false, WaveFault.None);
+        _ = Run(3, true, WaveFault.None);
+        foreach (int size in new[] { 10, 20 })
+        {
+            var ordinary = Run(size, false, WaveFault.None);
+            var wave = Run(size, true, WaveFault.None);
+            That(ordinary.Character == wave.Character && ordinary.Growth == wave.Growth && ordinary.Loot == wave.Loot,
+                "同一批逐怪公式在单事务与逐笔提交下得到相同经验、等级、SP、任务、熟练度和冻结掉落");
+            That(ordinary.Commits == size && wave.Commits == 1, "每波只提交一次事务");
+            Console.WriteLine(JsonSerializer.Serialize(new { Size = size, PerDeathMs = ordinary.Milliseconds,
+                Provider = maria is null ? "SQLite" : "MariaDB", WaveMs = wave.Milliseconds,
+                PerDeathCommits = ordinary.Commits, WaveCommits = wave.Commits }));
+        }
+        That(Run(10, true, WaveFault.TailWrite).Commits == 0, "波尾写入失败整体回滚");
+        That(Run(10, true, WaveFault.StaleRevision).Commits == 0, "基准版本冲突拒绝整波写入");
+        SqliteDatabaseBootstrap.ReleaseRuntimePool();
+        return Task.CompletedTask;
+
+        (string Character, string Growth, string Loot, int Commits, double Milliseconds) Run(int size, bool wave, WaveFault fault)
+        {
+            string path = Path.Combine(root, $"growth-wave-{size}-{wave}-{fault}.db");
+            if (maria is null) return RunFixture(new SqliteAccountDatabase(path));
+            var settings = new MySqlConnectionStringBuilder(maria.ConnectionString) { Database = "r95_wave_" + Guid.NewGuid().ToString("N") };
+            bool created = false;
+            try
+            {
+                SqlBatchStorageTests.CreateMaria(settings, ref created);
+                return RunFixture(new MariaDbAccountDatabase(settings.ConnectionString));
+            }
+            finally
+            {
+                if (created)
+                {
+                    string schema = settings.Database;
+                    settings.Database = "";
+                    using var admin = new MySqlConnection(settings.ConnectionString);
+                    admin.Open();
+                    using var drop = admin.CreateCommand();
+                    drop.CommandText = $"DROP DATABASE `{schema}`";
+                    drop.ExecuteNonQuery();
+                }
+            }
+
+            (string Character, string Growth, string Loot, int Commits, double Milliseconds) RunFixture(AccountDatabase database)
+            {
+                if (database is MariaDbAccountDatabase)
+                    new DfoServer.Game.Auth.AuthenticationService(new AuthenticationRepository(database), 100000).Create("growth-wave-fixture", "wave-storage-fixture");
+                var quest = QuestEligibilityTests.Quest(100) with { Condition = "[hunt enemy]", IntData = [3, -1, 1, 1, size] };
+                var repository = new CharacterRepository(database, new QuestCatalog(new() { [100] = quest }));
+                var growth = resources.Growth;
+                using var owner = new AccountOwners().Acquire("growth-wave-fixture", () => { });
+                var role = SkillRepositoryTests.Fixture("WaveGrowth", resources.Towns, resources.Characters, resources.Learning);
+                var initial = repository.Create(owner, role with
+                {
+                    Level = 1,
+                    InitialLearning = new(0, Array.AsReadOnly(role.InitialLearning.Trees.Select(tree => tree with { Sp = 0 }).ToArray())),
+                    ActiveMainQuests = [new(0, 100, checked((uint)size))], DungeonState = new(1000, 1, 0, 20, 0)
+                });
+                var map = new DungeonMap("boss", new(0, 0), 76126, "map/wave-fixture.map");
+                var maze = new DungeonMaze(0, 1, 1, "wave-fixture", [map.Position], [map.Position], [map], []);
+                var entry = new DungeonEntryPlan(initial.Id, initial.Revision, 3, 0, byte.MaxValue, 0, maze, map, map)
+                { QuestAcceptances = initial.ActiveMainQuests.ToImmutableArray() };
+                const ushort firstKey = 100;
+                var spawn = new DungeonRoomMonster(1, Array.AsReadOnly(new[] { 1, 0, 3, 100, 100, 0, 1, 1 }),
+                    "[fixed]", "[normal]", "monster/wave-fixture.mob");
+                var monsters = Enumerable.Range(0, size + 1).Select(i => new DungeonPlannedMonster(i, (ushort)(firstKey + i), 1, 3, spawn)).ToArray();
+                var monsterPlan = new DungeonMonsterPlan(new(map, Enumerable.Repeat(spawn, monsters.Length).ToArray(), [], []), monsters);
+                var authority = new FixtureAuthority();
+                That(SinglePlayerDungeonRun.TryCreate(entry, 1, 1, new([monsterPlan], []), authority, out var run, out var reason), "建立回归专用普通副本 " + reason);
+                run!.CompleteLoading(run.Snapshot.Identity, Guid.NewGuid());
+                var ground = new DungeonGroundState(run, [monsterPlan], monsters.Select((m, index) =>
+                    new DungeonGroundReservation(m.ObjectKey, (uint)(400 + index), map, 100, 100, 0)).ToArray(), "wave-fixture");
+                if (fault != WaveFault.None)
+                {
+                    using var db = database.Open();
+                    using var cmd = db.CreateCommand();
+                    cmd.CommandText = fault == WaveFault.StaleRevision
+                        ? "UPDATE characters SET revision=revision+1"
+                        : database is MariaDbAccountDatabase
+                            ? $"CREATE TRIGGER fail_wave AFTER INSERT ON character_dungeon_growth_receipts FOR EACH ROW BEGIN IF NEW.monster_key={firstKey + size - 1} THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='wave tail'; END IF; END"
+                            : $"CREATE TRIGGER fail_wave AFTER INSERT ON character_dungeon_growth_receipts WHEN NEW.monster_key={firstKey + size - 1} BEGIN SELECT RAISE(ABORT, 'wave tail'); END";
+                    cmd.ExecuteNonQuery();
+                }
+
+                var beforeWrites = repository.LoadCharacter(owner, initial.Slot);
+                Character current = initial;
+                PreparedDungeonGrowthWave? preparedWave = null;
+                int commits = 0;
+                long began = Stopwatch.GetTimestamp();
+                try
+                {
+                    owner.Execute(() =>
+                    {
+                        if (wave)
+                        {
+                            var identity = run.Snapshot.Identity;
+                            var observations = monsters.Take(size).Select((monster, index) =>
+                                authority.Death(identity, monster.ObjectKey, index + 1)).ToArray();
+                            preparedWave = run.PrepareGrowthWave(observations);
+                            That(preparedWave is not null && run.Snapshot.LivingMonsters.Count == size + 1 && run.HasPendingDeath,
+                                "波次等候提交期间保留实际死亡与掉落可用状态");
+                            var inputs = preparedWave!.Deaths.Select(Input).ToArray();
+                            That(inputs.All(input => ground.FindAvailable(identity, input.Loot.Grounds.Single().Reservation.GroundKey) is null),
+                                "波尾提交之前冻结物仍不可取");
+                            var results = repository.CommitDungeonGrowthWave(owner, initial, run, preparedWave,
+                                inputs.Select(input => (input.Reward, (FrozenDungeonGroundDeath?)input.Loot)).ToArray(), growth);
+                            current = results[^1].Character;
+                            run.ConfirmCommittedGrowthWave(preparedWave);
+                            for (int index = 0; index < inputs.Length; index++)
+                                That(ground.PublishCommitted(preparedWave.Deaths[index], inputs[index].Loot), "逐只发布原冻结掉落");
+                            commits++;
+                        }
+                        else
+                        {
+                            for (int i = 0; i < size; i++)
+                            {
+                                Apply(i);
+                                commits++;
+                            }
+                        }
+                        return true;
+                    });
+                }
+                catch (DbException error) when (fault == WaveFault.TailWrite && error.Message.Contains("wave tail", StringComparison.Ordinal)) { }
+                catch (InvalidOperationException error) when (fault == WaveFault.StaleRevision && error.Message.Contains("成长revision", StringComparison.Ordinal)) { }
+                double ms = Stopwatch.GetElapsedTime(began).TotalMilliseconds;
+                var readback = repository.LoadCharacter(owner, initial.Slot);
+                var count = Scalar("SELECT COUNT(*) FROM character_dungeon_growth_receipts");
+                var drops = Scalar("SELECT COUNT(*) FROM character_dungeon_drop_objects");
+                if (fault != WaveFault.None)
+                {
+                    That(count == 0 && drops == 0 && SkillRepositoryTests.Equal(beforeWrites, readback) &&
+                        preparedWave is not null && run.IsPendingGrowthWave(preparedWave) && run.Snapshot.LivingMonsters.Count == size + 1,
+                        "CAS冲突或波尾异常后保留原候选，成长、任务及掉落无副作用");
+                    return ("", "", "", commits, ms);
+                }
+                That(count == size && drops == size && SkillRepositoryTests.Equal(current, readback), "每只怪恰有一份成长和冻结掉落，回读一致");
+                That(readback.ActiveMainQuests.Single().ConditionState == 0 && readback.Level > initial.Level,
+                    "经验跨级并打完原猎杀目标");
+                // IDs of the two runs intentionally differ. Compare the ledger payload rather than instance/event IDs.
+                string snapshot = JsonSerializer.Serialize(new { readback.Revision, readback.Level, readback.Learning, readback.Skills,
+                    readback.DungeonState, Quests = readback.ActiveMainQuests.Select(q => new { q.Slot, q.QuestId, q.ConditionState }).ToArray() });
+                string receipts = Rows("SELECT monster_key,amount,before_experience,after_experience,proficiency_gain FROM character_dungeon_growth_receipts ORDER BY monster_key");
+                string loot = Rows("""
+                    SELECT b.monster_key,b.object_count,o.ground_key,o.ordinal,o.gold_amount,o.x,o.y,o.record_slot
+                    FROM character_dungeon_drop_batches b JOIN character_dungeon_drop_objects o
+                        ON o.character_id=b.character_id AND o.event_id=b.event_id
+                    ORDER BY b.monster_key,o.ordinal
+                    """);
+                return (snapshot, receipts, loot, commits, Math.Round(ms, 3));
+
+                (DungeonExperienceReward Reward, FrozenDungeonGroundDeath Loot) Input(PreparedDungeonDeath death) =>
+                    (new("wave-fixture", DungeonKillExperienceCatalog.ResourcePath, death.Monster.MonsterId, death.Monster.CandidateLevel, 1000),
+                     ground.GetOrFreezeAssets(death, () => [new(null, 20 + death.Death.MonsterKey - firstKey)]));
+
+                void Apply(int index)
+                {
+                    ushort key = (ushort)(firstKey + index);
+                    var pending = run.PrepareConfirmedDeath(authority.Death(run.Snapshot.Identity, key, index + 1)).Pending!;
+                    var (reward, frozen) = Input(pending);
+                    current = repository.CommitDungeonGrowth(owner, current, run, pending, reward, growth, frozen).Character;
+                    That(run.ConfirmCommittedDeath(pending).Outcome == DungeonRunOutcome.Accepted, "推进逐怪的原死亡候选");
+                    That(ground.PublishCommitted(pending, frozen), "发布逐怪冻结掉落");
+                }
+
+                long Scalar(string sql)
+                {
+                    using var db = database.Open();
+                    using var command = db.CreateCommand();
+                    command.CommandText = sql;
+                    return Convert.ToInt64(command.ExecuteScalar());
+                }
+
+                string Rows(string sql)
+                {
+                    using var db = database.Open();
+                    using var command = db.CreateCommand();
+                    command.CommandText = sql;
+                    using var rows = command.ExecuteReader();
+                    var values = new List<long[]>();
+                    while (rows.Read()) values.Add(Enumerable.Range(0, rows.FieldCount).Select(rows.GetInt64).ToArray());
+                    return JsonSerializer.Serialize(values);
+                }
+            }
+        }
+    }
+}
