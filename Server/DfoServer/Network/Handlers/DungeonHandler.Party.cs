@@ -79,8 +79,8 @@ internal sealed partial class DungeonHandler
                     identity.AdventureLevel, identity.Channel), "party_dungeon_player", guard);
         }
         if (context.Session.IsPreySoloRaid && members.Length == 1) return;
-        var endpoints = PartyPackets.Endpoints(members.Where(m => m.Actor.Session.PartyEndpoint is not null)
-            .Select(m => new PartyEndpointRow(m.Actor.Character.Id, m.Actor.Session.PartyEndpoint!, m.Actor.Session.PeerAccount)).ToArray());
+        var endpoints = PartyProjection.EndpointsFor(context,
+            context.PartyRelay is null ? null : context.Session.CurrentParty?.Invoke()?.Id, members);
         // 名册处理会立即按Actor端点创建peer；必须先恢复地址和账号，避免以0.0.0.0/账号0启动连接。
         await context.Notify(NotiPacketType.USER_UDP_IP_PORT, endpoints, "party_dungeon_endpoints_before_roster", guard);
         // 进房等路径可能已清空队伍槽；名册绑定后再恢复端点和实时信息，选图则沿用原成员对象。

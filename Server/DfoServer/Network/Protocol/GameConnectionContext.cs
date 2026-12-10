@@ -107,6 +107,7 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     // 只重试本连接已经开过窗的引导终局回候战。断线后的新连接没有这份槽。
     internal DfoServer.Network.Projection.PreyGuideWaitingRetry PreyGuideWaiting { get; } = new();
     public int Id => connection.Id;
+    internal DfoServer.Network.Relay.PartyUdpRelay? PartyRelay { get; init; }
     public IPAddress Peer => connection.Peer;
     public CancellationToken Stop => connection.Stop;
     public AccountOwners.Lease Owner { get; } = owner;

@@ -60,6 +60,9 @@ internal sealed record ServerOptions
     // 每周地下城信息下发；默认 Slots（就绪后回读配置并下发721/720），Full 另发719，Off 回退旧行为。
     public Game.Adventure.AdventureWeeklyMode AdventureWeekly { get; init; } = Game.Adventure.AdventureWeeklyMode.Slots;
     public int SessionTtlSeconds { get; init; } = 300;
+    public bool PartyRelayEnabled { get; init; }
+    public string? PartyRelayAddress { get; init; }
+    public string? PartyRelayPorts { get; init; }
     public int PartyLoadingTimeoutMilliseconds { get; init; } = 90_000;
     public bool EnableNativePumpDiagnostics { get; init; }
     // 自制累计赠礼页面协议独立开关，不改变活动购买资格。
@@ -77,10 +80,10 @@ internal sealed record ServerOptions
 
     public static ServerOptions Load(IReadOnlyDictionary<string, string>? arguments = null)
     {
-        string? salt = PvfSetting(arguments, "--pvf-server-salt", "DFO_PVF_SERVER_SALT");
+        string? salt = Setting(arguments, "--pvf-server-salt", "DFO_PVF_SERVER_SALT");
         if (!string.IsNullOrEmpty(salt) && (salt.Length != 64 || !salt.All(char.IsAsciiHexDigit)))
             throw new InvalidDataException("PVF 下发密钥必须为 64 个十六进制字符");
-        bool allowPlaintext = PvfSetting(arguments, "--pvf-allow-plaintext", "DFO_PVF_ALLOW_PLAINTEXT")?.ToLowerInvariant() switch
+        bool allowPlaintext = Setting(arguments, "--pvf-allow-plaintext", "DFO_PVF_ALLOW_PLAINTEXT")?.ToLowerInvariant() switch
         {
             "1" or "on" or "true" => true,
             null or "0" or "off" or "false" => false,
@@ -89,6 +92,17 @@ internal sealed record ServerOptions
         var value = new ServerOptions(string.IsNullOrEmpty(salt) ? null : salt.ToLowerInvariant(), allowPlaintext)
         {
             EvildomWarUnlimited = Environment.GetEnvironmentVariable("DFO_EVILDOM_WAR_UNLIMITED") == "1"
+        };
+        value = value with
+        {
+            PartyRelayEnabled = Setting(arguments, "--party-relay", "DFO_PARTY_RELAY")?.ToLowerInvariant() switch
+            {
+                "1" or "on" or "true" => true,
+                null or "0" or "off" or "false" => false,
+                _ => throw new InvalidDataException("--party-relay 必须为 On 或 Off")
+            },
+            PartyRelayAddress = Setting(arguments, "--party-relay-ip", "DFO_PARTY_RELAY_IP"),
+            PartyRelayPorts = Setting(arguments, "--party-relay-ports", "DFO_PARTY_RELAY_PORTS")
         };
         if (arguments is not null)
         {
@@ -102,7 +116,8 @@ internal sealed record ServerOptions
             {
                 value = name switch
                 {
-                    "--server-ip" or "--pvf-server-salt" or "--pvf-allow-plaintext" => value,
+                    "--server-ip" or "--pvf-server-salt" or "--pvf-allow-plaintext" or
+                    "--party-relay" or "--party-relay-ip" or "--party-relay-ports" => value,
                     "--log-dir" => value with { LogDirectory = StoragePath(argument, name) },
                     "--file-logs" => value with { FileLogsEnabled = argument switch
                     {
@@ -197,10 +212,40 @@ internal sealed record ServerOptions
             throw new InvalidDataException("--battle-pass-start 需要显式 --battle-pass-season");
         if ((value.LauncherSession.Length > 0) != (value.LogicalRoot.Length > 0))
             throw new InvalidDataException("--launcher-session 与 --logical-root 必须同时指定");
+        if (value.PartyRelayEnabled) _ = value.ReadPartyRelay();
         return value;
     }
 
-    static string? PvfSetting(IReadOnlyDictionary<string, string>? arguments, string name, string environment) =>
+    internal (IPAddress Address, int[] Ports) ReadPartyRelay()
+    {
+        string address = string.IsNullOrWhiteSpace(PartyRelayAddress) ? AdvertisedAddress : PartyRelayAddress;
+        if (!IPAddress.TryParse(address, out var ip) || ip.AddressFamily != AddressFamily.InterNetwork ||
+            ip.GetAddressBytes()[0] is 0 or >= 224)
+            throw new InvalidDataException("UDP 中继需要明确的通告 IPv4 地址。可通过 --party-relay-ip 指定");
+
+        // 仅在回环测试中允许系统选择四个临时端口。
+        if (PartyRelayPorts == "auto" && IPAddress.IsLoopback(ip) && IPAddress.IsLoopback(IPAddress.Parse(ListenAddress)))
+            return (ip, new int[4]);
+
+        var ports = new HashSet<int>();
+        foreach (string item in (PartyRelayPorts ?? "").Split(',', StringSplitOptions.TrimEntries))
+        {
+            string[] bounds = item.Split('-', StringSplitOptions.TrimEntries);
+            if (bounds.Length > 2)
+                throw new InvalidDataException("--party-relay-ports 需要端口区间或逗号列表");
+            int first = Number(bounds[0], "--party-relay-ports");
+            int last = bounds.Length == 1 ? first : Number(bounds[1], "--party-relay-ports");
+            if (first == 0 || last < first || last > 65535 || last - first >= 16)
+                throw new InvalidDataException("--party-relay-ports 需要 4..16 个有效 UDP 端口");
+            for (int port = first; port <= last; port++)
+                if (!ports.Add(port)) throw new InvalidDataException("--party-relay-ports 包含重复端口");
+        }
+        if (ports.Count is < 4 or > 16)
+            throw new InvalidDataException("--party-relay-ports 需要 4..16 个不同 UDP 端口");
+        return (ip, ports.Order().ToArray());
+    }
+
+    static string? Setting(IReadOnlyDictionary<string, string>? arguments, string name, string environment) =>
         arguments is not null && arguments.TryGetValue(name, out string? argument)
             ? argument : Environment.GetEnvironmentVariable(environment);
 

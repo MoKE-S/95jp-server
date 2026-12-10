@@ -379,11 +379,11 @@ internal static partial class PartyDungeonTcpTests
             foreach (var peer in Peers.Where(p => !ReferenceEquals(p,requester))) result[Array.IndexOf(Peers,peer)]=Drain(peer);
             return LastPackets=result;
         }
-        public void Join()
+        public void Join(ushort[]? endpointPorts = null)
         {
             for (int i=0;i<Peers.Length;i++)
             {
-                Peers[i].Send(2,Build(w => { w.Write((byte)5); w.Write(0x0100007fu); w.Write(0x0100007fu); w.Write((ushort)(31000+i)); w.Write(512u); }));
+                Peers[i].Send(2,Build(w => { w.Write((byte)5); w.Write(0x0100007fu); w.Write(0x0100007fu); w.Write(endpointPorts?[i] ?? (ushort)(31000+i)); w.Write(512u); }));
                 Drain(Peers[i]);
             }
             foreach (var peer in Peers.Skip(1))

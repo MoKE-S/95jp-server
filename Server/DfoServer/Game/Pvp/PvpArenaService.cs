@@ -23,6 +23,7 @@ internal sealed partial class PvpArenaService
     readonly PvpTotalRatingSettlement? totalRatings;
     readonly DfoServer.GameWorld.Characters.SkillLearningCatalog? totalSkills;
     readonly DfoServer.GameWorld.Quests.QuestCatalog? quests;
+    readonly Action<PvpArenaRoomView, PvpArenaMembership[]>? relayRoster;
     ushort nextId;
     public event Action? Changed;
     public void PresenceChanged() => Changed?.Invoke();
@@ -30,7 +31,8 @@ internal sealed partial class PvpArenaService
     public PvpArenaService(GameCache memory, PvpArenaCatalog catalog, IPvpArenaResultStore results, int matchingCapacity = 4096,
         PvpRatingSettlement? ratings = null, PvpTotalTeamService? totalTeams = null,
         PvpTotalRatingSettlement? totalRatings = null, DfoServer.GameWorld.Characters.SkillLearningCatalog? totalSkills = null,
-        DfoServer.GameWorld.Quests.QuestCatalog? quests = null)
+        DfoServer.GameWorld.Quests.QuestCatalog? quests = null,
+        Action<PvpArenaRoomView, PvpArenaMembership[]>? relayRoster = null)
     {
         if (matchingCapacity is < 1 or > 65534) throw new ArgumentOutOfRangeException(nameof(matchingCapacity));
         this.catalog = catalog;
@@ -40,6 +42,7 @@ internal sealed partial class PvpArenaService
         this.totalRatings = totalRatings;
         this.totalSkills = totalSkills;
         this.quests = quests;
+        this.relayRoster = relayRoster;
         this.matchingCapacity = matchingCapacity;
         rooms = memory.CreateIndex<ushort, PvpArenaRoom>();
         members = memory.CreateIndex<GameSession, PvpArenaMembership>();
@@ -334,8 +337,13 @@ internal sealed partial class PvpArenaService
         PresenceChanged();
     }
 
-    PvpArenaNotice[] Notices(PvpArenaRoom room, PvpArenaRoomView view) => members.SnapshotValues().Where(member =>
-        ReferenceEquals(member.Room, room) && member.IsCurrent).Select(member => Notice(member, view)).ToArray();
+    PvpArenaNotice[] Notices(PvpArenaRoom room, PvpArenaRoomView view)
+    {
+        var current = members.SnapshotValues().Where(member =>
+            ReferenceEquals(member.Room, room) && member.IsCurrent).ToArray();
+        relayRoster?.Invoke(view, current);
+        return current.Select(member => Notice(member, view)).ToArray();
+    }
 
     PvpArenaNotice Notice(PvpArenaMembership member, PvpArenaRoomView view) => new(member, view)
     {

@@ -18,7 +18,7 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
     IAsyncDisposable? gameplayTimers = null, int saveVersion = 0,
     Func<ushort, DfoServer.Game.Raids.LukeRaidDisconnectCandidate?>? lukeRejoinCandidate = null, Task? managementReady = null,
     Func<bool>? rechargeWebAvailable = null, string? databaseProvider = null, string? databaseIdentity = null,
-    int? physicalSchemaRevision = null)
+    int? physicalSchemaRevision = null, Relay.PartyUdpRelay? partyRelay = null)
 {
     // 本地宿主诊断；没有对应网络路由，返回值不包含可变领域对象。
     internal bool HasLukeRejoinDiagnostics => lukeRejoinCandidate is not null;
@@ -72,6 +72,7 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
     public async Task RunAsync(CancellationToken stop, Func<CancellationToken, Task>? runWarmup = null)
     {
         using var ownedRuntimeMemory = runtimeMemory;
+        await using var ownedPartyRelay = partyRelay;
         await using var ownedGameplayTimers = gameplayTimers;
         using var ownedGuildInvitations = guildInvitations;
         using var ownedGuildEconomy = guildEconomy;
@@ -93,6 +94,9 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
         string starting = "Channel listener";
         try
         {
+            starting = "Party UDP relay";
+            partyRelay?.Start();
+            starting = "Channel listener";
             channel.Start();
             starting = "GM listener";
             if (runManagement is not null)
@@ -140,6 +144,7 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
                 ConfiguredRechargeWebPort = options.RechargeWebPort, options.PacketHttpPort, options.AdvertisedAddress, options.ListenAddress,
                 options.PvfPath, options.DataDirectory, Pid = Environment.ProcessId, ChannelEntries = gameChannels.Endpoints,
                 NativePort = native?.Port ?? 0,
+                PartyRelayPorts = partyRelay?.PortNumbers ?? [],
                 HostRole = options.LauncherSession.Length > 0 ? "95jp-server-host" : "standalone-server",
                 options.LauncherSession, options.LogicalRoot, options.LogDirectory, options.ResourcesDirectory,
                 ProcessStartedUtc = System.Diagnostics.Process.GetCurrentProcess().StartTime.ToUniversalTime().ToString("O"),

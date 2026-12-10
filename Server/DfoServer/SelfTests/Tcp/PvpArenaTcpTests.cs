@@ -32,12 +32,16 @@ internal static class PvpArenaTcpTests
         That(position.Length == 9 && U16(position) == id, "同屏位置绑定原角色");
     }
 
-    static async Task RunOrdinaryAsync(ServerOptions source, string root, TcpTestResources resources, bool ordinaryChannel)
+    internal static Task RunRelayAsync(ServerOptions source, string root, TcpTestResources resources) =>
+        RunOrdinaryAsync(source, root, resources, false, relay: true);
+
+    static async Task RunOrdinaryAsync(ServerOptions source, string root, TcpTestResources resources, bool ordinaryChannel, bool relay = false)
     {
         PvpRatingTests.RunResources(resources.Archive);
         // 固定当日UTC零点，全部推进最多555秒，不跨越UTC+8的06:00日切；屏障仍逐包严格核验。
         var clock = new Inventory.DailyBoosterTestClock(new DateTimeOffset(DateTimeOffset.UtcNow.UtcDateTime.Date, TimeSpan.Zero));
-        await using var f = new TcpTestFixture(source, Path.Combine(root, ordinaryChannel ? "pvp-ordinary" : "pvp-arena"), resources: resources, clock: clock);
+        await using var f = new TcpTestFixture(source,
+            Path.Combine(root, relay ? "pvp-relay" : ordinaryChannel ? "pvp-ordinary" : "pvp-arena"), resources: resources, clock: clock);
         var repository = new CharacterRepository(f.Database, resources.Quests);
         Console.WriteLine("PVP fixture: repository initialized");
         var growth = SelfTestCatalogs.Growth(resources.Archive, resources.Learning);
@@ -58,6 +62,13 @@ internal static class PvpArenaTcpTests
         guest.Barrier();
         TownPeer(host, guest.Id);
         host.Barrier();
+        using var udpHost = relay ? PartyUdpRelayTests.OpenClient() : null;
+        using var udpGuest = relay ? PartyUdpRelayTests.OpenClient() : null;
+        if (udpHost is not null && udpGuest is not null)
+        {
+            PartyUdpRelayTests.Report(host, udpHost);
+            PartyUdpRelayTests.Report(guest, udpGuest);
+        }
         var stableColumns = f.Query("PRAGMA table_info(characters)").Select(row => (string)row[1]).Where(column => column is not ("revision" or "inventory_items_revision"));
         string StableCharacters() => f.Snapshot("SELECT " + string.Join(',', stableColumns.Select(column => "\"" + column + "\"")) + " FROM characters ORDER BY id");
         string OtherItems() => f.Snapshot("SELECT * FROM character_inventory_items WHERE json_extract(item_core,'$.ItemId')<>10092640 ORDER BY item_uid");
@@ -118,6 +129,7 @@ internal static class PvpArenaTcpTests
         host.Send(53, [1]); host.Barrier(); guest.Barrier();
         guest.Send(53, [1]); Ready(guest, 3, true); Ready(host, 3, true);
         host.Send(53, [1]);
+        var udpPorts = new Dictionary<ushort, ushort>();
         foreach (var peer in new[] { host, guest })
         {
             foreach (ushort id in new[] { host.Id, guest.Id })
@@ -126,11 +138,19 @@ internal static class PvpArenaTcpTests
                 That(player.Length > 36 && player[0] == 1 && U16(player, 1) == 1 && U16(player, 22) == id,
                     "开战前恢复真实参战者完整Player，保留现有Actor引用");
             }
-            peer.Expect(0, 11, [0]);
+            if (relay)
+            {
+                var ports = PartyUdpRelayTests.ReadPorts(peer.Expect(0, 11).Body, f, enabled: true);
+                if (udpPorts.Count == 0) udpPorts = ports;
+                else That(ports.All(row => udpPorts[row.Key] == row.Value), "决斗双方收到同一组中继端口");
+            }
+            else peer.Expect(0, 11, [0]);
             Ready(peer, 0, false); Ready(peer, 3, false);
             peer.Expect(0, 45, [1, 2]);
             State(peer, room, 2, 0, 1, 2);
         }
+        if (udpHost is not null && udpGuest is not null)
+            await PartyUdpRelayTests.ExchangeAsync(udpHost, udpGuest, udpPorts[host.Id], udpPorts[guest.Id]);
         guest.Send(55, Death(guest.Id, host.Id));
         guest.Send(52, [4, 2]); host.Send(59, [0, 0]); host.Send(53, [1]);
         guest.Barrier(); host.Barrier();
@@ -152,6 +172,11 @@ internal static class PvpArenaTcpTests
         host.Barrier(); guest.Barrier();
         guest.Send(55, Death(guest.Id, host.Id));
         host.Expect(0, 46, [3, 0]); guest.Expect(0, 46, [3, 0]);
+        if (udpHost is not null && udpGuest is not null)
+        {
+            PartyUdpRelayTests.Send(udpHost, udpPorts[guest.Id], 91);
+            await PartyUdpRelayTests.ExpectNoPacketAsync(udpGuest);
+        }
         Result(f, host, 0, (host.Id, 1u), (guest.Id, 0u));
         Result(f, guest, 0, (host.Id, 1u), (guest.Id, 0u));
         guest.Send(55, Death(guest.Id, host.Id)); guest.Barrier(); host.Barrier();
@@ -279,7 +304,13 @@ internal static class PvpArenaTcpTests
                     byte[] player = peer.Expect(0, 2).Body;
                     That(player[0] == 1 && U16(player, 22) == id, "返回后新局重新发布真实完整Player");
                 }
-                peer.Expect(0, 11, [0]); Ready(peer, 0, false); Ready(peer, 3, false);
+                if (relay)
+            {
+                var ports = PartyUdpRelayTests.ReadPorts(peer.Expect(0, 11).Body, f, enabled: true);
+                if (udpPorts.Count == 0) udpPorts = ports;
+                else That(ports.All(row => udpPorts[row.Key] == row.Value), "决斗双方收到同一组中继端口");
+            }
+            else peer.Expect(0, 11, [0]); Ready(peer, 0, false); Ready(peer, 3, false);
                 peer.Expect(0, 45, [1, 2]); State(peer, room, 2, 0, 1, 2);
             }
         }

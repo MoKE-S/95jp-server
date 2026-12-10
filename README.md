@@ -125,6 +125,23 @@ macOS/Linux 的 `start-server.sh` 接受相同参数。`auto` 自动选择活动
 
 命令行开发接口见 [GM 工具](Docs/开发/GM.md)；配套 95JP 启动器提供本机 GM 界面，以服务端实际就绪状态和能力为准。
 
+### 5. 可选组队 / 决斗进程内 UDP 中继
+
+服务端默认采用玩家直连（`--party-relay Off`，不额外监听任何 UDP 端口）。在公网多 NAT 或本机双开等直连受限场景下，可按需开启进程内纯 UDP 中继：
+
+```powershell
+# 命令行开启（推荐 4–16 个连续或逗号分隔的 UDP 端口）
+dotnet DfoServer.dll --server-ip <服务端公网IPv4> --party-relay On --party-relay-ports 23200-23215
+```
+
+- **命令行开关**：
+  - `--party-relay On|Off`（默认 `Off`）：总开关；
+  - `--party-relay-ports <区间或逗号列表|auto>`：固定 UDP 端口池（4–16 个端口，跨队复用；本机回环测试可用 `auto` 分配 4 个临时端口）；
+  - `--party-relay-ip <IPv4>`（可选）：单独指定通告给客户端的中继 IPv4，默认沿用 `--server-ip`（当 `--server-ip connection` 时须显式指定）。
+- **等价环境变量**：`DFO_PARTY_RELAY`、`DFO_PARTY_RELAY_PORTS`、`DFO_PARTY_RELAY_IP`。
+- **端口与容器映射**：中继只监听 UDP，与频道/游戏服的 TCP 监听互不冲突，可直接复用现有频道端口段的 UDP 协议（例如 `23200-23215/udp`）。公网 NAT 映射须保持内外同号且放行 UDP；Docker 部署时补充 `-p 23200-23215:23200-23215/udp`。
+- **生效核验**：启动后查看 `Logs/ready.json` 中的 `PartyRelayPorts` 与 `Logs/server.jsonl` 的 `party_udp_relay_started` 事件；队伍解散时可通过 `party_udp_relay_group_released` 的 `Counters`（`Learned` / `Forwarded` / `LearningDrops`）核对实际转发量。详细机制见 [队伍模块文档](Docs/模块/队伍.md#可选的进程内-udp-中继)。
+
 ## 运行目录与数据
 
 以下是独立包平铺布局；通过启动器或 `.95jp-runtime` 内脚本运行时，Data、Logs、Resources 位于父级 `ServerS5A9/`。路径不跟随终端当前目录：

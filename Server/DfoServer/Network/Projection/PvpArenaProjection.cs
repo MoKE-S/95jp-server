@@ -18,6 +18,13 @@ internal static class PvpArenaProjection
                 PvpArenaNoticeKind.Connected or PvpArenaNoticeKind.Death or PvpArenaNoticeKind.TotalSelected or
                 PvpArenaNoticeKind.TotalProgress) || notice.Recipient.Room.Match?.Id == notice.View.MatchId);
         if (!Current()) return;
+        byte[] Endpoints()
+        {
+            var rows = notice.Endpoints.ToArray();
+            if (context.PartyRelay is { } relay && notice.View.MatchId is { } match)
+                rows = relay.Rewrite(Relay.UdpRelayGroup.Arena(notice.View.Instance), rows, match);
+            return PartyPackets.Endpoints(rows);
+        }
         void Post(NotiPacketType opcode, byte[] body, string action) =>
             context.Sender.Post(0, (ushort)opcode, body, action, Current);
         var characters = notice.Characters.OrderBy(identity =>
@@ -65,7 +72,7 @@ internal static class PvpArenaProjection
                         Post(NotiPacketType.USERINFO, TownPackets.Player(identity.SkillCharacter,
                             (stats ?? throw new InvalidOperationException("正式决斗缺少属性目录")).Compute(identity.SkillCharacter),
                             identity.AdventureLevel, identity.Channel), "pvp_arena_player");
-                Post(NotiPacketType.USER_UDP_IP_PORT, PartyPackets.Endpoints(notice.Endpoints.ToArray()), "pvp_arena_start_endpoints");
+                Post(NotiPacketType.USER_UDP_IP_PORT, Endpoints(), "pvp_arena_start_endpoints");
                 foreach (var member in notice.View.Members)
                     Post(NotiPacketType.PVP_READY_STATE, PvpArenaPackets.Ready(member.Seat, false), "pvp_arena_start_ready");
                 Post(NotiPacketType.START_PVP, PvpArenaPackets.Start(notice.View), "pvp_arena_start");
@@ -92,7 +99,7 @@ internal static class PvpArenaProjection
                 TotalProgress();
                 break;
             case PvpArenaNoticeKind.Endpoints:
-                Post(NotiPacketType.USER_UDP_IP_PORT, PartyPackets.Endpoints(notice.Endpoints.ToArray()), "pvp_arena_endpoints");
+                Post(NotiPacketType.USER_UDP_IP_PORT, Endpoints(), "pvp_arena_endpoints");
                 break;
             case PvpArenaNoticeKind.Room:
                 Post(NotiPacketType.PVP_ROOM_INFO, PvpArenaPackets.Room(notice.View), "pvp_arena_room");

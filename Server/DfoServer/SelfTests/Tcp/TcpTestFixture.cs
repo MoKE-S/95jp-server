@@ -262,6 +262,18 @@ internal sealed class TcpTestFixture : IAsyncDisposable
             "--gm-port", Options.GmPort.ToString(), "--recharge-web-port", Options.RechargeWebPort.ToString(), "--session-ttl", Options.SessionTtlSeconds.ToString(),
             "--file-logs", Options.FileLogsEnabled ? "On" : "Off" })
             info.ArgumentList.Add(argument);
+        if (Options.PartyRelayEnabled)
+        {
+            info.ArgumentList.Add("--party-relay");
+            info.ArgumentList.Add("On");
+            info.ArgumentList.Add("--party-relay-ports");
+            info.ArgumentList.Add(Options.PartyRelayPorts!);
+            if (Options.PartyRelayAddress is { } relayAddress)
+            {
+                info.ArgumentList.Add("--party-relay-ip");
+                info.ArgumentList.Add(relayAddress);
+            }
+        }
         if (Options.PacketHttpPort != 0)
         {
             info.ArgumentList.Add("--packet-http-port");

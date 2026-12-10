@@ -26,8 +26,12 @@ internal sealed partial class PvpArenaService
                 lock (gate) cleanup = Registered(room) && NeedsCleanup(room);
                 if (cleanup) notices.AddRange(CancelMatchingRoom(room, now));
                 lock (gate)
-                    if (Registered(room) && room.Match?.ExpireClock(now) == true && room.IsTotal)
-                        notices.AddRange(Notices(room, room.View()).Select(notice => notice with { Kind = PvpArenaNoticeKind.TotalProgress }));
+                    if (Registered(room) && room.Match?.ExpireClock(now) == true)
+                    {
+                        if (room.IsTotal)
+                            notices.AddRange(Notices(room, room.View()).Select(notice => notice with { Kind = PvpArenaNoticeKind.TotalProgress }));
+                        else relayRoster?.Invoke(room.View(), []);
+                    }
                 {
                     PvpArenaMembership[] recipients;
                     lock (gate) recipients = Registered(room) && (NeedsRecord(room) || NeedsRating(room))

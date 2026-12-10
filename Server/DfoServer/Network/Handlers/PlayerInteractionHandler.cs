@@ -64,6 +64,7 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
     {
         var endpoint = PartyRequests.Endpoint(request.Body);
         context.Session.SetPartyEndpoint(endpoint);
+        context.PartyRelay?.Observe(context.Session, context.Peer, endpoint.Port);
         log.Write("party_endpoint", new { Connection = context.Id, endpoint.Nat, endpoint.Port, endpoint.Mtu });
         parties.Publish(parties.EndpointChanged(context.Session));
         if (arena is not null && context.Session.CurrentPvpArena is not null)

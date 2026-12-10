@@ -7,6 +7,16 @@ namespace DfoServer.Network.Projection;
 
 internal static class PartyProjection
 {
+    internal static byte[] EndpointsFor(GameConnectionContext context, ushort? partyId, PartyMember[] members)
+    {
+        var rows = members.Where(member => member.Actor.Session.PartyEndpoint is not null)
+            .Select(member => new PartyEndpointRow(member.Actor.Character.Id, member.Actor.Session.PartyEndpoint!,
+                member.Actor.Session.PeerAccount)).ToArray();
+        if (partyId is { } id && context.PartyRelay is { } relay)
+            rows = relay.Rewrite(Relay.UdpRelayGroup.Party(id), rows);
+        return PartyPackets.Endpoints(rows);
+    }
+
     public static void Notice(GameConnectionContext context, PartyNotice notice)
     {
         bool Guard() => notice.Recipient.Actor.IsCurrent() && (notice.Guard?.Invoke() ?? true);
@@ -100,8 +110,7 @@ internal static class PartyProjection
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
                     PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_realtime");
             }
-            byte[] Endpoints() => PartyPackets.Endpoints(party.Members.Where(m => m.Actor.Session.PartyEndpoint is not null)
-                .Select(m => new PartyEndpointRow(m.Actor.Character.Id, m.Actor.Session.PartyEndpoint!, m.Actor.Session.PeerAccount)).ToArray());
+            byte[] Endpoints() => EndpointsFor(context, party.Id, party.Members);
             if (notice.Kind is PartyNoticeKind.Updated or PartyNoticeKind.Endpoints)
             {
                 Post(NotiPacketType.USER_UDP_IP_PORT, Endpoints(), "party_endpoints");

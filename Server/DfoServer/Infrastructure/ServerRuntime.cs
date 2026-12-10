@@ -157,6 +157,12 @@ internal static class ServerRuntime
             SupportedTemplates = dailyBoosterTemplates, ScannedTemplates = itemResources.Boosters.DailyRetainedScannedTemplates,
             ElapsedMs = Math.Round(boosterTimer.Elapsed.TotalMilliseconds, 3) });
         var gameCache = new GameCache();
+        Network.Relay.PartyUdpRelay? partyRelay = null;
+        if (options.PartyRelayEnabled)
+        {
+            var config = options.ReadPartyRelay();
+            partyRelay = new(System.Net.IPAddress.Parse(options.ListenAddress), config.Address, config.Ports, clock, log);
+        }
         var owners = new AccountOwners(gameCache);
         var online = new OnlineSessionDirectory(gameCache);
         var social = new Game.Social.SocialService(repository, online);
@@ -177,7 +183,16 @@ internal static class ServerRuntime
         itemResources.Items.TryGet(Game.Pvp.PvpTotalTeamRename.CardId, out var totalRenameCard);
         var totalTeams = new Game.Pvp.PvpTotalTeamService(repository, arenaRules, totalRenameCard, clock);
         var arena = new Game.Pvp.PvpArenaService(gameCache, arenaRules, repository, ratings: pvpRatings,
-            totalTeams: totalTeams, totalRatings: totalRatings, totalSkills: learning, quests: quests);
+            totalTeams: totalTeams, totalRatings: totalRatings, totalSkills: learning, quests: quests,
+            relayRoster: partyRelay is null ? null : (view, members) =>
+            {
+                bool active = view.MatchPhase is Game.Pvp.PvpArenaMatchPhase.Loading or Game.Pvp.PvpArenaMatchPhase.Fighting
+                    or Game.Pvp.PvpArenaMatchPhase.Selecting;
+                partyRelay.SetRoster(Network.Relay.UdpRelayGroup.Arena(view.Instance), view.MatchId.GetValueOrDefault(),
+                    active ? members.Select(member => new Network.Relay.UdpRelayParticipant(member.Actor.Session,
+                        member.Actor.Character.Id, member.Actor.Epoch, () => member.IsCurrent && member.Room.IsPlaying &&
+                            member.Room.Match?.Id == view.MatchId)).ToArray() : []);
+            });
         // GM notice 的公告出口：与 GM 聊天帧注入共用在线连接目录，帧内编码由 ServerNoticePackets 负责。
         var noticeSender = new GmNoticeSender(online);
         var accounts = new AuthenticationService(new AuthenticationRepository(database));
@@ -195,7 +210,14 @@ internal static class ServerRuntime
         var returningAntiEvil = new Game.Characters.CharacterAntiEvil(itemResources.Items, new(pvf),
             itemResources.RecoveryConsumables, clock, itemResources.Contracts, sets: new(pvf));
         var parties = new Game.Party.PartyService(repository, clock, gameCache, guideStore: repository,
-            inviteAntiEvil: returningAntiEvil.Compute);
+            inviteAntiEvil: returningAntiEvil.Compute,
+            relayRoster: partyRelay is null ? null : (id, members) => partyRelay.SetRoster(Network.Relay.UdpRelayGroup.Party(id),
+                Guid.Empty, members.Select(member =>
+                {
+                    long membership = member.Actor.Session.PartyMembershipVersion;
+                    return new Network.Relay.UdpRelayParticipant(member.Actor.Session, member.Actor.Character.Id, membership,
+                        () => member.IsCurrent() && member.Actor.Session.PartyMembershipVersion == membership);
+                }).ToArray()));
         repository.ConfigureReturningAdventurers(returningCatalog, adventurerBenefits, returningAntiEvil.Compute, clock);
         var debugSettings = new GameDebugSettings(supportStore.Read(), supportStore.Write,
             fatigueStore.Read(), fatigueStore.Write,
@@ -1193,7 +1215,7 @@ internal static class ServerRuntime
         } : null;
         var game = new GameProtocolHandler(options, login, commands, repository, towns, online, projection, log, createActivity, mailboxProjection, quests, debugSettings, adventureProjection,questEffects,itemResources.Contracts,stats,inventoryProjection,clock,guildProjection,passiveDrops,devil,creatures,creatureProjection,questStages,itemResources.Boosters,native,itemResources.Items,itemResources.GoldLimits,itemResources.EpicPieces,experienceBonuses,weaponSkinProjection,expertStores,presence,incounts: incounts,levels: levelProjection,social: social,parties: parties,operationHope: operationHope,prepareDungeon: prepareDungeon,guildManagement: guildManagementProjection,guildInvitations: guildInvitations,guildCargo: guildCargoProjection,guildEconomy: guildEconomyProjection,guildTeleport: guildTeleportHandler,guildTeleportService: guildTeleportService,guildNpcs: guildNpcProjection,enableLukeRaidStart: lukeStart is not null,arena: arena,guildDungeons: guildDungeons,pvpRatings: pvpRatings,tagEvildomRun: tagEvildomRun,imperialArena: imperialArenaProjection, monsterBattleLevels: monsterBattleLevels.Settings, monsterAi: monsterAi.Settings, itemCycles: serverItemCycles,lukeRejoin: lukeRejoin,guildNpcBenefits: guildNpcBenefitService, trade: tradeHandler, pvpMissions: pvpMissions, missionBook: pvpMissionBook, serverEvents: events, promotionStore: repository, settingsProjection: settingsProjection, consumables: itemResources.RecoveryConsumables, springTreasure: springTreasure, strongway2019: strongwayCatalog, strongway2019AntiEvil: strongwayAntiEvil, strongwayMatching: strongwayMatching, strongwayProjection: strongwayProjection, pcRoom: itemResources.PcRoom, pcRoomTimePoint: pcRoomTimePoint, riftNamedEpics: riftNamedEpics, endlessAdventure: endlessAdventure, dailyAttendance: dailyAttendance, weeklyAttendance: weeklyAttendance, monsterMockBattle: monsterMockBattle, epicPieceBonuses: itemResources.EpicPieceBonusDrops, dropControl: dropControl.Settings,
             collectBoxes: collectBoxProjection, accountSupportSkills: learning, accountSupportBoxes: itemResources.CollectBoxes,
-            accountSupportGuildEconomy: guildEconomyService, accountSupportGuildNpcs: guildNpcService);
+            accountSupportGuildEconomy: guildEconomyService, accountSupportGuildNpcs: guildNpcService, partyRelay: partyRelay);
         if (options.EnableHostedDungeonEligibility)
             game.AttachHostedDungeonEligibility(new HostedDungeonEligibilityCoordinator(
                 new HostedDungeonEligibilityOptions
@@ -1251,7 +1273,8 @@ internal static class ServerRuntime
             rechargeWebAvailable: () => rechargeWebAvailable,
             databaseProvider: database is MariaDbAccountDatabase ? "MariaDB" : "SQLite",
             databaseIdentity: database is MariaDbAccountDatabase selectedSchema ? selectedSchema.Schema : "game.db",
-            physicalSchemaRevision: database is MariaDbAccountDatabase physical ? physical.PhysicalRevision : SqliteMigrations.CurrentVersion)
+            physicalSchemaRevision: database is MariaDbAccountDatabase physical ? physical.PhysicalRevision : SqliteMigrations.CurrentVersion,
+            partyRelay: partyRelay)
         {
             Warmup = ct => StartupWarmup.RunAsync(log,
                 StartupWarmup.CreateSteps(itemResources, dungeonCatalog, questRooms ?? fiendwarRooms, eventResources, npcFavor), ct)

@@ -66,7 +66,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
     DfoServer.GameWorld.Characters.SkillLearningCatalog? accountSupportSkills = null,
     DfoServer.GameWorld.Items.CollectBoxCatalog? accountSupportBoxes = null,
     DfoServer.Game.Guild.GuildEconomyService? accountSupportGuildEconomy = null,
-    DfoServer.Game.Guild.GuildNpcService? accountSupportGuildNpcs = null) : IConnectionProtocol
+    DfoServer.Game.Guild.GuildNpcService? accountSupportGuildNpcs = null, Relay.PartyUdpRelay? partyRelay = null) : IConnectionProtocol
 {
     DfoServer.Game.Dungeons.HostedDungeonEligibilityCoordinator? hostedDungeonEligibility;
 
@@ -155,7 +155,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             accountSupportGuildEconomy: accountSupportGuildEconomy, accountSupportGuildNpcs: accountSupportGuildNpcs);
         session.AttachHostedDungeonEligibility(hostedDungeonEligibility);
         var context = new GameConnectionContext(connection, login.Owner, session, sender, createActivity?.Invoke(session))
-            { RaidClearLukeCycle = projection.RaidClearLukeCycle, MarriageAppearance = presence?.MarriageAppearance };
+            { RaidClearLukeCycle = projection.RaidClearLukeCycle, MarriageAppearance = presence?.MarriageAppearance, PartyRelay = partyRelay };
         preyGuideScene = context;
         context.PreyGuideWaiting.Bind(connection.Stop);
         context.PreyGuideWaiting.Diagnostic = detail => log.Write("prey_guide_waiting_failed", new { Connection = connection.Id, Detail = detail });
@@ -646,6 +646,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                         LogLukeDisconnect("raid_rejoin_candidate_failed", new { Connection = connection.Id, Stage = "capture", Reason = error.GetType().Name });
                     }
                 }
+                partyRelay?.Forget(session);
                 RunCleanup("online_remove_connection", () => online.RemoveConnection(connection.Id, session));
                 if (strongwayProjection is not null) await RunCleanupAsync("strongway_departure", () => strongwayProjection.BeforeDepartureAsync(context));
                 RunCleanup("strongway_detach", () => strongwayMatching?.Detach(session));
