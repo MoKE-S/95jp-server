@@ -75,7 +75,10 @@ internal sealed partial class DungeonHandler
     async Task PublishFiendwarAreaAsync(GameConnectionContext context, FiendwarAreaEncounter encounter,
         FiendwarAreaTravelReceipt[] receipts)
     {
-        // 仅展示冻结目标；SQL/Selected/战况安全位置留在source，真实clear才整队提交。
+        // 发送泵按当前 revision 投递双世界占位。安全位置仍由正式清图事务提交。
+        var pending = receipts[0].Transition.Pending;
+        bool world = pending.Target.Area is 30 or 31;
+        if (world) encounter.Battle.Publish(encounter.Battle.View);
         var published = await Task.WhenAll(receipts.Select(async row =>
         {
             try { return await row.Publish(row.Transition); }
@@ -84,7 +87,7 @@ internal sealed partial class DungeonHandler
             catch (InvalidOperationException error) when (error.Message == "Stale account generation" && !row.Actor.Owner.IsCurrent)
             { return false; }
         }));
-        if (published.Any(success => !success)) { receipts[0].Transition.Pending.Cancel(); return; }
+        if (published.Any(success => !success)) { CancelTransition(); return; }
         using var dispatch = await DispatchGateScope.EnterAsync(context, context.Stop);
         context.DispatchGates = dispatch;
         using var commands = RaidStartCommands.TryEnter(encounter.Members, context.Session);
@@ -94,14 +97,20 @@ internal sealed partial class DungeonHandler
         {
             log.Write("fiendwar_area_prepare", new { Connection = context.Id, Accepted = false,
                 Reason = reason, Destination = encounter.Request.Area });
-            receipts[0].Transition.Pending.Cancel();
+            CancelTransition();
             return;
         }
         // 重新取得共享门禁后准备仍只排队，不持全队门禁等待任何offer写出。
         using var publication = context.Sender.QueuePublication(() => context.Owner.IsCurrent && !context.Stop.IsCancellationRequested);
         _ = await PrepareFiendwarAsync(context, checked((uint)encounter.Dungeon), 2,
             replyRejected: false, commandsHeld: true, expectedMembers: encounter.Members, expectedTarget: encounter.Target);
-        if (context.Session.CurrentFiendwarKeyPreparation() is null) receipts[0].Transition.Pending.Cancel();
+        if (context.Session.CurrentFiendwarKeyPreparation() is null) CancelTransition();
+
+        void CancelTransition()
+        {
+            pending.Cancel();
+            if (world) encounter.Battle.Publish(encounter.Battle.View);
+        }
     }
 
     Task<CommandResult> SelectFiendwarAsync(GameConnectionContext context, DungeonSelectionRequest selection)

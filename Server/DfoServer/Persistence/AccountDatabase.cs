@@ -144,10 +144,15 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
             var settings = new MySqlConnectionStringBuilder(selectedConnectionString)
             {
                 // 普通借用不改会话变量；需要改变量的入口使用独立物理连接。
-                Pooling = true, MinimumPoolSize = 0, MaximumPoolSize = 32, ConnectionReset = false, ConnectionIdleTimeout = 60,
+                Pooling = true, MinimumPoolSize = 0, ConnectionReset = false, ConnectionIdleTimeout = 60,
                 AllowLoadLocalInfile = false, AllowUserVariables = false, UseAffectedRows = false,
-                AutoEnlist = false, ConnectionTimeout = 5, DefaultCommandTimeout = 5
+                AutoEnlist = false, ConnectionTimeout = 5
             };
+            if (!settings.ShouldSerialize("Maximum Pool Size"))
+                settings.MaximumPoolSize = ReadUnsignedSetting("DFO_MARIADB_MAXIMUM_POOL_SIZE", 64);
+            if (!settings.ShouldSerialize("Default Command Timeout"))
+                settings.DefaultCommandTimeout = ReadUnsignedSetting("DFO_MARIADB_DEFAULT_COMMAND_TIMEOUT", 15);
+            if (settings.MaximumPoolSize == 0) throw new ArgumentException("Positive maximum pool size required");
             if (string.IsNullOrWhiteSpace(settings.Database)) throw new ArgumentException("Explicit account schema required");
             // 租约必须物理断连释放GET_LOCK，不能随普通业务连接归还连接池。
             var writer = new MySqlConnectionStringBuilder(settings.ConnectionString) { Pooling = false };
@@ -158,6 +163,13 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
             // 配置解析错误不传播原连接字符串，不能被应用异常日志带出私有材料。
             throw new InvalidDataException("MariaDB account storage configuration is invalid");
         }
+    }
+
+    static uint ReadUnsignedSetting(string variable, uint fallback)
+    {
+        var value = Environment.GetEnvironmentVariable(variable);
+        if (string.IsNullOrWhiteSpace(value)) return fallback;
+        return uint.TryParse(value, out uint number) ? number : throw new ArgumentException("Invalid MariaDB setting");
     }
 
     void ValidateStructure(DbConnection db)
@@ -260,6 +272,44 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
             throw;
         }
     }
+    // 调用方只传入可完整重放的 SQL 主体。开事务或 COMMIT 出错不进入重试。
+    internal T RunReplayableWrite<T>(string action, Func<DbConnection, DbTransaction, T> body,
+        Action<int, int, int>? onRetry = null)
+    {
+        const int retries = 2;
+        for (int attempt = 0; ; attempt++)
+        {
+            int code;
+            using (var db = Open())
+            using (var write = BeginWrite(db, action))
+            {
+                var tx = write.Transaction;
+                T result = default!;
+                code = 0;
+                try { result = body(db, tx); }
+                catch (MySqlException error) when (attempt < retries && error.Number is 1213 or 1205)
+                {
+                    // 1205 可能只回滚当前语句。必须收到整个事务的 ROLLBACK 成功响应。
+                    // 1213 若服务器已撤销事务，ROLLBACK 仍可确认当前连接无原事务。
+                    try { tx.Rollback(); }
+                    catch (Exception rollbackError) when (rollbackError is DbException or InvalidOperationException)
+                    {
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+                    }
+                    code = error.Number;
+                }
+                if (code == 0)
+                {
+                    tx.Commit();
+                    return result;
+                }
+            }
+            int delayMs = (8 << attempt) + Random.Shared.Next(0, 9);
+            onRetry?.Invoke(code, attempt + 1, delayMs);
+            Thread.Sleep(delayMs);
+        }
+    }
+
     static void RequireRuntimeFence(DbConnection connection, DbTransaction transaction, bool exclusive)
     {
         using var command = connection.CreateCommand();

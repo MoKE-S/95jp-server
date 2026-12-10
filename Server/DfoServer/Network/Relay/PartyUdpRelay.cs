@@ -327,8 +327,7 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
             }
             // 不透明 UDP 没有会话凭据。同 IP、同入口的新来源必须能唯一关联到当前成员。
             var sender = known ?? (reportingSession is not null ? reported : possible == 1 ? candidate : null);
-            if (isRetired && (sender is null || !ReferenceEquals(sender.Participant.Session, retired.Session) ||
-                now - retired.At < RebindIdleMs || sender.Peer.ReportedPort != source.Port))
+            if (isRetired && (sender is null || !ReferenceEquals(sender.Participant.Session, retired.Session)))
                 return null;
             if (sender is null || sender.Group.ByPort[ingress] is not { } recipient ||
                 ReferenceEquals(sender, recipient) || !recipient.IsCurrent) return null;

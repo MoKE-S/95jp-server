@@ -22,7 +22,7 @@ internal sealed partial class AntonRaidBattle
     internal int FiendwarStartDelaySeconds => fiendwarDefinition?.StartDelaySeconds ?? 3;
     internal DateTimeOffset FiendwarNow => lukeClock.GetUtcNow();
 
-    // 只投影已安装Run的冻结目标；准备/取消窗口继续使用已提交安全位置，不提前写角色或数据库。
+    // 双世界准备时即展示有效预留。其他遭遇仍从已安装 Run 开始展示。
     internal ImmutableDictionary<ushort, int>? FiendwarBoardPositions(AntonRaidBattleView view)
     {
         lock (gate)
@@ -30,10 +30,10 @@ internal sealed partial class AntonRaidBattle
             if (!ReferenceEquals(current, view)) return null;
             var positions = current.FiendwarPositions;
             foreach (var row in fiendwarPending)
-                if (row.Value is { Cancelled: false, Completed: false, HasInstalledRun: true } pending &&
-                    positions.ContainsKey(row.Key))
+                if (row.Value is { Cancelled: false, Completed: false, Superseded: false } pending &&
+                    positions.ContainsKey(row.Key) && (pending.Target.Area is 30 or 31 ? pending.IsCurrent : pending.HasInstalledRun))
                     positions = positions.SetItem(row.Key, pending.Target.Area);
-            // 无有效安装遭遇时复用原字典；有变化时仅结构共享更新对应成员。
+            // 无显示占位时复用原字典；有变化时仅结构共享更新对应成员。
             return positions;
         }
     }

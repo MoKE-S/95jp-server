@@ -8,12 +8,17 @@ public sealed class AuthenticationRepository : IAccountCredentialStore
 {
     internal const string RetiredAccountsSchema = "CREATE TABLE retired_accounts(account_id TEXT NOT NULL PRIMARY KEY REFERENCES accounts(account_id))";
     readonly AccountDatabase database;
+    readonly Action<int, int, int>? onCredentialRetry;
     bool SupportsRetirement => database is not MariaDbAccountDatabase maria || maria.IsFullGameSchema;
     string RetirementPredicate => SupportsRetirement
         ? " AND NOT EXISTS (SELECT 1 FROM retired_accounts WHERE account_id=@account)" : "";
 
     public AuthenticationRepository(string path) : this(new SqliteAccountDatabase(path)) { }
-    internal AuthenticationRepository(AccountDatabase database) => this.database = database;
+    internal AuthenticationRepository(AccountDatabase database, Action<int, int, int>? onCredentialRetry = null)
+    {
+        this.database = database;
+        this.onCredentialRetry = onCredentialRetry;
+    }
 
     public AccountCredential? Find(string accountId)
     {
@@ -91,10 +96,25 @@ public sealed class AuthenticationRepository : IAccountCredentialStore
     {
         if (expectedRevision < 0 || expectedRevision == long.MaxValue || (password is null) == (disabled is null))
             throw new ArgumentException("Expected revision and exactly one account change are required");
+        const string action = "AuthenticationRepository.TryUpdate";
+        // CAS 的账号、期望版本和新值均已固定。整个主体只读写本事务，不发布内存状态。
+        if (database is MariaDbAccountDatabase maria)
+            return maria.RunReplayableWrite(action, Apply, onCredentialRetry);
         using var db = database.Open();
-        using var write = database.BeginWrite(db, "AuthenticationRepository.TryUpdate");
+        using var write = database.BeginWrite(db, action);
+        var result = Apply(db, write.Transaction);
+        write.Transaction.Commit();
+        return result;
+
+        AccountCredentialState? Apply(DbConnection connection, DbTransaction tx) =>
+            ApplyCredentialUpdate(connection, tx, accountId, expectedRevision, password, disabled);
+    }
+
+    AccountCredentialState? ApplyCredentialUpdate(DbConnection db, DbTransaction tx, string accountId,
+        long expectedRevision, PasswordCredential? password, bool? disabled)
+    {
         using var cmd = db.CreateCommand();
-        cmd.Transaction = write.Transaction;
+        cmd.Transaction = tx;
         cmd.CommandText = (password is not null
             ? "UPDATE accounts SET salt=@salt,password_hash=@hash,iterations=@iterations,revision=revision+1 WHERE account_id=@account AND revision=@revision"
             : "UPDATE accounts SET disabled=@disabled,revision=revision+1 WHERE account_id=@account AND revision=@revision") + RetirementPredicate;
@@ -109,21 +129,14 @@ public sealed class AuthenticationRepository : IAccountCredentialStore
         }
         else
             AccountDatabase.Bind(cmd, "@disabled", disabled == true ? 1 : 0);
-        AccountCredentialState? result;
         if (!database.UsesUpdateReturning)
         {
-            if (cmd.ExecuteNonQuery() == 0)
-            {
-                write.Transaction.Commit();
-                return null;
-            }
+            if (cmd.ExecuteNonQuery() == 0) return null;
             // UPDATE保留此行写锁，同连接/同事务读出实际状态；不是SELECT后另开写事务。
             cmd.CommandText = "SELECT disabled,revision FROM accounts WHERE account_id=@account";
         }
-        using (var row = cmd.ExecuteReader())
-            result = row.Read() ? new(row.GetInt32(0) != 0, row.GetInt64(1)) : null;
-        write.Transaction.Commit();
-        return result;
+        using var row = cmd.ExecuteReader();
+        return row.Read() ? new(row.GetInt32(0) != 0, row.GetInt64(1)) : null;
     }
 
     internal bool TryRetire(string accountId, long expectedRevision)

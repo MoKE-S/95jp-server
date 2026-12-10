@@ -136,6 +136,12 @@ internal static class PartyUdpRelayTests
         var ports = relay.Rewrite(group, rows).Select(row => row.Endpoint.Port).ToArray();
         That(ports.SequenceEqual(relay.PortNumbers.Take(2)), "同 IP 同上报端口的两个成员获得独立中继端口");
         await ExchangeAsync(first, second, ports[0], ports[1]);
+
+        // 公网 NAT 下真实源端口与上报端口不同：退队释放后 30 秒内立刻重连仍应能正常学习并转发。
+        relay.SetRoster(group, default, []);
+        relay.SetRoster(group, default, players);
+        var rejoinedPorts = relay.Rewrite(group, rows).Select(row => row.Endpoint.Port).ToArray();
+        await ExchangeAsync(first, second, rejoinedPorts[0], rejoinedPorts[1], tag: 32);
     }
 
     sealed class TestClock : TimeProvider

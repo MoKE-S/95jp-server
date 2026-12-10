@@ -243,20 +243,21 @@ internal static class AccountStorageProviderTests
     static void ConnectionStringContract()
     {
         const string source = "Server=127.0.0.1;Port=13307;Database=r95_accounts_fixture;User ID=fixture;Password=pool-test-secret;";
+        VerifyPoolOverrides();
         foreach (string overrides in new[] { "", "Pooling=false;MinimumPoolSize=99;MaximumPoolSize=99;ConnectionReset=false;ConnectionIdleTimeout=0;" +
             "AllowLoadLocalInfile=true;AllowUserVariables=true;UseAffectedRows=true;AutoEnlist=true;ConnectionTimeout=99;DefaultCommandTimeout=99" })
         {
             var strings = MariaDbAccountDatabase.CreateConnectionStrings(source + overrides);
             var business = new MySqlConnectionStringBuilder(strings.Business);
             var writer = new MySqlConnectionStringBuilder(strings.WriterLease);
-            TestCheck.That(business.Pooling && business.MinimumPoolSize == 0 && business.MaximumPoolSize == 32 &&
-                !business.ConnectionReset && business.ConnectionIdleTimeout == 60, "普通MariaDB连接强制使用0..32池、按物理会话初始化及60秒空闲回收");
+            TestCheck.That(business.Pooling && business.MinimumPoolSize == 0 && business.MaximumPoolSize == (overrides.Length == 0 ? 64u : 99u) &&
+                !business.ConnectionReset && business.ConnectionIdleTimeout == 60, "普通MariaDB连接采用配置的最大池大小、按物理会话初始化及60秒空闲回收");
             TestCheck.That(!writer.Pooling, "writer租约独占非池化连接，释放时物理断连而非归还池");
             foreach (var settings in new[] { business, writer })
             {
                 TestCheck.That(!settings.AllowLoadLocalInfile && !settings.AllowUserVariables && !settings.UseAffectedRows &&
-                    !settings.AutoEnlist && settings.ConnectionTimeout == 5 && settings.DefaultCommandTimeout == 5,
-                    "两种连接保留安全开关、匹配行计数及5秒超时，配置不能覆盖");
+                    !settings.AutoEnlist && settings.ConnectionTimeout == 5 && settings.DefaultCommandTimeout == (overrides.Length == 0 ? 15u : 99u),
+                    "两种连接保留基础安全选项和可配置命令超时");
                 TestCheck.That(settings.Server == "127.0.0.1" && settings.Port == 13307 && settings.Database == "r95_accounts_fixture" &&
                     settings.UserID == "fixture" && settings.Password == "pool-test-secret", "拆分保留相同端点、schema与认证身份");
             }
@@ -274,13 +275,41 @@ internal static class AccountStorageProviderTests
         }
     }
 
+    static void VerifyPoolOverrides()
+    {
+        const string pool = "DFO_MARIADB_MAXIMUM_POOL_SIZE", timeout = "DFO_MARIADB_DEFAULT_COMMAND_TIMEOUT";
+        string? priorPool = Environment.GetEnvironmentVariable(pool), priorTimeout = Environment.GetEnvironmentVariable(timeout);
+        try
+        {
+            Environment.SetEnvironmentVariable(pool, "48");
+            Environment.SetEnvironmentVariable(timeout, "12");
+            Check("", 48, 12);
+            Check(";Max Pool Size=80;DefaultCommandTimeout=5", 80, 5);
+            Environment.SetEnvironmentVariable(pool, "invalid");
+            TestCheck.Reject<InvalidDataException>(() => Check("", 48, 12), "拒绝无效连接池环境配置");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(pool, priorPool);
+            Environment.SetEnvironmentVariable(timeout, priorTimeout);
+        }
+
+        static void Check(string suffix, uint maximum, uint commandTimeout)
+        {
+            var (business, writer) = MariaDbAccountDatabase.CreateConnectionStrings("Database=fixture" + suffix);
+            var settings = new MySqlConnectionStringBuilder(business);
+            TestCheck.That(settings.MaximumPoolSize == maximum && settings.DefaultCommandTimeout == commandTimeout &&
+                new MySqlConnectionStringBuilder(writer).DefaultCommandTimeout == commandTimeout, "连接串优先于环境变量");
+        }
+    }
+
     static void VerifyBusinessPool(MariaDbAccountDatabase database)
     {
         long session, waitTimeout;
         using (var first = database.Open())
         {
             var settings = new MySqlConnectionStringBuilder(first.ConnectionString);
-            TestCheck.That(settings.Pooling && settings.MaximumPoolSize == 32 && !settings.ConnectionReset && settings.ConnectionIdleTimeout == 60,
+            TestCheck.That(settings.Pooling && settings.MaximumPoolSize == 64 && !settings.ConnectionReset && settings.ConnectionIdleTimeout == 60,
                 "实际Open使用普通业务池配置");
             using var command = first.CreateCommand();
             command.CommandText = "SELECT CONNECTION_ID(),@@SESSION.wait_timeout";

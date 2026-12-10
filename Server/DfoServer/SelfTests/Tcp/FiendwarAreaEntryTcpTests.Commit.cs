@@ -6,6 +6,7 @@ using DfoServer.Game.Party;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.Persistence;
+using DfoServer.Network.Projection;
 using Microsoft.Data.Sqlite;
 using static DfoServer.Testing.TestCheck;
 
@@ -42,6 +43,32 @@ internal static partial class FiendwarAreaEntryTcpTests
             stateField.SetValue(battle, staged);
             That(staged.Fiendwar!.Areas[enemyArea].Enemy is not null && staged.Symbols["[top boss state]"] == 1 &&
                 staged.Symbols["[bot boss state]"] == 1, "真实三营锁存开放双世界，原动态敌军仍存在");
+            if (window == "after-commit")
+            {
+                foreach (int world in new[] { 30, 31 })
+                {
+                    int approach = battle.FiendwarDefinition!.Areas.Values.First(area => area.Neighbours.Contains(world) &&
+                        field.Areas[area.Id] is { Enemy: null, Monster: null }).Id;
+                    var safe = positions.SetItem(actors[0].Character, approach).SetItem(actors[1].Character, approach);
+                    stateField.SetValue(battle, project.Invoke(battle, [staged with { FiendwarPositions = safe }, field]));
+                    var before = battle.View;
+                    var reservation = battle.ReserveFiendwarPending(areaRows.Take(2).ToArray(), approach,
+                        Target(battle.FiendwarDefinition.Areas[world].DungeonId));
+                    var preparing = battle.View;
+                    var displayed = battle.FiendwarBoardPositions(preparing)!;
+                    That(reservation is { IsCurrent: true, HasInstalledRun: false } &&
+                        preparing.FiendwarPositions[actors[0].Character] == approach &&
+                        actors.Take(2).All(actor => displayed[actor.Character] == world), "1525 在安装世界 Run 之前显示两名预留成员");
+                    That(battle.FiendwarBoardPositions(before) is null, "旧 revision 不覆盖世界占位");
+                    var userRows = RaidCombatProjection.FiendwarBoardUserRows(safe, displayed, preparing.FiendwarRecoveryEnds);
+                    That(userRows.Take(2).All(row => row.Operation == 2 && row.Area == approach) &&
+                        userRows.Skip(2).Count(row => row.Operation == 1 && row.Area == world && actors.Take(2).Any(actor => actor.Character == row.Character)) == 2,
+                        "1525 迁区先删除旧区域后添加目标成员");
+                    reservation!.Cancel(notifyMembers: false);
+                    That(battle.FiendwarBoardPositions(battle.View)!.SequenceEqual(safe), "取消预留后显示恢复到安全区域");
+                }
+                stateField.SetValue(battle, staged);
+            }
             var target = Target(enemyDungeon);
             var rows = areaRows.Take(2).Select(row => row with { Expected = row.Actor.Session.Selected! }).ToArray();
             That(battle.ReserveFiendwarPending(rows, positions[actors[0].Character], target) is not null,

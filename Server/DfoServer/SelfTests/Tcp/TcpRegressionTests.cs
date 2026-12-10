@@ -35,6 +35,7 @@ internal static class TcpRegressionTests
         ("internal-avatar-display", (_, root, resources) => InternalAvatarDisplayTests.RunAsync(root, resources)),
         ("sender-batch", (_, _, _) => GameSenderBudgetTests.RunAsync()),
         ("sql-batch-storage", (_, root, resources) => SqlBatchStorageTests.RunAsync(root, resources)),
+        ("mariadb-concurrency-100", (_, _, resources) => SqlBatchStorageTests.RunConcurrentAsync(resources)),
         ("support-companions", async (_, _, resources) =>
         {
             ServerDefaultsUpgradeTests.RunCore();
@@ -973,7 +974,7 @@ internal static class TcpRegressionTests
         "internal-avatar-display",
         "battle-outfits",
         "sender-batch",
-        "sql-batch-storage",
+        "sql-batch-storage", "mariadb-concurrency-100",
         "premium-contract-rules",
         "premium-login",
         "support-companions",

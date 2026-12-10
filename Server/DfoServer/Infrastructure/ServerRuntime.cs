@@ -1235,7 +1235,8 @@ internal static class ServerRuntime
             new GmWebData(options, startedAt, online, new GmAccountDirectory(database),
                 DevelopmentCommand, mailbox, itemResources.GoldLimits, new GmAudit(Path.Combine(options.DataDirectory, "gm-audit.jsonl"), options.FileLogsEnabled), raidWindows,
                 eventResources, promotions, promotionConfiguration, monsterAi, dropControl,
-                new GmAccountManagement(new AuthenticationRepository(database), owners),
+                new GmAccountManagement(new AuthenticationRepository(database, (code, attempt, delayMs) =>
+                    log.Write("mariadb_write_retry", new { Operation = "AuthenticationRepository.TryUpdate", Code = code, Attempt = attempt, DelayMs = delayMs })), owners),
                 new GmProgressManagement(repository, owners, pvpRatingCatalog),
                 new GmSocialManagement(repository, repository, owners, guildNpcCatalog, marriageCatalog, itemResources.Items, guildManagement.Publish),
                 raidStartConfiguration, new GmAppearanceManagement(repository, owners, itemResources.Items, itemResources.Skins, itemResources.GoldLimits, itemResources.EpicPieces),
