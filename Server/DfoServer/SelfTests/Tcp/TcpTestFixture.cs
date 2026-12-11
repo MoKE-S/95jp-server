@@ -266,7 +266,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
         if (Options.PartyRelayEnabled)
         {
             info.ArgumentList.Add("--party-relay");
-            info.ArgumentList.Add("On");
+            info.ArgumentList.Add(Options.PartyRelayAuto ? "Auto" : "On");
             info.ArgumentList.Add("--party-relay-ports");
             info.ArgumentList.Add(Options.PartyRelayPorts!);
             if (Options.PartyRelayAddress is { } relayAddress)

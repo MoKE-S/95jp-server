@@ -26,6 +26,7 @@ internal static class CommandLineTcpTests
         string directHelp = await fixture.CliAsync(null, "--help");
         TestCheck.That(!directHelp.Contains("[startup]"), "help stdout is not polluted by service logs");
         TestCheck.That(directHelp.Contains("--server-ip", StringComparison.Ordinal) && directHelp.Contains("Data/Pvf/Script.pvf", StringComparison.Ordinal), "direct CLI help works without JSON or resources");
+        TestCheck.That(directHelp.Contains("--party-relay <Off|Auto|On>", StringComparison.Ordinal), "CLI help exposes the three relay modes");
 
         string registry = await fixture.CliAsync(null, "--selftest-tcp-list-json");
         using (var parsed = JsonDocument.Parse(registry))
@@ -47,6 +48,10 @@ internal static class CommandLineTcpTests
         TestCheck.That(File.ReadAllText(output) == text, "server output above the CLI reply limit is fully streamed to disk");
 
         await using var failed = new TcpTestFixture(noResources with { FileLogsEnabled = true }, Path.Combine(root, "startup-failure"));
+        // 生产入口先校验 MariaDB 配置，再打开 PVF。此连接串只供配置检查，缺 PVF 时不会建立数据库连接。
+        Directory.CreateDirectory(failed.Options.DataDirectory);
+        File.WriteAllText(Path.Combine(failed.Options.DataDirectory, Persistence.RuntimeDatabaseConfiguration.FileName),
+            """{"schema_version":1,"provider":"MariaDB","connection_string":"Server=127.0.0.1;Port=1;Database=missing_pvf_fixture"}""");
         bool rejected = false;
         try
         {

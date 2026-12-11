@@ -40,10 +40,23 @@ internal sealed partial class NativeChannel
             origin.ChannelEntry == destination.ChannelEntry &&
             ReferenceEquals(origin.CurrentParty?.Invoke(), party) && ReferenceEquals(destination.CurrentParty?.Invoke(), party);
         bool queued = AccountOwners.Lease.ExecuteTogether(sender.Actor.Owner, recipient.Actor.Owner,
-            () => Current() && target.Post(NativeFrame.Build(source.Entry.Token, target.Entry.Token, packet.Body), Current));
-        if (queued && Interlocked.Exchange(ref source.PeerConnectionQueued, 1) == 0)
-            log.Write("native_peer_connection", new { Source = source.Context.Id, Target = target.Context.Id,
-                Party = party.Id, State = "queued" });
+            () => Current() && target.Post(NativeFrame.Build(source.Entry.Token, target.Entry.Token, packet.Body), Current,
+                () => { if (Current()) ObservePeer(source, target, party, phase, "control", "written"); }));
+        if (queued) ObservePeer(source, target, party, phase, "control", "queued");
         return queued;
+    }
+
+    void ObservePeer(NativeLease source, NativeLease target, Game.Party.PartySnapshot party, SessionPhase phase, string evidence, string state)
+    {
+        var origin = source.Context.Session;
+        var destination = target.Context.Session;
+        var key = (target.Context.Id, origin.SelectionEpoch, destination.SelectionEpoch, party.Id, party.Revision, phase, evidence, state);
+        if (source.PeerObservations.Count >= 256 && !source.PeerObservations.ContainsKey(key)) source.PeerObservations.Clear();
+        if (source.PeerObservations.TryAdd(key, 0))
+        {
+            var route = autoRelay?.AutoRoute(party.Id, origin, destination);
+            log.Write("native_peer_connection", new { Source = source.Context.Id, Target = target.Context.Id,
+                Party = party.Id, party.Revision, Phase = phase.ToString(), Evidence = evidence, State = state, Route = route?.Route });
+        }
     }
 }

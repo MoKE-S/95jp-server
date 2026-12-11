@@ -11,6 +11,7 @@ internal static partial class PartyDungeonTcpTests
         await CheckPartyAsync(source with { PartyRelayEnabled = false, PartyRelayPorts = "invalid" }, "off");
         await CheckPartyAsync(enabled, "on");
         await PvpArenaTcpTests.RunRelayAsync(enabled, root, resources);
+        await PvpArenaTcpTests.RunRelayAsync(enabled with { PartyRelayAuto = true }, root, resources);
 
         async Task CheckPartyAsync(ServerOptions options, string label)
         {

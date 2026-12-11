@@ -11,6 +11,8 @@ internal static partial class GameSenderBudgetTests
     {
         await BatchFifoAsync();
         await BatchGuardsAsync();
+        await PartyRosterBatchAsync();
+        await PartyRosterReplacedWhileWritingAsync();
         await BatchCanceledAdmissionAsync();
         await BatchBoundsAsync();
         await BatchStructuralBudgetAsync();
@@ -69,6 +71,58 @@ internal static partial class GameSenderBudgetTests
             TestCheck.That(BinaryPrimitives.ReadInt32LittleEndian(frame.AsSpan(3)) == 17 &&
                 BinaryPrimitives.ReadUInt32LittleEndian(frame.AsSpan(7)) == BatchCrc(frame.AsSpan(11)),
                 "独立逐位CRC核批次与后置普通帧");
+    }
+
+    static async Task PartyRosterBatchAsync()
+    {
+        using var owner = new AccountOwners().Acquire("party-roster-batch", () => { });
+        using var stop = new CancellationTokenSource();
+        using var stream = new BatchOutput { HoldAt = 1 };
+        await using var sender = new GameConnectionSender(owner, stream, stop, 0, (_, _, _, _, _) => { });
+        Task blocker = sender.Send(0, 1, [0], "party_roster_blocker");
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var phase = Game.Session.SessionPhase.Town;
+        bool rosterCurrent = true;
+        int written = 0, staleWritten = 0;
+        using (sender.QueuePublication(() => () => true))
+        {
+            await sender.SendBatch(Network.Projection.PartyProjection.RosterFrames([4], [5], "before", "roster", "after",
+                () => written++), () => phase == Game.Session.SessionPhase.Town, () => true);
+            await sender.SendBatch(Network.Projection.PartyProjection.RosterFrames([6], [7], "old_before", "old_roster", "old_after",
+                () => staleWritten++), () => phase == Game.Session.SessionPhase.Town, () => rosterCurrent);
+        }
+        phase = Game.Session.SessionPhase.Loading;
+        rosterCurrent = false;
+        stream.Release.TrySetResult();
+        await blocker.WaitAsync(TimeSpan.FromSeconds(5));
+        await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var opcodes = stream.Frames.Skip(1).Select(frame => (byte)BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(1))).ToArray();
+        TestCheck.Bytes(opcodes, [11, 9, 11], "慢写泵推进至 Loading 后仍整批写出已准入名册，过期批次整批跳过");
+        TestCheck.Bytes(stream.Frames.Skip(1).Select(frame => frame[16]).ToArray(), [4, 5, 4], "名册前后的端点相同");
+        TestCheck.That(written == 2 && staleWritten == 0, "端点回调只登记实际写出的帧");
+    }
+
+    static async Task PartyRosterReplacedWhileWritingAsync()
+    {
+        using var stop = new CancellationTokenSource();
+        using var owner = new AccountOwners().Acquire("party-roster-replaced", stop.Cancel);
+        using var stream = new BatchOutput { HoldAt = 1 };
+        await using var sender = new GameConnectionSender(owner, stream, stop, 0, (_, _, _, _, _) => { });
+        int version = 1;
+        int oldWritten = 0;
+        sender.PostBatch(Network.Projection.PartyProjection.RosterFrames([1], [2], "old_before", "old_roster", "old_after",
+            () => { oldWritten++; Volatile.Write(ref version, 2); }), () => true, () => Volatile.Read(ref version) == 1,
+            recoverExpiredScope: true);
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var next = sender.SendBatch(Network.Projection.PartyProjection.RosterFrames([3], [4], "new_before", "new_roster", "new_after", null),
+            () => true, () => true, recoverExpiredScope: true);
+        stream.Release.TrySetResult();
+        await next.WaitAsync(TimeSpan.FromSeconds(5));
+        await sender.Send(0, 1, [5], "still_online").WaitAsync(TimeSpan.FromSeconds(5));
+        TestCheck.Bytes(stream.Frames.Select(f => f[1]).ToArray(), [11, 11, 9, 11, 1],
+            "旧首份端点写出后换人，跳过旧名册余帧并继续最新名册");
+        TestCheck.Bytes(stream.Frames.Select(f => f[16]).ToArray(), [1, 3, 4, 3, 5], "最新三帧一致且连接继续响应");
+        TestCheck.That(oldWritten == 1 && owner.IsCurrent && !stop.IsCancellationRequested, "正常名册更新不取消在线接收者");
     }
 
     static uint BatchCrc(ReadOnlySpan<byte> bytes)

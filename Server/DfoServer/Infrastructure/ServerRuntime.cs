@@ -162,7 +162,7 @@ internal static class ServerRuntime
         if (options.PartyRelayEnabled)
         {
             var config = options.ReadPartyRelay();
-            partyRelay = new(System.Net.IPAddress.Parse(options.ListenAddress), config.Address, config.Ports, clock, log);
+            partyRelay = new(System.Net.IPAddress.Parse(options.ListenAddress), config.Address, config.Ports, clock, log, auto: options.PartyRelayAuto, shadow: options.PartyRelayShadow);
         }
         var owners = new AccountOwners(gameCache);
         var online = new OnlineSessionDirectory(gameCache);
@@ -185,7 +185,7 @@ internal static class ServerRuntime
         var totalTeams = new Game.Pvp.PvpTotalTeamService(repository, arenaRules, totalRenameCard, clock);
         var arena = new Game.Pvp.PvpArenaService(gameCache, arenaRules, repository, ratings: pvpRatings,
             totalTeams: totalTeams, totalRatings: totalRatings, totalSkills: learning, quests: quests,
-            relayRoster: partyRelay is null ? null : (view, members) =>
+            relayRoster: partyRelay is null || options.PartyRelayAuto ? null : (view, members) =>
             {
                 bool active = view.MatchPhase is Game.Pvp.PvpArenaMatchPhase.Loading or Game.Pvp.PvpArenaMatchPhase.Fighting
                     or Game.Pvp.PvpArenaMatchPhase.Selecting;
@@ -212,13 +212,16 @@ internal static class ServerRuntime
             itemResources.RecoveryConsumables, clock, itemResources.Contracts, sets: new(pvf));
         var parties = new Game.Party.PartyService(repository, clock, gameCache, guideStore: repository,
             inviteAntiEvil: returningAntiEvil.Compute,
-            relayRoster: partyRelay is null ? null : (id, members) => partyRelay.SetRoster(Network.Relay.UdpRelayGroup.Party(id),
-                Guid.Empty, members.Select(member =>
+            relayRoster: partyRelay is null ? null : (id, revision, members) =>
+            {
+                var roster = members.Select(member =>
                 {
                     long membership = member.Actor.Session.PartyMembershipVersion;
                     return new Network.Relay.UdpRelayParticipant(member.Actor.Session, member.Actor.Character.Id, membership,
-                        () => member.IsCurrent() && member.Actor.Session.PartyMembershipVersion == membership);
-                }).ToArray()));
+                        () => member.IsCurrent() && member.Actor.Session.PartyMembershipVersion == membership, member.Actor.Owner.Account, member.Actor.Epoch);
+                }).ToArray();
+                partyRelay.SetPartyRoster(id, roster, revision);
+            });
         repository.ConfigureReturningAdventurers(returningCatalog, adventurerBenefits, returningAntiEvil.Compute, clock);
         var debugSettings = new GameDebugSettings(supportStore.Read(), supportStore.Write,
             fatigueStore.Read(), fatigueStore.Write,
@@ -1208,7 +1211,7 @@ internal static class ServerRuntime
         commands.Seal();
         log.Write("startup", new { Stage = "Command registration", State = "complete", Commands = commands.Count });
         var login = new LoginHandler(options, owners, accounts, channels, log);
-        var native = new NativeChannel(options, online, log, new NpcFavorAppearanceService(npcFavor));
+        var native = new NativeChannel(options, online, log, new NpcFavorAppearanceService(npcFavor), autoRelay: partyRelay);
         Action<GameConnectionContext>? prepareDungeon = dungeon is DungeonHandler formal ? context =>
         {
             formal.PreparePartyContext(context);
@@ -1322,6 +1325,7 @@ internal static class ServerRuntime
             {
                 while (await pulse.WaitForNextTickAsync(stop))
                 {
+                    partyRelay?.MaintainAutoRetired();
                     if (strongwayHandler is not null)
                     {
                         try { await strongwayHandler.MaintainAsync(stop); }
@@ -1396,7 +1400,7 @@ internal static class ServerRuntime
         }
         string DevelopmentCommand(string line)
         {
-            string result = monsterBattleLevels.Answer(line) ?? monsterAi.Answer(line) ?? dropControl.Answer(line) ?? DevelopmentGm.Answer(line, options.DevelopmentAccount, repository, owners, online.Find,
+            string result = Network.Relay.PartyUdpRelay.AnswerMode(partyRelay, line) ?? monsterBattleLevels.Answer(line) ?? monsterAi.Answer(line) ?? dropControl.Answer(line) ?? DevelopmentGm.Answer(line, options.DevelopmentAccount, repository, owners, online.Find,
                 mailbox, itemResources.Items, progress, cashShop, debugSettings, events, developmentCatalog,
                 online.FindConnection, log, noticeSender, online.RefreshFatigueDisplays);
             log.Write("gm", new { Ok = result.StartsWith("OK ", StringComparison.Ordinal), Result = result.Length > 180 ? result[..180] : result });

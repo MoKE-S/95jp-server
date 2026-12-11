@@ -10,6 +10,18 @@ internal sealed record PartyDirectoryQuery(ushort Actor, ushort Page, byte Sort,
 
 internal static class PartyRequests
 {
+    internal readonly record struct PunchResult(byte Status, uint Field1, uint Field2, uint Field3, uint Field4, uint Field5, ushort Actor);
+
+    internal static bool TryPunchResult(ReadOnlySpan<byte> body, out PunchResult result)
+    {
+        result = default;
+        if (body.Length != 23) return false;
+        result = new(body[0], BinaryPrimitives.ReadUInt32LittleEndian(body[1..]), BinaryPrimitives.ReadUInt32LittleEndian(body[5..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(body[9..]), BinaryPrimitives.ReadUInt32LittleEndian(body[13..]),
+            BinaryPrimitives.ReadUInt32LittleEndian(body[17..]), BinaryPrimitives.ReadUInt16LittleEndian(body[21..]));
+        return true;
+    }
+
     public static byte Leader(ReadOnlySpan<byte> body)
     {
         if (body.Length != 1) throw new InvalidDataException("委任队长请求长度错误");

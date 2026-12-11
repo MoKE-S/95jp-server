@@ -241,6 +241,8 @@ internal static class TcpRegressionTests
         ("town", TownProtocolTcpTests.RunAsync),
         ("raid-npc-travel", RaidChannelLandingTcpTests.RunNpcTravelAsync),
         ("party-dungeon", PartyDungeonTcpTests.RunAsync),
+        ("party-relay-auto-wire", PartyDungeonTcpTests.RunAutoRelayAsync),
+        ("party-relay-auto", (_, _, _) => PartyUdpRelayTests.RunAutoAsync()),
         ("party-udp-relay-core", (_, _, _) => PartyUdpRelayTests.RunAsync()),
         ("party-udp-relay", PartyDungeonTcpTests.RunRelayAsync),
         ("party-loading-timeout", PartyDungeonTcpTests.RunLoadingTimeoutAsync),

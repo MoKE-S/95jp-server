@@ -18,8 +18,8 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     internal const long MaxPendingBytes = 2 * 1024 * 1024;
     // CMD870：7个内容帧、1094个实体槽排序锁、1个锁列表及末尾ACK。
     internal const int MaxBatchFrames = 1103;
-    internal readonly record struct BatchFrame(byte Kind, ushort Opcode, ReadOnlyMemory<byte> Body, string Action, bool Protected = false);
-    sealed record Batch(BatchFrame[] Frames, Func<bool> Current, TaskCompletionSource<bool>? Done);
+    internal readonly record struct BatchFrame(byte Kind, ushort Opcode, ReadOnlyMemory<byte> Body, string Action, bool Protected = false, Action? AfterWritten = null);
+    sealed record Batch(BatchFrame[] Frames, Func<bool> Current, TaskCompletionSource<bool>? Done, bool RecoverExpiredScope);
     sealed record Output(byte Kind, ushort Opcode, byte[] Body, string Action, TaskCompletionSource? Done = null, Func<bool>? CanSend = null, bool Protected = false, Action? Written = null, Func<byte[]?>? Prepare = null, Action? AfterWritten = null, bool AllowShorter = false);
     sealed record Message(long Epoch, Output? Own = null, RemoteTownActor? Enter = null, (ushort, long)? Move = null,
         (ushort Id, long Membership, byte[]? Effect, Func<bool>? Current, byte[]? Prepare, byte[]? DestinationArea, bool HideActor)? Leave = null,
@@ -72,11 +72,11 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         }
     }
 
-    public Task Send(byte kind, ushort opcode, byte[] body, string action, Func<bool>? canSend = null)
+    public Task Send(byte kind, ushort opcode, byte[] body, string action, Func<bool>? canSend = null, Action? afterWritten = null)
     {
-        if (queuedPublication.Value is { } current) return QueuePublished(kind, opcode, body, action, canSend, current());
+        if (queuedPublication.Value is { } current) return QueuePublished(kind, opcode, body, action, canSend, current(), afterWritten: afterWritten);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!Enqueue(new(Epoch, new(kind, opcode, body, action, done, canSend))))
+        if (!Enqueue(new(Epoch, new(kind, opcode, body, action, done, canSend, AfterWritten: afterWritten))))
             done.TrySetException(new IOException("Game send queue unavailable"));
         return done.Task;
     }
@@ -148,10 +148,10 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         public void Dispose() => restore();
     }
 
-    Task QueuePublished(byte kind, ushort opcode, byte[] body, string action, Func<bool>? canSend, Func<bool> current, bool protectedFrame = false)
+    Task QueuePublished(byte kind, ushort opcode, byte[] body, string action, Func<bool>? canSend, Func<bool> current, bool protectedFrame = false, Action? afterWritten = null)
     {
         // 本人已提交消息必须在FIFO中的后续清场前写出；不能因同一命令推进场景就丢掉传送效果或奖励。
-        var message = new Message(Epoch, new(kind, opcode, body, action, CanSend: current, Protected: protectedFrame));
+        var message = new Message(Epoch, new(kind, opcode, body, action, CanSend: current, Protected: protectedFrame, AfterWritten: afterWritten));
         var admission = Admit(message, body.Length + 16L, () => current() && (canSend?.Invoke() ?? true));
         if (admission != Admission.Unavailable) return Task.CompletedTask;
         RejectQueue(message);
@@ -159,17 +159,20 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     }
 
     // 共享分派只承诺准入；普通调用等待全批实际写完，保持原Send的等待边界。
-    internal Task SendBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current)
+    internal Task SendBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current, bool recoverExpiredScope = false)
     {
-        var done = QueueBatch(frames, canAdmit, current, confirm: !IsPublicationQueued);
+        var done = QueueBatch(frames, canAdmit, current, confirm: !IsPublicationQueued, recoverExpiredScope: recoverExpiredScope);
         return done is null ? Task.CompletedTask : done;
     }
+
+    internal void PostBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current, bool recoverExpiredScope = false) =>
+        QueueBatch(frames, canAdmit, current, confirm: false, throwUnavailable: false, recoverExpiredScope: recoverExpiredScope);
 
     // true仅代表全批写完；开始前scope失效返回false，部分写出或队列失败均异常。
     internal Task<bool> SendBatchConfirmedAsync(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current) =>
         QueueBatch(frames, canAdmit, current, confirm: true) ?? Task.FromResult(false);
 
-    Task<bool>? QueueBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current, bool confirm)
+    Task<bool>? QueueBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current, bool confirm, bool throwUnavailable = true, bool recoverExpiredScope = false)
     {
         ArgumentNullException.ThrowIfNull(frames);
         ArgumentNullException.ThrowIfNull(canAdmit);
@@ -194,12 +197,13 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         var outer = queuedPublication.Value?.Invoke();
         bool Current() => !connection.IsCancellationRequested && (outer?.Invoke() ?? true) && current();
         var done = confirm ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
-        var message = new Message(Epoch, Batch: new(frozen, Current, done));
+        var message = new Message(Epoch, Batch: new(frozen, Current, done, recoverExpiredScope));
         var admission = Admit(message, bytes, () => Current() && canAdmit(), rejectCanceled: true);
         if (admission == Admission.Stale) return Task.FromResult(false);
         if (admission == Admission.Accepted) return done?.Task;
         RejectQueue(message);
-        throw new IOException("Game send queue unavailable");
+        if (throwUnavailable) throw new IOException("Game send queue unavailable");
+        return Task.FromResult(false);
     }
 
     enum Admission { Stale, Accepted, Unavailable }
@@ -416,15 +420,22 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                         connection.Token.ThrowIfCancellationRequested();
                         if (current)
                         {
-                            foreach (var frame in batch.Frames)
+                            bool CurrentFrame()
                             {
-                                // revision变化保留已准入整批；身份失效后不再发起剩余帧。
-                                if (!owner.Execute(batch.Current)) throw new InvalidOperationException("Game send batch scope expired");
-                                await Write(frame.Kind, frame.Opcode, frame.Body, frame.Action, frame.Protected);
-                                // 流可能忽略取消或同步完成；在途帧不可回滚，但不得继续下一帧或确认全批。
-                                if (!owner.Execute(batch.Current)) throw new InvalidOperationException("Game send batch scope expired");
+                                connection.Token.ThrowIfCancellationRequested();
+                                if (owner.Execute(batch.Current)) return true;
+                                // 最新名册可覆盖已写的旧端点，旧名册余帧直接跳过。
+                                if (batch.RecoverExpiredScope) return false;
+                                throw new InvalidOperationException("Game send batch scope expired");
                             }
                             batchWritten = true;
+                            foreach (var frame in batch.Frames)
+                            {
+                                if (!CurrentFrame()) { batchWritten = false; break; }
+                                await Write(frame.Kind, frame.Opcode, frame.Body, frame.Action, frame.Protected);
+                                frame.AfterWritten?.Invoke();
+                                if (!CurrentFrame()) { batchWritten = false; break; }
+                            }
                         }
                     }
                     else if (message.IsClear)

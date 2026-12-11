@@ -1,0 +1,425 @@
+// 定级：一级（按对发布、监听入口唯一归属及成员换代）。
+using System.Collections.Concurrent;
+using System.Net.Sockets;
+using DfoServer.Game.Party;
+
+namespace DfoServer.Network.Relay;
+
+internal sealed partial class PartyUdpRelay
+{
+    sealed class AutoGroup
+    {
+        internal readonly List<AutoEdge> Edges = [];
+        internal UdpRelayParticipant[] Roster = [];
+        internal long Revision, PartyRevision;
+        internal bool Prompted;
+    }
+
+    sealed class AutoEdge(UdpRelayParticipant a, UdpRelayParticipant b, PartyRelayAutoCache.Pair? pair)
+    {
+        internal readonly object Gate = new();
+        internal readonly UdpRelayParticipant A = a, B = b;
+        internal PartyRelayAutoCache.Pair? Pair = pair;
+        internal AutoDirection? AB, BA;
+        internal bool Active = true, Forwarded;
+        internal volatile bool APublished, BPublished, SampleRecorded;
+        internal bool Current => Active && A.Current() && B.Current();
+        internal bool Relay => AB is not null;
+    }
+
+    sealed class AutoDirection(AutoEdge edge, uint address, int ingress)
+    {
+        internal readonly AutoEdge Edge = edge;
+        internal readonly (uint Address, int Port) Entry = (address, ingress);
+        internal AutoDirection Reverse = null!;
+        internal Source Source;
+        internal System.Net.IPEndPoint? Endpoint;
+        internal long Seen;
+    }
+
+    readonly Dictionary<ushort, AutoGroup> autoGroups = [];
+    readonly ConcurrentDictionary<(object Source, object Target), AutoEdge> autoPairs = new();
+    readonly ConcurrentDictionary<(uint Address, int Port), AutoDirection> autoEntries = new();
+    readonly Dictionary<(uint Address, int Port), (UdpRelayParticipant Source, UdpRelayParticipant Target, long At)> autoRetired = [];
+    PartyRelayAutoCache? autoCache;
+    readonly (long Projected, long Failed)[]? shadowNat;
+    long autoRevision;
+    PartyRelayMode partyMode;
+    readonly Dictionary<ushort, PartyRelayMode> partyModes = [];
+
+    internal void SetPartyRoster(ushort id, UdpRelayParticipant[] roster, long partyRevision = 0)
+    {
+        lock (gate)
+        {
+            if (roster.Length >= 2) partyModes.TryAdd(id, partyMode);
+            switch (partyModes.GetValueOrDefault(id))
+            {
+                case PartyRelayMode.Auto: SetAutoRoster(id, roster, partyRevision); break;
+                case PartyRelayMode.On: SetRoster(UdpRelayGroup.Party(id), Guid.Empty, roster); break;
+            }
+            if (roster.Length < 2) partyModes.Remove(id);
+        }
+    }
+
+    internal PartyEndpointRow[]? RewriteParty(ushort id, long partyRevision, object recipient, UdpRelayMemberIdentity[] roster, PartyEndpointRow[] rows, out Action? written, out Func<bool>? current)
+    {
+        lock (gate)
+        {
+            written = null;
+            current = null;
+            return partyModes.GetValueOrDefault(id) switch
+            {
+                PartyRelayMode.Auto => RewriteAuto(id, partyRevision, recipient, roster, rows, out written, out current),
+                PartyRelayMode.On => Rewrite(UdpRelayGroup.Party(id), rows, recipient: recipient),
+                _ => rows
+            };
+        }
+    }
+
+    internal static string? AnswerMode(PartyUdpRelay? relay, string line)
+    {
+        var args = line.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (args.Length == 0 || args[0] != "party-relay") return null;
+        if (relay is null)
+            return args.Length == 1 ? "OK Off" : "ERR UDP监听未配置，启用须在启动时指定 Auto 或 On";
+        lock (relay.gate)
+        {
+            if (args.Length == 1) return "OK " + relay.partyMode;
+            PartyRelayMode? next = args.Length == 2 ? args[1].ToLowerInvariant() switch
+            {
+                "off" => PartyRelayMode.Off, "auto" => PartyRelayMode.Auto, "on" => PartyRelayMode.On, _ => null
+            } : null;
+            if (next is null) return "ERR party-relay [Off|Auto|On]";
+            // 已发布的队伍继续使用原模式，真实重组后才采用新值。Arena 不经过此入口。
+            relay.PruneAutoRetired();
+            relay.partyMode = next.Value;
+            return "OK " + relay.partyMode;
+        }
+    }
+
+    internal void SetAutoRoster(ushort id, UdpRelayParticipant[] roster, long partyRevision = 0)
+    {
+        lock (gate)
+        {
+            if (!autoGroups.TryGetValue(id, out var group))
+            {
+                if (roster.Length < 2) return;
+                autoGroups.Add(id, group = new());
+            }
+            if (!group.Roster.Select((p, i) => i < roster.Length && SameParticipant(p, roster[i])).All(same => same) ||
+                group.Roster.Length != roster.Length)
+            {
+                group.Revision = ++autoRevision;
+                group.Prompted = false;
+            }
+            foreach (var edge in group.Edges.ToArray())
+                if (!roster.Any(p => SameParticipant(p, edge.A)) || !roster.Any(p => SameParticipant(p, edge.B)))
+                {
+                    RetireAuto(edge);
+                    group.Edges.Remove(edge);
+                }
+            group.PartyRevision = partyRevision;
+            group.Roster = roster;
+            if (roster.Length < 2) autoGroups.Remove(id);
+        }
+    }
+
+    void ForgetAuto(object session)
+    {
+        foreach (var (id, group) in autoGroups.ToArray())
+            if (group.Roster.Any(p => ReferenceEquals(p.Session, session)))
+                SetAutoRoster(id, group.Roster.Where(p => !ReferenceEquals(p.Session, session)).ToArray(), group.PartyRevision);
+    }
+
+    PartyRelayAutoCache.Pair? AutoPair(UdpRelayParticipant first, UdpRelayParticipant second)
+    {
+        if (first.Account is not { } a || second.Account is not { } b ||
+            !peers.TryGetValue(first.Session, out var pa) || !peers.TryGetValue(second.Session, out var pb)) return null;
+        return PartyRelayAutoCache.Pair.Of(new(a, pa.Address), new(b, pb.Address));
+    }
+
+    void PlanAuto(ushort id, AutoGroup group, PartyEndpointRow[] rows)
+    {
+        var roster = group.Roster;
+        autoCache ??= new(clock);
+        PruneAutoRetired();
+        for (int i = 0; i < roster.Length; i++)
+        for (int j = i + 1; j < roster.Length; j++)
+        {
+            var a = roster[i];
+            var b = roster[j];
+            if (FindEdge(group, a.Session, b.Session) is not null) continue;
+            var pair = AutoPair(a, b);
+            var edge = new AutoEdge(a, b, pair);
+            if (pair is { } key && autoCache.Contains(key) && rows.Any(row => row.Actor == a.Actor) &&
+                rows.Any(row => row.Actor == b.Actor) && TryPorts(group, a, b, out int pa, out int pb))
+            {
+                var ab = edge.AB = new(edge, peers[a.Session].Address, pb);
+                var ba = edge.BA = new(edge, peers[b.Session].Address, pa);
+                ab.Reverse = ba;
+                ba.Reverse = ab;
+                autoEntries[ab.Entry] = ab;
+                autoEntries[ba.Entry] = ba;
+            }
+            group.Edges.Add(edge);
+            autoPairs[(a.Session, b.Session)] = edge;
+            autoPairs[(b.Session, a.Session)] = edge;
+            log?.Write("party_relay_auto_planned", new { Party = id, group.Revision, A = a.Actor, B = b.Actor, Route = edge.Relay ? "l2" : "l1" });
+        }
+    }
+
+    static AutoEdge? FindEdge(AutoGroup group, object a, object b) => group.Edges.Find(edge =>
+        ReferenceEquals(edge.A.Session, a) && ReferenceEquals(edge.B.Session, b) ||
+        ReferenceEquals(edge.A.Session, b) && ReferenceEquals(edge.B.Session, a));
+
+    bool TryPorts(AutoGroup group, UdpRelayParticipant a, UdpRelayParticipant b, out int pa, out int pb)
+    {
+        pa = pb = -1;
+        if (!a.Current() || !b.Current() || !peers.TryGetValue(a.Session, out var first) ||
+            !peers.TryGetValue(b.Session, out var second) || first.Address == second.Address) return false;
+        int MemberPort(UdpRelayParticipant member)
+        {
+            foreach (var edge in group.Edges)
+            {
+                if (edge.AB is null) continue;
+                if (SameParticipant(edge.A, member)) return edge.BA!.Entry.Port;
+                if (SameParticipant(edge.B, member)) return edge.AB.Entry.Port;
+            }
+            return -1;
+        }
+        int existingA = MemberPort(a), existingB = MemberPort(b);
+        bool MemberUsesPort(int port) => group.Edges.Any(e => e.AB?.Entry.Port == port || e.BA?.Entry.Port == port);
+        for (int i = 0; i < ports.Length; i++)
+        {
+            if ((existingA >= 0 ? i != existingA : MemberUsesPort(i)) || !CanReserve(second.Address, i, b, a)) continue;
+            for (int j = 0; j < ports.Length; j++)
+            {
+                if (i == j || (existingB >= 0 ? j != existingB : MemberUsesPort(j)) || !CanReserve(first.Address, j, a, b)) continue;
+                (pa, pb) = (i, j);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    bool CanReserve(uint address, int port, UdpRelayParticipant source, UdpRelayParticipant target)
+    {
+        var entry = (address, port);
+        if (autoEntries.ContainsKey(entry) ||
+            LegacyPublishedRetired(ports[port], address, Now()) ||
+            ports[port].Retired.Any(row => row.Key.Address == address && Now() - row.Value.At < RetiredSourceMs) || groups.Values.Any(group => group.ByPort[port] is not null &&
+            group.ByPort.Any(m => m is not null && m.Index != port && m.Peer.Address == address))) return false;
+        return !autoRetired.TryGetValue(entry, out var retired) || Now() - retired.At >= RetiredSourceMs ||
+            ReferenceEquals(retired.Source.Session, source.Session) && ReferenceEquals(retired.Target.Session, target.Session) &&
+            retired.Source.Actor == source.Actor && retired.Target.Actor == target.Actor &&
+            retired.Source.SelectionEpoch == source.SelectionEpoch && retired.Target.SelectionEpoch == target.SelectionEpoch;
+    }
+
+    static bool LegacyPublishedRetired(Port port, uint address, long now) =>
+        port.RetiredPublished.TryGetValue(address, out long retired) && now - retired < RetiredSourceMs;
+
+    bool AutoOwnsEntry(uint address, int port) => autoEntries.ContainsKey((address, port)) ||
+        autoRetired.TryGetValue((address, port), out var retired) && Now() - retired.At < RetiredSourceMs;
+
+    bool LegacyConflicts(Group group, UdpRelayParticipant participant, Peer peer, int index, UdpRelayParticipant[] roster) =>
+        (!autoEntries.IsEmpty || autoRetired.Count != 0) && (group.ByPort.Any(m => m is not null && AutoOwnsEntry(peer.Address, m.Index)) ||
+            roster.Any(p => !SameParticipant(p, participant) && peers.TryGetValue(p.Session, out var other) && AutoOwnsEntry(other.Address, index)));
+
+    void RetireAuto(AutoEdge edge)
+    {
+        lock (edge.Gate)
+        {
+            edge.Active = false;
+            autoPairs.TryRemove((edge.A.Session, edge.B.Session), out _);
+            autoPairs.TryRemove((edge.B.Session, edge.A.Session), out _);
+            if (edge.AB is null || edge.BA is null) return;
+            PruneAutoRetired();
+            autoEntries.TryRemove(edge.AB.Entry, out _);
+            autoEntries.TryRemove(edge.BA.Entry, out _);
+            autoRetired[edge.AB.Entry] = (edge.A, edge.B, Now());
+            autoRetired[edge.BA.Entry] = (edge.B, edge.A, Now());
+        }
+    }
+
+    internal void MaintainAutoRetired()
+    {
+        lock (gate)
+        {
+            PruneAutoRetired();
+            long now = Now();
+            foreach (var port in ports)
+                foreach (var row in port.RetiredPublished)
+                    if (now - row.Value >= RetiredSourceMs) port.RetiredPublished.TryRemove(row.Key, out _);
+        }
+    }
+
+    void PruneAutoRetired()
+    {
+        long now = Now();
+        foreach (var row in autoRetired.Where(row => now - row.Value.At >= RetiredSourceMs).ToArray())
+            autoRetired.Remove(row.Key);
+    }
+
+    internal PartyEndpointRow[]? RewriteAuto(ushort id, long partyRevision, object recipient, UdpRelayMemberIdentity[] roster, PartyEndpointRow[] rows, out Action? written, out Func<bool>? current)
+    {
+        written = null;
+        current = null;
+        lock (gate)
+        {
+            if (!autoGroups.TryGetValue(id, out var group) || group.PartyRevision != partyRevision || group.Roster.Length != roster.Length ||
+                !group.Roster.All(p => roster.Contains(p.Identity)) ||
+                !group.Roster.Any(p => ReferenceEquals(p.Session, recipient) && p.Current())) return null;
+            long revision = group.Revision;
+            // 阶段推进可沿用已准入名册。换人或退队作废整份端点与名册。
+            current = () =>
+            {
+                lock (gate) return autoGroups.GetValueOrDefault(id) == group && group.Revision == revision &&
+                    group.Roster.All(p => p.Current());
+            };
+            PlanAuto(id, group, rows);
+            List<(AutoEdge Edge, bool IsA)> published = [];
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var member = group.Roster.FirstOrDefault(p => p.Actor == rows[i].Actor);
+                if (member is null || FindEdge(group, recipient, member.Session) is not { } edge || !edge.Current) continue;
+                bool isA = ReferenceEquals(edge.A.Session, recipient);
+                published.Add((edge, isA));
+                if ((isA ? edge.AB : edge.BA) is { } direction)
+                    rows[i] = rows[i] with { Endpoint = rows[i].Endpoint with
+                        { InnerAddress = advertised, OuterAddress = advertised, Port = ports[direction.Entry.Port].Number } };
+            }
+            if (published.Count != 0) written = () => MarkPublished(id, published);
+            return rows;
+        }
+    }
+
+    void MarkPublished(ushort id, List<(AutoEdge Edge, bool IsA)> rows)
+    {
+        lock (gate)
+            foreach (var (edge, isA) in rows)
+            {
+                if (!edge.Current || (isA ? edge.APublished : edge.BPublished)) continue;
+                if (!edge.Relay) edge.Pair ??= AutoPair(edge.A, edge.B);
+                if (isA) edge.APublished = true;
+                else edge.BPublished = true;
+                if (!edge.Relay && edge.APublished && edge.BPublished && edge.Pair is not null && shadowNat is not null)
+                {
+                    shadowNat[peers[edge.A.Session].Nat].Projected++;
+                    shadowNat[peers[edge.B.Session].Nat].Projected++;
+                }
+                log?.Write("party_relay_auto_projected", new { Party = id, A = edge.A.Actor, B = edge.B.Actor,
+                    Recipient = isA ? edge.A.Actor : edge.B.Actor, Complete = edge.APublished && edge.BPublished, Route = edge.Relay ? "l2" : "l1" });
+            }
+    }
+
+    internal bool NeedsAutoNativeSample(object source, object target) =>
+        autoPairs.TryGetValue((source, target), out var edge) && !edge.SampleRecorded && edge.APublished && edge.BPublished;
+
+    internal Action? AutoNativeWritten(ushort id, object source, object target)
+    {
+        lock (gate)
+        {
+            if (!autoGroups.TryGetValue(id, out var group) || FindEdge(group, source, target) is not { } edge ||
+                !edge.Current || !edge.APublished || !edge.BPublished || edge.SampleRecorded || edge.Pair is null) return null;
+            return () =>
+            {
+                lock (gate)
+                {
+                    if (!edge.Current || edge.SampleRecorded || AutoPair(edge.A, edge.B) != edge.Pair) return;
+                    edge.SampleRecorded = true;
+                    if (!edge.Relay)
+                    {
+                        var pair = edge.Pair.Value;
+                        autoCache!.Record(pair);
+                        if (shadowNat is not null)
+                        {
+                            byte a = peers[edge.A.Session].Nat, b = peers[edge.B.Session].Nat;
+                            shadowNat[a].Failed++;
+                            shadowNat[b].Failed++;
+                            log?.Write("party_relay_auto_shadow", new { Party = id, NatA = a, NatB = b,
+                                ProjectedA = shadowNat[a].Projected, FailedA = shadowNat[a].Failed,
+                                ProjectedB = shadowNat[b].Projected, FailedB = shadowNat[b].Failed, DistinctFailedPeersA = autoCache.FailedPeers(pair.First),
+                                DistinctFailedPeersB = autoCache.FailedPeers(pair.Second) });
+                        }
+                    }
+                    log?.Write("party_relay_auto_native", new { Party = id, A = edge.A.Actor, B = edge.B.Actor, Route = edge.Relay ? "l2" : "l1" });
+                }
+            };
+        }
+    }
+
+    internal (long Generation, string Route) AutoRoute(ushort id, object source, object target)
+    {
+        lock (gate)
+            return autoGroups.TryGetValue(id, out var group) && FindEdge(group, source, target) is { Current: true } edge
+                ? (group.Revision, !edge.APublished || !edge.BPublished ? "partial" : edge.Relay ? "l2" : "l1") : (0, "unknown");
+    }
+
+    internal (Func<bool> Current, Action Written)? AutoHint(ushort id, object recipient)
+    {
+        lock (gate)
+        {
+            if (autoCache is null || !autoGroups.TryGetValue(id, out var group) || group.Prompted ||
+                !group.Roster.Any(p => ReferenceEquals(p.Session, recipient))) return null;
+            long revision = group.Revision;
+            bool Eligible() => group.Edges.Any(e => !e.Relay && e.APublished && e.BPublished &&
+                e.Pair is { } pair && autoCache.Contains(pair) && TryPorts(group, e.A, e.B, out _, out _));
+            if (!Eligible()) return null;
+            bool Current()
+            {
+                lock (gate) return group.Revision == revision && !group.Prompted && Eligible();
+            }
+            void Written()
+            {
+                lock (gate)
+                    if (group.Revision == revision) group.Prompted = true;
+            }
+            return (Current, Written);
+        }
+    }
+
+    bool TryReceiveAuto(int ingress, Source source, ReadOnlyMemory<byte> payload, long now,
+        CancellationToken cancel, out ValueTask forwarding)
+    {
+        forwarding = default;
+        if (!autoEntries.TryGetValue((source.Address, ingress), out var direction)) return false;
+        var port = ports[ingress];
+        if (LegacyPublishedRetired(port, source.Address, now) ||
+            port.Retired.TryGetValue(source, out var retired) && now - retired.At < RetiredSourceMs) return true;
+        var edge = direction.Edge;
+        lock (edge.Gate)
+        {
+            // 入口与边对象一起退役，迟到快路径不能继承新目标。
+            if (!edge.Current || !autoEntries.TryGetValue(direction.Entry, out var current) || !ReferenceEquals(current, direction)) return true;
+            if (direction.Endpoint is null || direction.Source != source)
+            {
+                if (direction.Endpoint is not null && now - direction.Seen < RebindIdleMs) return true;
+                direction.Source = source;
+                direction.Endpoint = source.EndPoint();
+                Interlocked.Increment(ref learned);
+            }
+            direction.Seen = now;
+            var reverse = direction.Reverse;
+            if (reverse.Endpoint is null || !ReferenceEquals(reverse.Reverse, direction) || !ReferenceEquals(reverse.Edge, edge) ||
+                !autoEntries.TryGetValue(reverse.Entry, out var liveReverse) || !ReferenceEquals(liveReverse, reverse)) return true;
+            forwarding = CountAutoSend(ports[reverse.Entry.Port].Socket.SendToAsync(payload, SocketFlags.None, reverse.Endpoint, cancel), edge);
+        }
+        return true;
+    }
+
+    async ValueTask CountAutoSend(ValueTask<int> send, AutoEdge edge)
+    {
+        try
+        {
+            await send;
+            Interlocked.Increment(ref forwarded);
+            lock (edge.Gate)
+            {
+                if (edge.Forwarded) return;
+                edge.Forwarded = true;
+                log?.Write("party_relay_auto_forwarded", new { A = edge.A.Actor, B = edge.B.Actor });
+            }
+        }
+        catch (SocketException) { }
+    }
+}

@@ -63,6 +63,8 @@ internal sealed record ServerOptions
     // 本地对照夹具用同一接收端测量逐只提交。
     internal bool DungeonKillWaveEnabled { get; init; } = true;
     public bool PartyRelayEnabled { get; init; }
+    internal bool PartyRelayAuto { get; init; }
+    internal bool PartyRelayShadow { get; init; }
     public string? PartyRelayAddress { get; init; }
     public string? PartyRelayPorts { get; init; }
     public int PartyLoadingTimeoutMilliseconds { get; init; } = 90_000;
@@ -95,13 +97,16 @@ internal sealed record ServerOptions
         {
             EvildomWarUnlimited = Environment.GetEnvironmentVariable("DFO_EVILDOM_WAR_UNLIMITED") == "1"
         };
+        var partyRelay = Setting(arguments, "--party-relay", "DFO_PARTY_RELAY")?.ToLowerInvariant();
         value = value with
         {
-            PartyRelayEnabled = Setting(arguments, "--party-relay", "DFO_PARTY_RELAY")?.ToLowerInvariant() switch
+            PartyRelayAuto = partyRelay == "auto",
+            PartyRelayShadow = Environment.GetEnvironmentVariable("DFO_PARTY_RELAY_SHADOW") == "1",
+            PartyRelayEnabled = partyRelay switch
             {
-                "1" or "on" or "true" => true,
+                "1" or "on" or "true" or "auto" => true,
                 null or "0" or "off" or "false" => false,
-                _ => throw new InvalidDataException("--party-relay 必须为 On 或 Off")
+                _ => throw new InvalidDataException("--party-relay 必须为 Off、Auto 或 On")
             },
             PartyRelayAddress = Setting(arguments, "--party-relay-ip", "DFO_PARTY_RELAY_IP"),
             PartyRelayPorts = Setting(arguments, "--party-relay-ports", "DFO_PARTY_RELAY_PORTS")

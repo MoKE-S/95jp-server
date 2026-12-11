@@ -53,7 +53,7 @@ internal sealed partial class PartyService
     readonly TimeProvider timer;
     readonly IEvildomWarGuideStore? guideStore;
     readonly Func<Character, int>? inviteAntiEvil;
-    readonly Action<ushort, PartyMember[]>? relayRoster;
+    readonly Action<ushort, long, PartyMember[]>? relayRoster;
     readonly object gate = new();
     readonly GameCacheIndex<ushort, PartySnapshot> parties;
     internal sealed record NativePartyPublication(ushort Id, Guid? PreyBattleId, ImmutableArray<PartyMember> Members);
@@ -68,7 +68,7 @@ internal sealed partial class PartyService
                 if (!value.Members.Any(row => row.Actor == member.Actor) || previous.PreyBattleId != value.PreyBattleId)
                     member.Actor.Session.InvalidateNativeScenePublication();
         parties.Set(value.Id, value);
-        relayRoster?.Invoke(value.Id, value.Members);
+        relayRoster?.Invoke(value.Id, value.Revision, value.Members);
     }
 
     void RemoveNativeParty(ushort id)
@@ -78,7 +78,7 @@ internal sealed partial class PartyService
         if (previous is not null)
             foreach (var member in previous.Members) member.Actor.Session.InvalidateNativeScenePublication();
         parties.Remove(id);
-        relayRoster?.Invoke(id, []);
+        relayRoster?.Invoke(id, 0, []);
     }
 
     internal NativePartyPublication? CurrentNative(GameSession session) => Volatile.Read(ref nativeParties).Values
@@ -88,7 +88,7 @@ internal sealed partial class PartyService
     long revision;
     readonly HashSet<ushort> reservedRaidSquads = [];
     public PartyService(ISocialStore social, TimeProvider? clock = null, GameCache? memory = null,
-        IEvildomWarGuideStore? guideStore = null, Func<Character, int>? inviteAntiEvil = null, Action<ushort, PartyMember[]>? relayRoster = null)
+        IEvildomWarGuideStore? guideStore = null, Func<Character, int>? inviteAntiEvil = null, Action<ushort, long, PartyMember[]>? relayRoster = null)
     {
         this.social = social;
         timer = clock ?? TimeProvider.System;
@@ -493,7 +493,7 @@ internal sealed partial class PartyService
         lock (gate)
         {
             var party = parties.SnapshotValues().FirstOrDefault(p => p.Members.Any(m => ReferenceEquals(m.Actor.Session, session) && m.IsCurrent()));
-            if (party is not null) relayRoster?.Invoke(party.Id, party.Members);
+            if (party is not null) relayRoster?.Invoke(party.Id, party.Revision, party.Members);
             return party is null ? [] : party.Members.Select(m =>
             {
                 var phase = relayRoster is null ? SessionPhase.Town : m.Actor.Session.Phase;

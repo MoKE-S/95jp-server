@@ -185,9 +185,9 @@ internal sealed partial class TcpPeer : IDisposable
     }
 
     public static TcpPeer Open(TcpTestFixture fixture, string account = "10000", string? digest = null, int? gamePort = null, byte channelNumber = 10,
-        string serverAddress = "127.0.0.1")
+        string serverAddress = "127.0.0.1", string? localAddress = null)
     {
-        var peer = new TcpPeer(gamePort ?? fixture.Options.GamePort, channelNumber: channelNumber, serverAddress: serverAddress, fixture: fixture, account: account);
+        var peer = new TcpPeer(gamePort ?? fixture.Options.GamePort, localAddress: localAddress, channelNumber: channelNumber, serverAddress: serverAddress, fixture: fixture, account: account);
         peer.lastBarrierCompleted = peer.UnixTime;
         try
         {

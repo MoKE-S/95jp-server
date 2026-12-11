@@ -13,9 +13,16 @@ internal readonly record struct UdpRelayGroup(ushort PartyId, Guid ArenaInstance
     internal static UdpRelayGroup Arena(Guid instance) => new(0, instance);
 }
 
-internal sealed record UdpRelayParticipant(object Session, ushort Actor, long Epoch, Func<bool> Current);
+internal enum PartyRelayMode { Off, Auto, On }
 
-internal sealed class PartyUdpRelay : IAsyncDisposable
+internal readonly record struct UdpRelayMemberIdentity(object Session, ushort Actor, long SelectionEpoch);
+
+internal sealed record UdpRelayParticipant(object Session, ushort Actor, long Epoch, Func<bool> Current, string? Account = null, long SelectionEpoch = 0)
+{
+    internal UdpRelayMemberIdentity Identity => new(Session, Actor, SelectionEpoch);
+}
+
+internal sealed partial class PartyUdpRelay : IAsyncDisposable
 {
     const int SocketBufferBytes = 1024 * 1024;
     const int RebindIdleMs = 2000;
@@ -46,10 +53,11 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
         internal readonly Socket Socket = socket;
         internal readonly ushort Number = checked((ushort)((IPEndPoint)socket.LocalEndPoint!).Port);
         internal readonly ConcurrentDictionary<Source, Binding> Routes = new();
-        internal readonly Dictionary<Source, RetiredSource> Retired = [];
+        internal readonly ConcurrentDictionary<Source, RetiredSource> Retired = new();
+        internal readonly ConcurrentDictionary<uint, long> RetiredPublished = new();
     }
 
-    sealed record Peer(uint Address, ushort ReportedPort);
+    sealed record Peer(uint Address, ushort ReportedPort, byte Nat);
 
     sealed class Group(Guid generation)
     {
@@ -65,6 +73,7 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
         internal Peer Peer = peer;
         internal readonly int Index = index;
         internal readonly Binding?[] Sources = new Binding?[portCount];
+        internal readonly bool[] Published = new bool[portCount];
         internal bool Active = true;
         internal bool IsCurrent => Active && Participant.Current();
     }
@@ -77,13 +86,15 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
         internal long Seen = now;
     }
 
-    internal PartyUdpRelay(IPAddress listen, IPAddress advertised, int[] pool, TimeProvider? clock = null, ServerLog? log = null)
+    internal PartyUdpRelay(IPAddress listen, IPAddress advertised, int[] pool, TimeProvider? clock = null, ServerLog? log = null, bool auto = false, bool shadow = false)
     {
         this.listen = listen;
         this.pool = pool;
         this.advertised = AddressValue(advertised);
         this.clock = clock ?? TimeProvider.System;
         this.log = log;
+        partyMode = auto ? PartyRelayMode.Auto : PartyRelayMode.On;
+        if (shadow) shadowNat = new (long, long)[256];
     }
 
     internal ushort[] PortNumbers => ports.Select(port => port.Number).ToArray();
@@ -121,13 +132,13 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
         log?.Write("party_udp_relay_started", new { Ports = PortNumbers, Address = new IPAddress(advertised).ToString() });
     }
 
-    internal void Observe(object session, IPAddress address, ushort reportedPort)
+    internal void Observe(object session, IPAddress address, ushort reportedPort, byte nat = 0)
     {
         if (address.IsIPv4MappedToIPv6) address = address.MapToIPv4();
         if (address.AddressFamily != AddressFamily.InterNetwork) return;
         lock (gate)
         {
-            var peer = new Peer(AddressValue(address), reportedPort);
+            var peer = new Peer(AddressValue(address), reportedPort, nat);
             peers[session] = peer;
             foreach (var group in groups.Values)
                 lock (group.Gate)
@@ -142,6 +153,7 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
         lock (gate)
         {
             peers.Remove(session);
+            ForgetAuto(session);
             foreach (var group in groups.Values)
                 lock (group.Gate)
                     foreach (var member in group.ByPort)
@@ -180,7 +192,8 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
                     if (!peers.TryGetValue(participant.Session, out var peer) ||
                         group.ByPort.Any(member => member is not null && SameParticipant(member.Participant, participant)))
                         continue;
-                    int index = ChoosePort(group, peer);
+                    int index = ChoosePort(group, participant, peer, roster);
+                    if (index < 0) continue;
                     group.ByPort[index] = new Member(group, participant, peer, index, ports.Length);
                 }
             }
@@ -188,9 +201,9 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
     }
 
     static bool SameParticipant(UdpRelayParticipant a, UdpRelayParticipant b) =>
-        ReferenceEquals(a.Session, b.Session) && a.Epoch == b.Epoch && a.Actor == b.Actor;
+        ReferenceEquals(a.Session, b.Session) && a.Epoch == b.Epoch && a.Actor == b.Actor && a.SelectionEpoch == b.SelectionEpoch;
 
-    int ChoosePort(Group group, Peer peer)
+    int ChoosePort(Group group, UdpRelayParticipant participant, Peer peer, UdpRelayParticipant[] roster)
     {
         // 优先让同公网 IP 的现有队伍和新队伍使用不同的目标端口，满池时继续复用。
         Span<int> costs = stackalloc int[ports.Length];
@@ -204,7 +217,7 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
         }
         int best = -1;
         for (int i = 0; i < costs.Length; i++)
-            if (group.ByPort[i] is null && (best == -1 || costs[i] < costs[best]))
+            if (group.ByPort[i] is null && !LegacyConflicts(group, participant, peer, i, roster) && (best == -1 || costs[i] < costs[best]))
                 best = i;
         return best;
     }
@@ -214,40 +227,63 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
         member.Active = false;
         var group = member.Group;
         group.ByPort[member.Index] = null;
-        for (int i = 0; i < ports.Length; i++) Retire(member, i);
+        for (int i = 0; i < ports.Length; i++) Retire(member, i, retirePublished: true);
         // 旧目标槽的入站绑定随目标一起退休，不能被下一个成员继承。
         foreach (var other in group.ByPort)
-            if (other is not null) Retire(other, member.Index);
+            if (other is not null) Retire(other, member.Index, retirePublished: true);
     }
 
-    void Retire(Member member, int index)
+    void Retire(Member member, int index, bool retirePublished = false)
     {
+        var port = ports[index];
+        if (retirePublished && member.Published[index])
+        {
+            member.Published[index] = false;
+            port.RetiredPublished[member.Peer.Address] = Now();
+        }
         if (member.Sources[index] is not { } prior) return;
         member.Sources[index] = null;
-        var port = ports[index];
         port.Routes.TryRemove(prior.Source, out _);
         if (port.Retired.Count >= RetiredSourceLimit) PruneRetired(port, Now());
         if (port.Retired.Count < RetiredSourceLimit)
             port.Retired[prior.Source] = new(member.Participant.Session, Now());
     }
 
-    internal PartyEndpointRow[] Rewrite(UdpRelayGroup key, PartyEndpointRow[] rows, Guid generation = default)
+    internal PartyEndpointRow[] Rewrite(UdpRelayGroup key, PartyEndpointRow[] rows, Guid generation = default, object? recipient = null)
     {
         lock (gate)
         {
             if (!groups.TryGetValue(key, out var group) || group.Generation != generation || rows.Length < 2)
                 return rows;
+            Member? recipientMember = null;
+            if (recipient is not null)
+            {
+                recipientMember = Array.Find(group.ByPort, member => ReferenceEquals(member?.Participant.Session, recipient));
+                if (recipientMember is null || !recipientMember.IsCurrent) return rows;
+            }
             var rewritten = new PartyEndpointRow[rows.Length];
+            var members = new Member[rows.Length];
             for (int i = 0; i < rows.Length; i++)
             {
                 var row = rows[i];
                 var member = Array.Find(group.ByPort, member => member?.Participant.Actor == row.Actor);
                 // 整组使用同一种寻址方式，部分成员缺失时沿用已上报端点。
                 if (member is null || !member.IsCurrent) return rows;
+                members[i] = member;
                 rewritten[i] = row with { Endpoint = row.Endpoint with
                 {
                     InnerAddress = advertised, OuterAddress = advertised, Port = ports[member.Index].Number
                 } };
+            }
+            // 投影可能立即入队。先标记已通告的有向入口，覆盖发送与退休交错的窗口。
+            if (recipientMember is not null) MarkPublished(recipientMember);
+            else
+                foreach (var source in members) MarkPublished(source);
+
+            void MarkPublished(Member source)
+            {
+                foreach (var target in members)
+                    if (!ReferenceEquals(source, target)) source.Published[target.Index] = true;
             }
             return rewritten;
         }
@@ -265,6 +301,11 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
                 var source = new Source(BinaryPrimitives.ReadUInt32LittleEndian(address.Buffer.Span.Slice(4, 4)),
                     BinaryPrimitives.ReadUInt16BigEndian(address.Buffer.Span.Slice(2, 2)));
                 long now = Now();
+                if (TryReceiveAuto(ingress, source, buffer.AsMemory(0, length), now, cancel, out var send))
+                {
+                    await send;
+                    continue;
+                }
                 if (!port.Routes.TryGetValue(source, out var route))
                 {
                     route = Learn(port, ingress, source, now);
@@ -292,6 +333,7 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
         lock (gate)
         {
             if (port.Routes.TryGetValue(source, out var existing)) return existing;
+            if (AutoOwnsEntry(source.Address, ingress)) return null;
             bool isRetired = port.Retired.TryGetValue(source, out var retired) && now - retired.At < RetiredSourceMs;
             object? reportingSession = null;
             foreach (var (session, peer) in peers)
@@ -357,7 +399,8 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
             route.Seen = now;
             int egress = route.Member.Index;
             // 对称 NAT 可能按服务器端口映射。以接收者之前打到这个出站端口的真实来源为准。
-            if (route.Target.Sources[egress] is not { } reverse) return;
+            if (route.Target.Sources[egress] is not { } reverse || !ReferenceEquals(reverse.Member, route.Target) ||
+                !ReferenceEquals(reverse.Target, route.Member)) return;
             sent = ports[egress].Socket.SendToAsync(payload, SocketFlags.None, reverse.EndPoint, cancel);
         }
         try
@@ -378,7 +421,7 @@ internal sealed class PartyUdpRelay : IAsyncDisposable
     static void PruneRetired(Port port, long now)
     {
         foreach (var row in port.Retired.Where(row => now - row.Value.At >= RetiredSourceMs).ToArray())
-            port.Retired.Remove(row.Key);
+            port.Retired.TryRemove(row.Key, out _);
     }
 
     static uint AddressValue(IPAddress address)

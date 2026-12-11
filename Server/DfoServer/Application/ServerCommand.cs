@@ -73,7 +73,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --launcher-session <标识>  启动器宿主代次（N 格式 GUID），须与 logical-root 配套
           --logical-root <目录>      启动器宿主的逻辑服务端根目录
           --session-ttl <秒>         认证元数据有效期，默认 300
-          --party-relay <On|Off>    组队与决斗 UDP 中继，默认 Off
+          --party-relay <Off|Auto|On>    默认 Off，Auto 按对选择组队 UDP 路线
           --party-relay-ip <IPv4>    UDP 通告地址，默认沿用 server-ip
           --party-relay-ports <池>    4..16 个 UDP 端口，区间、逗号列表或回环测试 auto
           --party-loading-timeout-ms <毫秒>  组队房间加载时限，默认 90000

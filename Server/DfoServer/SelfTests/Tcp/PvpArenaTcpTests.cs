@@ -41,7 +41,7 @@ internal static class PvpArenaTcpTests
         // 固定当日UTC零点，全部推进最多555秒，不跨越UTC+8的06:00日切；屏障仍逐包严格核验。
         var clock = new Inventory.DailyBoosterTestClock(new DateTimeOffset(DateTimeOffset.UtcNow.UtcDateTime.Date, TimeSpan.Zero));
         await using var f = new TcpTestFixture(source,
-            Path.Combine(root, relay ? "pvp-relay" : ordinaryChannel ? "pvp-ordinary" : "pvp-arena"), resources: resources, clock: clock);
+            Path.Combine(root, relay ? source.PartyRelayAuto ? "pvp-with-party-auto" : "pvp-relay" : ordinaryChannel ? "pvp-ordinary" : "pvp-arena"), resources: resources, clock: clock);
         var repository = new CharacterRepository(f.Database, resources.Quests);
         Console.WriteLine("PVP fixture: repository initialized");
         var growth = SelfTestCatalogs.Growth(resources.Archive, resources.Learning);
@@ -130,6 +130,14 @@ internal static class PvpArenaTcpTests
         guest.Send(53, [1]); Ready(guest, 3, true); Ready(host, 3, true);
         host.Send(53, [1]);
         var udpPorts = new Dictionary<ushort, ushort>();
+        Dictionary<ushort, ushort> ReadArenaEndpoints(TcpPeer peer)
+        {
+            var values = PartyUdpRelayTests.ReadPorts(peer.Expect(0, 11).Body, f, enabled: !source.PartyRelayAuto, listener: true);
+            if (source.PartyRelayAuto)
+                That(values[host.Id] == PartyUdpRelayTests.ClientPort(udpHost!) && values[guest.Id] == PartyUdpRelayTests.ClientPort(udpGuest!),
+                    "冷启动普通组队 Auto 时决斗双方仍收到真实端点");
+            return values;
+        }
         foreach (var peer in new[] { host, guest })
         {
             foreach (ushort id in new[] { host.Id, guest.Id })
@@ -140,7 +148,7 @@ internal static class PvpArenaTcpTests
             }
             if (relay)
             {
-                var ports = PartyUdpRelayTests.ReadPorts(peer.Expect(0, 11).Body, f, enabled: true);
+                var ports = ReadArenaEndpoints(peer);
                 if (udpPorts.Count == 0) udpPorts = ports;
                 else That(ports.All(row => udpPorts[row.Key] == row.Value), "决斗双方收到同一组中继端口");
             }
@@ -149,7 +157,7 @@ internal static class PvpArenaTcpTests
             peer.Expect(0, 45, [1, 2]);
             State(peer, room, 2, 0, 1, 2);
         }
-        if (udpHost is not null && udpGuest is not null)
+        if (udpHost is not null && udpGuest is not null && !source.PartyRelayAuto)
             await PartyUdpRelayTests.ExchangeAsync(udpHost, udpGuest, udpPorts[host.Id], udpPorts[guest.Id]);
         guest.Send(55, Death(guest.Id, host.Id));
         guest.Send(52, [4, 2]); host.Send(59, [0, 0]); host.Send(53, [1]);
@@ -174,7 +182,10 @@ internal static class PvpArenaTcpTests
         host.Expect(0, 46, [3, 0]); guest.Expect(0, 46, [3, 0]);
         if (udpHost is not null && udpGuest is not null)
         {
-            PartyUdpRelayTests.Send(udpHost, udpPorts[guest.Id], 91);
+            ushort destination = source.PartyRelayAuto
+                ? PartyUdpRelayTests.ReadPoolPorts(f)[0]
+                : udpPorts[guest.Id];
+            PartyUdpRelayTests.Send(udpHost, destination, 91);
             await PartyUdpRelayTests.ExpectNoPacketAsync(udpGuest);
         }
         Result(f, host, 0, (host.Id, 1u), (guest.Id, 0u));
@@ -306,7 +317,7 @@ internal static class PvpArenaTcpTests
                 }
                 if (relay)
             {
-                var ports = PartyUdpRelayTests.ReadPorts(peer.Expect(0, 11).Body, f, enabled: true);
+                var ports = ReadArenaEndpoints(peer);
                 if (udpPorts.Count == 0) udpPorts = ports;
                 else That(ports.All(row => udpPorts[row.Key] == row.Value), "决斗双方收到同一组中继端口");
             }

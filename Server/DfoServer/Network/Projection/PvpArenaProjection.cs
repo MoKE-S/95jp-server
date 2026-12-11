@@ -22,7 +22,7 @@ internal static class PvpArenaProjection
         {
             var rows = notice.Endpoints.ToArray();
             if (context.PartyRelay is { } relay && notice.View.MatchId is { } match)
-                rows = relay.Rewrite(Relay.UdpRelayGroup.Arena(notice.View.Instance), rows, match);
+                rows = relay.Rewrite(Relay.UdpRelayGroup.Arena(notice.View.Instance), rows, match, context.Session);
             return PartyPackets.Endpoints(rows);
         }
         void Post(NotiPacketType opcode, byte[] body, string action) =>

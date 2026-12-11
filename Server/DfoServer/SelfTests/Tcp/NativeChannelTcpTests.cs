@@ -100,10 +100,15 @@ internal static class NativeChannelTcpTests
         peer.Expect(1, 692, [1]);
     }
 
-    internal static async Task<TcpClient> Connect(int port)
+    internal static async Task<TcpClient> Connect(int port, string? localAddress = null)
     {
         var client = new TcpClient { NoDelay = true };
-        try { await client.ConnectAsync(IPAddress.Loopback, port).WaitAsync(TimeSpan.FromSeconds(3)); return client; }
+        try
+        {
+            if (localAddress is not null) client.Client.Bind(new IPEndPoint(IPAddress.Parse(localAddress), 0));
+            await client.ConnectAsync(IPAddress.Loopback, port).WaitAsync(TimeSpan.FromSeconds(3));
+            return client;
+        }
         catch { client.Dispose(); throw; }
     }
     // 独立组成13字节外层；不借用服务端Parser/Builder生成自己的期望。

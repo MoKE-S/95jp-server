@@ -17,6 +17,7 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
     public void Register(GameCommandRegistry commands)
     {
         commands.Register(CmdPacketType.SET_UDP_IP_PORT, EndpointAsync, nameof(PlayerInteractionHandler));
+        commands.Register(CmdPacketType.P2P_HOLE_PUNCHING_SUCCESS_RATE, PunchResultAsync, nameof(PlayerInteractionHandler));
         commands.Register(CmdPacketType.REMOTE_PEER_PACKET, DirectoryAsync, nameof(PlayerInteractionHandler), UserStateRequirement.WorldReady);
         commands.Register(CmdPacketType.REQUEST_PEER, RequestAsync, nameof(PlayerInteractionHandler), UserStateRequirement.WorldReady);
         commands.Register(CmdPacketType.RESPONSE_PEER, ResponseAsync, nameof(PlayerInteractionHandler), UserStateRequirement.WorldReady);
@@ -60,11 +61,31 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
             parties.Publish(result.Notices);
         return CommandResult.Handled;
     }
+    Task<CommandResult> PunchResultAsync(GameConnectionContext context, Packet request)
+    {
+        if (context.PartyRelay is not { } relay || !PartyRequests.TryPunchResult(request.Body, out var result) ||
+            context.Session.CaptureSocialActor() is not { } actor || parties.Current(context.Session) is not { } party)
+            return Task.FromResult(CommandResult.Handled);
+        var peer = party.Members.FirstOrDefault(m => m.Actor.Character.Id == result.Actor &&
+            !ReferenceEquals(m.Actor.Session, context.Session));
+        if (peer is not null && actor.IsCurrent() && peer.IsCurrent() && parties.IsCurrent(party))
+        {
+            var route = relay.AutoRoute(party.Id, context.Session, peer.Actor.Session);
+            if (route.Generation == 0) return Task.FromResult(CommandResult.Handled);
+            // 原包没有尝试代次。即使当前 Actor 相同，也只记当前上下文。
+            log.Write("party_p2p_punch_result", new { Connection = context.Id, Actor = actor.Character.Id,
+                Peer = result.Actor, Party = party.Id, route.Generation, route.Route, Attribution = "unverified",
+                Phase = context.Session.Phase.ToString(), result.Status, result.Field1, result.Field2, result.Field3,
+                result.Field4, result.Field5 });
+        }
+        return Task.FromResult(CommandResult.Handled);
+    }
+
     Task<CommandResult> EndpointAsync(GameConnectionContext context, Packet request)
     {
         var endpoint = PartyRequests.Endpoint(request.Body);
         context.Session.SetPartyEndpoint(endpoint);
-        context.PartyRelay?.Observe(context.Session, context.Peer, endpoint.Port);
+        context.PartyRelay?.Observe(context.Session, context.Peer, endpoint.Port, endpoint.Nat);
         log.Write("party_endpoint", new { Connection = context.Id, endpoint.Nat, endpoint.Port, endpoint.Mtu });
         parties.Publish(parties.EndpointChanged(context.Session));
         if (arena is not null && context.Session.CurrentPvpArena is not null)

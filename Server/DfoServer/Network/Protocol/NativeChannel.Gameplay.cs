@@ -46,6 +46,21 @@ internal sealed partial class NativeChannel
         var party = origin.PartyDungeon;
         if (party is null && (!ReferenceEquals(origin, destination) || records.Any(row => row.Appearance is null && row.Kind != 0))) return false;
         if (party is not null && !ReferenceEquals(party, destination.PartyDungeon)) return false;
+        var roster = party is not null && initial.Entry.RaidEntry is null &&
+            origin.Phase == Game.Session.SessionPhase.Dungeon && destination.Phase == Game.Session.SessionPhase.Dungeon &&
+            !ReferenceEquals(origin, destination) && autoRelay?.NeedsAutoNativeSample(origin, destination) == true &&
+            records.Any(NativeGameplayRecords.IsCombatEvidence)
+            ? origin.CurrentParty?.Invoke() : null;
+        var recordFailure = roster is null ? null : autoRelay?.AutoNativeWritten(roster.Id, origin, destination);
+        void CombatWritten()
+        {
+            if (roster is null || !Current() || origin.Phase != Game.Session.SessionPhase.Dungeon ||
+                destination.Phase != Game.Session.SessionPhase.Dungeon || !origin.CanPublishNativeScene(initial) ||
+                !destination.CanPublishNativeScene(peerScene)) return;
+            recordFailure?.Invoke();
+            ObservePeer(source, target, roster, Game.Session.SessionPhase.Dungeon, "combat", "written");
+        }
+        Action? written = roster is null ? null : CombatWritten;
         var capture = records.Any(row => row.Appearance is not null) ? origin.CaptureNpcFavorDungeon() : null;
         if (records.Any(row => row.Appearance is { } appearance && (capture is null ||
             row.Position is { } position && position != capture.Snapshot.CurrentMap.Position || !favorNpcs!.Validate(capture, appearance))))
@@ -57,8 +72,12 @@ internal sealed partial class NativeChannel
         {
             bool CanRelay() => Current() && origin.CanPublishNativeScene(initial) && destination.CanPublishNativeScene(peerScene);
             if (!CanRelay()) return false;
-            bool queued = target.Post(NativeFrame.Build(source.Entry.Token, targetEntry.Token, packet.Body), CanRelay);
-            if (queued) ObserveStates();
+            bool queued = target.Post(NativeFrame.Build(source.Entry.Token, targetEntry.Token, packet.Body), CanRelay, written);
+            if (queued)
+            {
+                if (roster is not null) ObservePeer(source, target, roster, Game.Session.SessionPhase.Dungeon, "combat", "queued");
+                ObserveStates();
+            }
             return queued;
         }
         var partyGate = party is null ? null : origin.CurrentParty?.Invoke()?.Commands;
@@ -87,9 +106,10 @@ internal sealed partial class NativeChannel
                     }
                     var body = bytes.ToArray();
                     bool CanSend() => Current() && origin.CanPublishNativeScene(initial) && destination.CanPublishNativeScene(peerScene);
-                    bool sent = target.Post(NativeFrame.Build(source.Entry.Token, targetEntry.Token, body), CanSend);
+                    bool sent = target.Post(NativeFrame.Build(source.Entry.Token, targetEntry.Token, body), CanSend, written);
                     if (sent)
                     {
+                        if (roster is not null) ObservePeer(source, target, roster, Game.Session.SessionPhase.Dungeon, "combat", "queued");
                         if (party is not null && (objectSpawns.Length != 0 || objectDestructions.Length != 0))
                             energyChanged |= party.ObserveNativeObjects(origin, origin.CurrentFormalDungeonScene()!, objectSpawns, objectDestructions).EnergyChanged;
                         ObserveStates();

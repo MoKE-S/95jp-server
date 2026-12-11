@@ -9,7 +9,7 @@ using static DfoServer.Testing.TestCheck;
 
 namespace DfoServer;
 
-internal static class PartyUdpRelayTests
+internal static partial class PartyUdpRelayTests
 {
     internal static async Task RunAsync()
     {
@@ -168,11 +168,16 @@ internal static class PartyUdpRelayTests
         peer.Barrier();
     }
 
-    internal static Dictionary<ushort, ushort> ReadPorts(byte[] body, TcpTestFixture fixture, bool enabled)
+    internal static ushort[] ReadPoolPorts(TcpTestFixture fixture)
     {
         using var ready = JsonDocument.Parse(File.ReadAllText(Path.Combine(fixture.Options.LogDirectory, "ready.json")));
-        var pool = ready.RootElement.GetProperty("PartyRelayPorts").EnumerateArray().Select(row => row.GetUInt16()).ToArray();
-        That(pool.Length == (enabled ? 4 : 0), "就绪文件反映中继 UDP 监听数量");
+        return ready.RootElement.GetProperty("PartyRelayPorts").EnumerateArray().Select(row => row.GetUInt16()).ToArray();
+    }
+
+    internal static Dictionary<ushort, ushort> ReadPorts(byte[] body, TcpTestFixture fixture, bool enabled, bool? listener = null)
+    {
+        var pool = ReadPoolPorts(fixture);
+        That(pool.Length == ((listener ?? enabled) ? 4 : 0), "就绪文件反映中继 UDP 监听数量");
         int count = body[0];
         That(count >= 2 && body.Length == 1 + count * 22, "NOTI11 行数及 wire 长度");
         var ports = new Dictionary<ushort, ushort>();

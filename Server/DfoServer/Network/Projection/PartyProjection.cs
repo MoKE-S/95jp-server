@@ -2,19 +2,42 @@ using DfoServer.Game.Party;
 using DfoServer.Game.Session;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Protocol;
+using DfoServer.Network.Relay;
 
 namespace DfoServer.Network.Projection;
 
 internal static class PartyProjection
 {
-    internal static byte[] EndpointsFor(GameConnectionContext context, ushort? partyId, PartyMember[] members)
+    internal static byte[]? EndpointsFor(GameConnectionContext context, PartySnapshot party,
+        out Action? written, out Func<bool>? current)
     {
-        var rows = members.Where(member => member.Actor.Session.PartyEndpoint is not null)
+        written = null;
+        current = null;
+        PartyEndpointRow[]? rows = party.Members.Where(member => member.Actor.Session.PartyEndpoint is not null)
             .Select(member => new PartyEndpointRow(member.Actor.Character.Id, member.Actor.Session.PartyEndpoint!,
                 member.Actor.Session.PeerAccount)).ToArray();
-        if (partyId is { } id && context.PartyRelay is { } relay)
-            rows = relay.Rewrite(Relay.UdpRelayGroup.Party(id), rows);
-        return PartyPackets.Endpoints(rows);
+        if (context.PartyRelay is { } relay)
+            rows = relay.RewriteParty(party.Id, party.Revision, context.Session, party.Members.Select(m =>
+                new UdpRelayMemberIdentity(m.Actor.Session, m.Actor.Character.Id, m.Actor.Epoch)).ToArray(), rows, out written, out current);
+        return rows is null ? null : PartyPackets.Endpoints(rows);
+    }
+
+    internal static GameConnectionSender.BatchFrame[] RosterFrames(byte[] endpoints, byte[] roster, string before, string middle,
+        string after, Action? written) =>
+    [
+        new(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, endpoints, before, AfterWritten: written),
+        new(0, (ushort)NotiPacketType.PARTY_INFO, roster, middle),
+        new(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, endpoints, after, AfterWritten: written)
+    ];
+
+    internal static void PostRelayHint(GameConnectionContext context, PartySnapshot party, Func<bool> current)
+    {
+        if (context.Session.Phase != SessionPhase.Town || context.PartyRelay is not { } relay ||
+            !party.Members.Any(m => m.Slot == party.Leader && ReferenceEquals(m.Actor.Session, context.Session)) ||
+            relay.AutoHint(party.Id, context.Session) is not { } hint) return;
+        context.Sender.TryPost(0, (ushort)NotiPacketType.SERVER_NOTICE_MESSAGE,
+            ServerNoticePackets.Chat("检测到队伍内直连不稳定。重新组队后可尝试 UDP 中继。"), "party_relay_auto_hint",
+            () => current() && context.Session.Phase == SessionPhase.Town && hint.Current(), afterWritten: hint.Written);
     }
 
     public static void Notice(GameConnectionContext context, PartyNotice notice)
@@ -85,6 +108,7 @@ internal static class PartyProjection
                 Post(NotiPacketType.PARTY_INFO, PartyPackets.Information(party.Id, channel.ServerIndex,
                     checked((byte)channel.Number), members, party.Leader, false, party.Settings), "party_scene_info");
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO, Realtime(), "party_scene_realtime");
+                PostRelayHint(context, party, Guard);
                 return;
             }
             if (notice.Kind == PartyNoticeKind.LeaderChanged)
@@ -110,22 +134,32 @@ internal static class PartyProjection
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
                     PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_realtime");
             }
-            byte[] Endpoints() => EndpointsFor(context, party.Id, party.Members);
+            byte[]? endpoints = null;
+            Action? written = null;
+            Func<bool>? rosterCurrent = null;
             if (notice.Kind is PartyNoticeKind.Updated or PartyNoticeKind.Endpoints)
             {
-                Post(NotiPacketType.USER_UDP_IP_PORT, Endpoints(), "party_endpoints");
+                endpoints = EndpointsFor(context, party, out written, out rosterCurrent);
+                if (endpoints is null) return;
+                if (notice.Kind == PartyNoticeKind.Endpoints || rosterCurrent is null)
+                    context.Sender.TryPost(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, endpoints, "party_endpoints",
+                        () => Guard() && (rosterCurrent?.Invoke() ?? true), afterWritten: written);
             }
             if (notice.Kind == PartyNoticeKind.Endpoints) return;
             // 原生WALKOUT先按旧槽查Actor；清名册后再通知会静默。两帧共用原接收者守卫。
             if (notice.Kind == PartyNoticeKind.Removed && notice.RemovalReason == PartyRemovalReason.Kicked)
                 Post(NotiPacketType.WALKOUT, PartyPackets.Kicked(notice.Recipient.Slot), "party_kicked");
-            Post(NotiPacketType.PARTY_INFO, PartyPackets.Information(party.Id, channel.ServerIndex, checked((byte)channel.Number),
-                party.Members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray(), party.Leader,
-                notice.Kind == PartyNoticeKind.Removed, party.Settings), "party_info");
+            var roster = PartyPackets.Information(party.Id, channel.ServerIndex, checked((byte)channel.Number), members,
+                party.Leader, notice.Kind == PartyNoticeKind.Removed, party.Settings);
+            if (endpoints is not null && rosterCurrent is not null)
+                context.Sender.PostBatch(RosterFrames(endpoints, roster, "party_endpoints", "party_info",
+                    "party_endpoints_after_roster", written), Guard, rosterCurrent, recoverExpiredScope: true);
+            else
+                Post(NotiPacketType.PARTY_INFO, roster, "party_info");
             if (notice.Kind == PartyNoticeKind.Updated)
             {
                 // 成员增减后的名册可替换成员对象，端点和血条必须安装到最终对象。
-                Post(NotiPacketType.USER_UDP_IP_PORT, Endpoints(), "party_endpoints_after_roster");
+                if (rosterCurrent is null) Post(NotiPacketType.USER_UDP_IP_PORT, endpoints!, "party_endpoints_after_roster");
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
                     PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_realtime_after_roster");
                 Post(NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_host");

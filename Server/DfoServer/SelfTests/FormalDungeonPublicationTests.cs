@@ -25,6 +25,7 @@ using DfoServer.Network.Handlers.Inventory;
 using DfoServer.Network.Projection.Inventory;
 using DfoServer.Network.Projection;
 using DfoServer.Network.Protocol;
+using DfoServer.Network.Relay;
 using DfoServer.Persistence;
 using DfoServer.Testing;
 using Microsoft.Data.Sqlite;
@@ -807,6 +808,61 @@ internal static class FormalDungeonPublicationTests
         }
     }
 
+    internal static async Task RunPartyRosterSnapshotAsync(TcpTestResources resources)
+    {
+        int before = TestCheck.Count;
+        var towns = resources.Towns;
+        var characters = resources.Characters;
+        var learning = resources.Learning;
+        var quests = resources.Quests;
+        var computer = new CharacterStatComputer(characters);
+        var owners = new AccountOwners();
+        using var first = new Fixture(towns, characters, learning, quests, false, owners: owners);
+        using var second = new Fixture(towns, characters, learning, quests, false, reserveFirstId: true,
+            owners: owners, account: "formal-publication-peer");
+        var selection = first.Session.BeginDungeonSelection(partyAdmission: true)!;
+        var leader = Member(first.Session, 0);
+        var other = Member(second.Session, 1);
+        var oldParty = new PartySnapshot(37, [leader, other], 0, 1);
+        var currentParty = oldParty with { Members = [leader, other with { Slot = 2 }], Revision = 2 };
+        first.Session.CurrentParty = () => currentParty;
+        second.Session.CurrentParty = () => currentParty;
+        first.Session.SetPartyEndpoint(new(5, 1, 2, 31720, 512));
+        second.Session.SetPartyEndpoint(new(5, 3, 4, 31721, 512));
+        await using var relay = new PartyUdpRelay(IPAddress.Loopback, IPAddress.Loopback, new int[4], auto: true);
+        relay.Start();
+        relay.Observe(first.Session, IPAddress.Loopback, 31720);
+        relay.Observe(second.Session, IPAddress.Parse("127.0.0.2"), 31721);
+        relay.SetPartyRoster(currentParty.Id, currentParty.Members.Select(m => new UdpRelayParticipant(m.Actor.Session,
+            m.Actor.Character.Id, m.Actor.Session.PartyMembershipVersion, m.IsCurrent, m.Actor.Owner.Account, m.Actor.Epoch)).ToArray(),
+            currentParty.Revision);
+        using var stop = new CancellationTokenSource();
+        using var stream = new ControlledOutput();
+        await using var sender = new GameConnectionSender(first.Owner, stream, stop, 0, (_, _, _, _, _) => { });
+        var context = new GameConnectionContext(new(201, IPAddress.Loopback, stream, stop), first.Owner, first.Session, sender)
+            { PartyRelay = relay };
+        var handler = new DungeonHandler(first.Log, resources.Dungeons, SelfTestCatalogs.Rooms(resources.Archive), resources.Growth, SelfTestCatalogs.KillExperience(resources.Archive),
+            new TownProjection(towns, computer, null, resources.ItemResources.EpicPieces), new CharacterLevelProjection(computer), partyStats: computer);
+        handler.PreparePartyContext(context);
+        await first.Session.PartyDungeonNoticeArrived!(new(PartyDungeonNoticeKind.Selection, leader, oldParty.Members, Selection: selection));
+        await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var frames = stream.Frames.Where(frame => frame[0] == 0 && BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(1)) is 9 or 11).ToArray();
+        var channel = leader.Identity.Channel;
+        var expected = PartyPackets.Information(currentParty.Id, channel.ServerIndex, checked((byte)channel.Number),
+            [(0, leader.Actor.Character.Id), (2, other.Actor.Character.Id)], currentParty.Leader, false, currentParty.Settings);
+        Check(frames.Length == 3 && frames[0][1] == 11 && frames[1][1] == 9 && frames[2][1] == 11 &&
+            frames[0].AsSpan(16).SequenceEqual(frames[2].AsSpan(16)) && frames[1].AsSpan(16).SequenceEqual(expected),
+            "迟到副本选图通知沿生产回调补发时，端点与名册使用当前同一份快照及新槽位");
+
+        Console.WriteLine($"PASS {TestCheck.Count - before} 副本名册发布快照断言");
+
+        static PartyMember Member(GameSession session, byte slot)
+        {
+            var actor = session.CaptureSocialActor()!;
+            return new(actor, session.PublicCharacter(actor.Character.Id)!, slot);
+        }
+    }
+
     // 独立编码本版88B合成统计，故障测试通过正式Parser/Handler进入业务。
     static byte[] Death(ushort key, ushort reporter, byte level)
     {
@@ -871,11 +927,12 @@ internal static class FormalDungeonPublicationTests
         public ServerLog Log { get; }
         public LostResultRepository? LostResult { get; }
         public Fixture(TownCatalog towns, CharacterCatalog characters, SkillLearningCatalog learning, DfoServer.GameWorld.Quests.QuestCatalog quests, bool lostResult,
-            bool losePickup = false, bool loseDiscard = false, NewCharacter? creation = null, bool reserveFirstId = false)
+            bool losePickup = false, bool loseDiscard = false, NewCharacter? creation = null, bool reserveFirstId = false,
+            AccountOwners? owners = null, string account = "formal-publication")
         {
             path = Path.Combine(root, "game.db");
             repository = new(path, quests);
-            Owner = new AccountOwners().Acquire("formal-publication", () => { });
+            Owner = (owners ?? new AccountOwners()).Acquire(account, () => { });
             LostResult = lostResult ? new(repository, loseGrowth: !losePickup && !loseDiscard, losePickup: losePickup, loseDiscard: loseDiscard) : null;
             Session = new(LostResult is null ? repository : LostResult, towns, Owner);
             if (reserveFirstId) repository.Create(Owner, CharacterCreation.Prepare("ReservedId", characters.Get(0), towns.Room, towns.InitialReturn, learning.Get));

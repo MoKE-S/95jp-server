@@ -77,6 +77,34 @@ internal static class NativeGameplayRecords
                 BinaryPrimitives.ReadUInt16LittleEndian(plain.AsSpan(3)) == sourceCharacter);
     }
 
+    // 仅使用有完整内层头、CRC 匹配的伤害业务作为失败样本。
+    internal static bool IsCombatEvidence(NativeGameplayRecord row)
+    {
+        if (row.Kind is not (1 or 2) || row.Wire.Length <= 16) return false;
+        var body = row.Wire.Span[9..];
+        if (row.Kind == 2) return IsDamage(body);
+        bool damage = false;
+        while (!body.IsEmpty)
+        {
+            if (body.Length < 2) return false;
+            int length = BinaryPrimitives.ReadUInt16LittleEndian(body);
+            body = body[2..];
+            if (length < 7 || length > body.Length) return false;
+            damage |= IsDamage(body[..length]);
+            body = body[length..];
+        }
+        return damage;
+    }
+
+    static bool IsDamage(ReadOnlySpan<byte> body)
+    {
+        if (body.Length <= 7 || body[0] > 2 || (UdpPacketType)BinaryPrimitives.ReadUInt16LittleEndian(body[1..]) is not
+            (UdpPacketType.HP_DAMAGE or UdpPacketType.CHANGE_DAMAGE)) return false;
+        byte[] plain = body[7..].ToArray();
+        Transform(plain, false);
+        return GameFrame.Crc(plain) == BinaryPrimitives.ReadUInt32LittleEndian(body[3..]);
+    }
+
     // 03DA1DA0逐条读取：0为位图确认，1/8为可靠数据，2为无序数据；不把整个载荷当单个UDP包。
     public static NativeGameplayRecord[] Read(byte[] body)
     {

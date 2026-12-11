@@ -13,7 +13,7 @@ namespace DfoServer.Network.Protocol;
 
 // 只索引原游戏连接的传输引用；owner、角色和副本状态仍归原 GameSession。
 internal sealed partial class NativeChannel(ServerOptions options, OnlineSessionDirectory online, ServerLog log,
-    NpcFavorAppearanceService? favorNpcs = null, TimeProvider? timeProvider = null) : IConnectionProtocol
+    NpcFavorAppearanceService? favorNpcs = null, TimeProvider? timeProvider = null, Relay.PartyUdpRelay? autoRelay = null) : IConnectionProtocol
 {
     readonly ConcurrentDictionary<uint, Registration> registrations = new();
     TcpListener? listener;
@@ -175,7 +175,8 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
         readonly NativeConnectionSender sender;
         readonly ConnectionContext connection;
         public NativeStateObservation StateObservations { get; } = new();
-        internal int PeerConnectionQueued;
+        internal readonly ConcurrentDictionary<(long Target, long SourceEpoch, long TargetEpoch, ushort Party, long Revision,
+            Game.Session.SessionPhase Phase, string Evidence, string State), byte> PeerObservations = new();
         public Registration Entry { get; }
         public NativeLease(Registration entry, ConnectionContext connection, Action disconnect, ServerLog? log = null,
             bool enableDiagnostics = false, TimeProvider? clock = null)
@@ -190,7 +191,7 @@ internal sealed partial class NativeChannel(ServerOptions options, OnlineSession
         public GameConnectionContext Context => Entry.Context;
         public void Disconnect() => disconnect();
         public void Dispose() => Interlocked.CompareExchange(ref Entry.Current, null, this);
-        public bool Post(byte[] frame, Func<bool> current) => sender.Post(frame, current);
+        public bool Post(byte[] frame, Func<bool> current, Action? written = null) => sender.Post(frame, current, written);
         public async ValueTask DisposeAsync()
         {
             Dispose();

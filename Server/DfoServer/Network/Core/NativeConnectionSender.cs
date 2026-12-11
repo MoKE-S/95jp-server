@@ -6,8 +6,8 @@ namespace DfoServer.Network;
 // 独立Native连接的唯一写入者；不占用队伍/账号门禁等待慢接收者，正文不进入普通抓包。
 internal sealed class NativeConnectionSender : IAsyncDisposable
 {
-    record Message(byte[] Frame, Func<bool> Current);
-    sealed record MeasuredMessage(byte[] Frame, Func<bool> Current, long EnqueuedAt) : Message(Frame, Current);
+    record Message(byte[] Frame, Func<bool> Current, Action? Written);
+    sealed record MeasuredMessage(byte[] Frame, Func<bool> Current, long EnqueuedAt, Action? Written) : Message(Frame, Current, Written);
     internal const int Capacity = 1024;
     internal const int WriteTimeoutMilliseconds = 15000;
     readonly Channel<Message> messages = Channel.CreateBounded<Message>(new BoundedChannelOptions(Capacity)
@@ -33,10 +33,10 @@ internal sealed class NativeConnectionSender : IAsyncDisposable
         pending = RunAsync();
     }
 
-    public bool Post(byte[] frame, Func<bool> current)
+    public bool Post(byte[] frame, Func<bool> current, Action? written = null)
     {
         if (frame.Length > Parsers.NativeGameplayRecords.MaximumLength + 13 || stop.IsCancellationRequested) return false;
-        Message message = diagnostics is null ? new Message(frame, current) : new MeasuredMessage(frame, current, diagnostics.OnPosting(frame.Length));
+        Message message = diagnostics is null ? new Message(frame, current, written) : new MeasuredMessage(frame, current, diagnostics.OnPosting(frame.Length), written);
         if (messages.Writer.TryWrite(message)) return true;
         diagnostics?.OnRejected(frame.Length);
         // 完成/取消与满队列分开：只有仍存活的有界通道拒绝写入才是积压溢出。
@@ -71,6 +71,7 @@ internal sealed class NativeConnectionSender : IAsyncDisposable
                     disconnect();
                     return;
                 }
+                message.Written?.Invoke();
                 diagnostics?.OnWrite(writingAt);
                 connection.CaptureNative(message.Frame.Length, message.Frame.Length - 13, true);
             }
