@@ -31,6 +31,8 @@ internal static class GuildTeleportTests
             "434公会来源0/5与光环来源1严格区分，坐标保留有符号16位边界且消费完整包体");
         Bytes(GuildTeleportPackets.Rejected(2), [0, 7, 0, 2, 0, 0, 0, 0, 0],
             "95公会传送拒绝使用u16错误及完整434失败尾部");
+        Bytes(GuildTeleportPackets.Rejected(2, source: 5), [0, 7, 0, 2, 0, 0, 0, 0, 5],
+            "434失败尾字节回显请求来源5");
         SoloTransaction();
         PartyConfirmation();
         ChangedIdentity();

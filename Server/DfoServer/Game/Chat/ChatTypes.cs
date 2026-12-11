@@ -26,6 +26,8 @@ internal enum ChatRequestType : byte
     NormalContext48 = 48,
     NormalContext49 = 49,
     SelectedMegaphone53 = 53,
+    Raid55 = 55,
+    Raid56 = 56,
     Item10000844Megaphone = 59,
     Item10151255Megaphone = 60,
     Named64 = 64,
@@ -50,7 +52,10 @@ internal enum ChatMessageType : byte
     NormalContext48 = 48,
     NormalContext49 = 49,
     SelectedMegaphone53 = 53,
+    Raid55 = 55,
+    Raid56 = 56,
     Item10000844Megaphone = 59,
     Item10151255Megaphone = 60,
+    WhisperEcho = 61,
     Named64 = 64
 }

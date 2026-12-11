@@ -28,7 +28,11 @@ internal sealed record AccountFriendGroup(byte Icon, string Name)
 internal sealed record SocialRow(SocialLink Link, byte Server, ushort Channel, bool Online,
     long OfflineElapsedSeconds = 0);
 internal sealed record SocialView(SocialRow[] Characters, SocialRow[] Accounts, AccountFriendRequest[] Requests,
-    Func<bool> IsCurrent, ushort? ChangedCharacter = null);
+    Func<bool> IsCurrent, ushort? ChangedCharacter = null, string? ChangedAccount = null, bool AccountSnapshot = true,
+    bool Departed = false);
+internal readonly record struct SocialObserver(string Account, ushort? OwnerId);
+internal sealed record SocialPeer(GameSession Session, PublicCharacterSnapshot Identity, Party.PartyEndpoint? Endpoint, uint PeerAccount,
+    Func<bool> IsCurrent);
 internal sealed record SocialResult(ushort Error, SocialPerson? Person = null)
 {
     public bool Accepted => Error == 0;
@@ -56,5 +60,6 @@ internal interface ISocialStore
     SocialResult UpdateSocialMemo(SocialActor actor, string name, string memo, bool blocked, byte group = 0);
     HashSet<ushort> BlockingCharacters(ushort sender);
     bool IsBlocked(ushort recipient, ushort sender);
-    string[] SocialObservers(ushort character, string account);
+    SocialObserver[] SocialObservers(ushort character, string account);
+    Func<string, bool> CaptureFriendPublications();
 }

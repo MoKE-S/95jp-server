@@ -233,6 +233,8 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     ExpertJobPackets.CloseStoreNotice(id), "expert_job_store_invalidated");
         };
         session.SocialNoticeArrived = view => SocialProjection.Notice(context, view);
+        session.SocialEndpointsArrived = (peers, current) => SocialProjection.Endpoints(context, peers, current);
+        context.SharesTownScene = presence is null ? null : presence.SharesScene;
         session.PvpArenaNoticeArrived = notice => PvpArenaProjection.Notice(context, notice, stats);
         session.PvpArenaResultArrived = delivery =>
         {

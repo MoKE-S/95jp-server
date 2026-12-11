@@ -55,6 +55,7 @@ internal static partial class ChatTcpTests
 
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
+        ChatServiceTests.Run();
         int before = Count;
         ChatServiceTests.OfficialMegaphoneRules();
         ChatServiceTests.MegaphoneWire();
@@ -380,6 +381,8 @@ internal static partial class ChatTcpTests
             alpha.Send(CommandItemHyperlink,request);
             Same(delta.Expect(0,371).Body,NamedLinkBody(mode==40?(byte)36:mode,"ChatA",mixedExpected,AlphaAdventureTarget,equipment,stackable),
                 "私聊和一对一引用按名字跨频道只投目标，40回复归一36且不丢装备或道具记录");
+            var echo = alpha.Expect(0, 371).Body;
+            That(echo[0] == (mode is 36 or 40 ? 36 : 61), "私聊物品链接沿同一发送方回显路径");
             alpha.Barrier();beta.Barrier();gamma.Barrier();delta.Barrier();
         }
         NextChatWindow();
@@ -563,6 +566,7 @@ internal static partial class ChatTcpTests
             var packet = peer.Read();
             if (packet.Kind == 1 && packet.Opcode == 1347)
                 return;
+            if (packet is { Kind: 0, Opcode: 550, Body.Length: 6 } && U32(packet.Body) != 0) continue;
             // 公会成员的守护石1276按真实账本核验，不当作可丢弃的噪声。
             if (packet is { Kind: 0, Opcode: 487 })
             {

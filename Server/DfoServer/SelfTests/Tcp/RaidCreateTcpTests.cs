@@ -54,6 +54,8 @@ internal static class RaidCreateTcpTests
             ushort id = U16(selected.First(packet => packet.Kind == 1 && packet.Opcode == 4).Body, 9);
             using var guest = Open(fixture, "raidpreyguest", gamePort: endpoints[42], channelNumber: 42);
             guest.Create("Raid42Guest"); guest.Select();
+            using var outsider = Open(fixture, "raidchatother", gamePort: endpoints[42], channelNumber: 42);
+            outsider.Create("Raid42Other"); outsider.Select();
             AntonRaidTcpTests.Drain(peer); AntonRaidTcpTests.Drain(guest);
             string saved = fixture.Snapshot();
             peer.Send(664, Convert.FromHexString("000300000031323300000007"));
@@ -93,6 +95,28 @@ internal static class RaidCreateTcpTests
                 "普雷接受连接数据0可匹配原63邀请，不误报对方退出游戏");
             That(U32(AntonRaidTcpTests.Until(peer, 0, 8).Body, 3) == 0, "接受通知携带回应方数据0");
             CheckPeer(peer, guest, key, id, 2);
+            peer.Send(669, Build(w => { w.Write(2u); w.Write((uint)guest.Id); w.Write(21u); }));
+            Bytes(AntonRaidTcpTests.Until(peer, 1, 669).Body, [1], "将团员编入第二分队");
+            AntonRaidTcpTests.Drain(peer); AntonRaidTcpTests.Drain(guest);
+            {
+                static void WriteText(BinaryWriter writer, string value)
+                {
+                    var bytes = DfoServer.Game.Characters.CharacterName.Encoding.GetBytes(value);
+                    writer.Write(bytes.Length);
+                    writer.Write(bytes);
+                }
+                outsider.Send(664, Convert.FromHexString("030300000031323300000007"));
+                That(AntonRaidTcpTests.Until(outsider, 1, 664).Body[0] == 1, "旁观角色拥有独立攻坚团");
+                AntonRaidTcpTests.Drain(peer); AntonRaidTcpTests.Drain(guest); AntonRaidTcpTests.Drain(outsider);
+                foreach (byte type in new byte[] { 55, 56 })
+                {
+                    peer.Send(17, Build(w => { w.Write(type); w.Write((ushort)0); w.Write(0u); WriteText(w, "跨分队"); }));
+                    byte[] body = Build(w => { w.Write(type); w.Write(id); w.Write((byte)2); WriteText(w, "跨分队"); WriteText(w, "Raid42"); });
+                    Bytes(AntonRaidTcpTests.Until(peer, 0, 12).Body, body, "攻坚聊天向本人保留原生显示类型");
+                    Bytes(AntonRaidTcpTests.Until(guest, 0, 12).Body, body, "攻坚聊天到达第二分队");
+                    outsider.NoFrame(100, "不同攻坚团不收聊天", (0, 12));
+                }
+            }
             guest.Send(665, Build(w => w.Write(guest.Id)));
             Bytes(AntonRaidTcpTests.Until(guest, 1, 665).Body, [1, 0], "现场向量后正常退出原攻坚队");
             AntonRaidTcpTests.Drain(peer); AntonRaidTcpTests.Drain(guest);

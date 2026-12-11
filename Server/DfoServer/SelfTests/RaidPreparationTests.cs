@@ -511,7 +511,8 @@ internal static class RaidPreparationTests
         public SocialResult ResolveAccountFriend(SocialActor actor, string adventure, bool accept, bool remove, bool cancel, string memo = "", byte group = 0) => inner.ResolveAccountFriend(actor, adventure, accept, remove, cancel, memo, group);
         public SocialResult UpdateSocialMemo(SocialActor actor, string name, string memo, bool blocked, byte group = 0) => inner.UpdateSocialMemo(actor, name, memo, blocked, group);
         public HashSet<ushort> BlockingCharacters(ushort sender) => inner.BlockingCharacters(sender);
-        public string[] SocialObservers(ushort character, string account) => inner.SocialObservers(character, account);
+        public SocialObserver[] SocialObservers(ushort character, string account) => inner.SocialObservers(character, account);
+        public Func<string, bool> CaptureFriendPublications() => inner.CaptureFriendPublications();
     }
 
 }

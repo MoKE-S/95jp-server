@@ -273,7 +273,8 @@ internal static class ChatServiceTests
             "喇叭不走 0x000C，没有显示 type 映射而不是静默发出一个聊天行");
         Reject<ArgumentOutOfRangeException>(() => ChatWire.TypeOf(ChatKind.ChannelMegaphone),
             "频道喇叭同样没有 0x000C 显示 type");
-        Reject<ArgumentOutOfRangeException>(() => ChatWire.TypeOf(ChatChannel.Raid),"未核定的攻坚显示通道不能借用公会6");
+        That(ChatWire.TypeOf(ChatKind.Raid55) == 55 && ChatWire.TypeOf(ChatKind.Raid56) == 56,
+            "两种攻坚聊天保留各自的原生显示类型");
         foreach(var type in new[]{ChatRequestType.Context5,ChatRequestType.Context8,ChatRequestType.Context9,
             ChatRequestType.Named7,ChatRequestType.Named64,ChatRequestType.NamedReply66,ChatRequestType.Item898Megaphone})
             That(!ChatService.TryKind((byte)type,out _),"有wire枚举不代表业务已接入，不能自动广播未知上下文");

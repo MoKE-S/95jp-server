@@ -9,6 +9,7 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
     TownPresence? presence = null)
 {
     public Action<GameConnectionContext>? AccountRefresh { get; set; }
+    public GuildNpcProjection? Npcs { get; set; }
     public GuildDungeonProjection? Dungeons { get; set; }
     public GuildHallWaitService? GuildHallWait { get; set; }
     public void Post(GameConnectionContext context, GuildManagementNotice notice)
@@ -16,6 +17,7 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
         if (notice.Kind == GuildManagementNoticeKind.AccountRefresh)
         {
             AccountRefresh?.Invoke(context);
+            Npcs?.Post(context, clearWithoutGuild: true);
             return;
         }
         if (notice.Kind == GuildManagementNoticeKind.Invite && notice.Invitation is { } invite)
@@ -52,10 +54,14 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
         {
             context.Sender.Post(0, (ushort)NotiPacketType.GUILD_SECEDE_TO_USER, [], "guild_membership_cleared", Current);
             GuildHallWait?.Sync(context.Session);
+            Npcs?.Post(context, clearWithoutGuild: true);
         }
         else if (receipt.Joined)
+        {
             context.Sender.Post(0, (ushort)NotiPacketType.GUILD_ENTER,
                 GuildPackets.Entered(receipt.State.Guild.Id, character.Id, receipt.State.Guild.Name, character.Name), "guild_joined", Current);
+            Npcs?.Post(context);
+        }
         // 资格立即安装；场景中的人物投影仅在城镇发送，副本成员不会被误判为离线。
         if (receipt.ActorChanged && context.Session.Phase == SessionPhase.Town)
         {

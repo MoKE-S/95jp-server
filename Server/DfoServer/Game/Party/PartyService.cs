@@ -334,7 +334,9 @@ internal sealed partial class PartyService
                 }
                 if (!a.IsCurrent() || !b.IsCurrent() || !source.CanChangeTownParty || !target.CanChangeTownParty) return Reject();
                 var pa = Find(a); var pb = Find(b);
-                if (pa is not null && pb is not null || pa is not null && pa.Members.Length >= pa.Settings.Capacity ||
+                if (pa is not null && pb is not null)
+                    return pa.Id == pb.Id ? new(0, []) : Reject(18);
+                if (pa is not null && pa.Members.Length >= pa.Settings.Capacity ||
                     pb is not null && pb.Members.Length >= pb.Settings.Capacity) return Reject(4);
                 if (pa is not null && pa.Leader != pa.Members.Single(m => ReferenceEquals(m.Actor.Session, source)).Slot ||
                     pb is not null && pb.Leader != pb.Members.Single(m => ReferenceEquals(m.Actor.Session, target)).Slot) return Reject(4);
@@ -375,7 +377,8 @@ internal sealed partial class PartyService
                 if (!accept) return new PartyResult(0, [new(PartyNoticeKind.Refused, a, b,
                     Guard: () => a.IsCurrent() && !invite.Active)]);
                 var pa = Find(a); var pb = Find(b);
-                if (pa is not null && pb is not null) return Reject(4);
+                if (pa is not null && pb is not null)
+                    return pa.Id == pb.Id ? new(0, []) : Reject(18);
                 var party = pa ?? pb;
                 if (party is not null && party.Members.Any(m => m.Actor.Session.Phase != SessionPhase.Town)) return Reject(4);
                 if (party is not null && party.Members.Length >= party.Settings.Capacity) return Reject(4);

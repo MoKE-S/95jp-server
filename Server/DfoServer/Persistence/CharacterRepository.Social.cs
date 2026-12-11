@@ -122,6 +122,22 @@ internal sealed partial class CharacterRepository : ISocialStore
         while (row.Read()) rows.Add(new(ReadSocialPerson(row), DateTimeOffset.FromUnixTimeSeconds(row.GetInt64(8)), DirectoryName(row, 9)));
         return rows.ToArray();
     }
+    // 在查询观察者前固定水位。删除提交后只使受影响账号的旧端点和 Actor 发布失效。
+    readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> friendRemovals = new(StringComparer.Ordinal);
+    long friendRemovalRevision;
+
+    public Func<string, bool> CaptureFriendPublications()
+    {
+        long revision = Volatile.Read(ref friendRemovalRevision);
+        return account => friendRemovals.GetValueOrDefault(account) <= revision;
+    }
+
+    void AdvanceFriendRemoval(string account)
+    {
+        long revision = Interlocked.Increment(ref friendRemovalRevision);
+        friendRemovals.AddOrUpdate(account, revision, (_, previous) => Math.Max(previous, revision));
+    }
+
     public SocialResult ChangeCharacterLink(SocialActor actor, string name, bool blocked, bool remove, string memo, DateTimeOffset now) => actor.Execute(() =>
     {
         using var db = database.Open();
@@ -129,7 +145,11 @@ internal sealed partial class CharacterRepository : ISocialStore
         using var tx = write.Transaction;
 
         var result = ChangeCharacterLinkInTransaction(db, tx, out bool commit, actor, name, blocked, remove, memo, now);
-        if (commit) tx.Commit();
+        if (commit)
+        {
+            tx.Commit();
+            if (remove && !blocked) AdvanceFriendRemoval(actor.Owner.Account);
+        }
         return result;
     });
 
@@ -304,7 +324,15 @@ internal sealed partial class CharacterRepository : ISocialStore
         using var tx = write.Transaction;
 
         var result = ResolveAccountFriendInTransaction(db, tx, out bool commit, actor, adventure, accept, remove, cancel, memo, group);
-        if (commit) tx.Commit();
+        if (commit)
+        {
+            tx.Commit();
+            if (remove)
+            {
+                AdvanceFriendRemoval(actor.Owner.Account);
+                AdvanceFriendRemoval(result.Person!.Account);
+            }
+        }
         return result;
     });
 
@@ -422,7 +450,7 @@ internal sealed partial class CharacterRepository : ISocialStore
         GuildBind(query, "@target", sender);
         return query.ExecuteScalar() is not null;
     }
-    public string[] SocialObservers(ushort character, string account)
+    public SocialObserver[] SocialObservers(ushort character, string account)
     {
         using var db = database.Open();
 
@@ -431,16 +459,16 @@ internal sealed partial class CharacterRepository : ISocialStore
     }
 
     // 保留原入口的提交判据；拒绝/回放不会由外层盲目提交部分写入。
-    internal string[] SocialObserversInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, ushort character, string account)
+    internal SocialObserver[] SocialObserversInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction? tx, ushort character, string account)
     {
         using var query = db.CreateCommand(); query.Transaction = tx;
-        query.CommandText = "SELECT c.account FROM character_social_links l JOIN characters c ON c.id=l.owner_id WHERE l.target_id=@id AND l.kind=0 " +
-            "UNION SELECT owner_account FROM account_social_links WHERE target_account=@account";
+        query.CommandText = "SELECT c.account, l.owner_id FROM character_social_links l JOIN characters c ON c.id=l.owner_id WHERE l.target_id=@id AND l.kind=0 " +
+            "UNION SELECT owner_account, NULL FROM account_social_links WHERE target_account=@account";
         GuildBind(query, "@id", character);
         GuildBind(query, "@account", account);
-        var rows = new List<string>();
+        var rows = new List<SocialObserver>();
         using var row = query.ExecuteReader();
-        while (row.Read()) rows.Add(DirectoryName(row, 0));
+        while (row.Read()) rows.Add(new(DirectoryName(row, 0), row.IsDBNull(1) ? null : checked((ushort)row.GetInt32(1))));
         return rows.ToArray();
     }
 }

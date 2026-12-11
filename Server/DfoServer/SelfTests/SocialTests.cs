@@ -7,6 +7,9 @@ using DfoServer.Game.Social;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Network.Parsers;
 using DfoServer.Network.Builders;
+using DfoServer.Network;
+using DfoServer.Network.Projection;
+using DfoServer.Network.Protocol;
 using DfoServer.Persistence;
 using Microsoft.Data.Sqlite;
 using System.Runtime.InteropServices;
@@ -195,6 +198,8 @@ internal static class SocialTests
                 !parties.SetInformation(sa, 1, settings with { Capacity = 0 }).Accepted,
                 "创建重发幂等，非法容量不得提交");
             That(parties.SetInformation(sa, 1, settings with { Capacity = 2 }).Accepted, "队长可以扩大已有队伍容量");
+            That(parties.SetInformation(sb, 0, settings).Accepted && parties.Invite(sa, sb, 43).Error == 18 &&
+                parties.Leave(sb).Accepted, "两人分别有队时重邀返回18，容量拒绝沿用错误4");
             That(parties.Invite(sa, sb, 42).Accepted && parties.SetInformation(sa, 1, settings).Accepted &&
                 !parties.Respond(sb, actor.Character.Id, 0, true).Accepted && parties.Current(sa)!.Members.Length == 1,
                 "邀请后队长收紧人数上限，迟到的接受不得超过最新容量");
@@ -208,6 +213,8 @@ internal static class SocialTests
             var joined = parties.Respond(sb, actor.Character.Id, 0, true);
             That(joined.Accepted && parties.HasMultipleMembers(sa) && parties.PartyId(actor.Character.Id) == parties.PartyId(other.Character.Id),
                 "接受后双方归同一真实队伍");
+            That(parties.Invite(sa, sb, 42) is { Accepted: true, Notices.Length: 0 },
+                "同队满员时重邀仍幂等成功");
             That(!parties.SetInformation(sb, 1, settings with { Capacity = 4 }).Accepted &&
                 !parties.SetInformation(sa, 1, settings).Accepted && parties.Current(sa)!.Settings.Capacity == 2,
                 "普通队员不能改队伍设置，队长不能把容量缩到现有人数以下");
@@ -359,7 +366,7 @@ internal static class SocialTests
         Console.WriteLine($"PASS {Count - before} 社交协议、持久化、屏蔽、原子回滚及迁移断言");
     }
 
-    static void RunPresenceOwnership()
+    internal static void RunPresenceOwnership()
     {
         string root = Path.Combine(Path.GetTempPath(), "s5a9-social-presence-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -377,6 +384,7 @@ internal static class SocialTests
             var towns = new TownCatalog(new() { [(1, 0)] = new(1, 0, 1, [], [], [], point, map, [], []) },
                 point, point, new TownDock(0, [], []), [], new Dictionary<uint, uint[]>());
             repo.Create(observerOwner, new("PresenceA", towns.Room, towns.InitialReturn));
+            repo.Create(observerOwner, new("PresenceAlt", towns.Room, towns.InitialReturn));
             repo.Create(oldOwner, new("PresenceB", towns.Room, towns.InitialReturn));
             repo.Create(oldOwner, new("PresenceC", towns.Room, towns.InitialReturn));
             GameSession Session(AccountOwners.Lease owner, ushort slot)
@@ -391,6 +399,7 @@ internal static class SocialTests
                     "接管回归建立真实单向角色好友");
             var online = new OnlineSessionDirectory(); online.Register(observerOwner, observer); online.Register(oldOwner, old);
             var service = new SocialService(repo, online);
+            VerifyActorDeparture(repo, online, service, observer, old, observerOwner, oldOwner).GetAwaiter().GetResult();
             SocialView? delivered = null; observer.SocialNoticeArrived = view => delivered = view;
             online.Remove(oldOwner.Account, old);
             service.PresenceChanged(oldId, oldOwner.Account, departed: true);
@@ -428,6 +437,79 @@ internal static class SocialTests
             That(!observerOwner.Execute(beforeRecipientSelection.IsCurrent), "接收者重选同角色仍不能接收旧epoch事件");
         }
         finally { TestFiles.DeleteDirectory(root, true); }
+    }
+
+    static async Task VerifyActorDeparture(CharacterRepository repository, OnlineSessionDirectory online, SocialService service,
+        GameSession session, GameSession source, AccountOwners.Lease owner, AccountOwners.Lease sourceOwner)
+    {
+        using var stop = new CancellationTokenSource();
+        using var stream = new GameSenderBudgetTests.HeldStream();
+        List<(ushort Opcode, string Action)> frames = [];
+        await using var sender = new GameConnectionSender(owner, stream, stop, 0,
+            (_, opcode, _, _, action) => frames.Add((opcode, action)));
+        var context = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, stream, stop), owner, session, sender);
+        session.SocialNoticeArrived = view => SocialProjection.Notice(context, view);
+        session.SocialEndpointsArrived = (peers, current) => SocialProjection.Endpoints(context, peers, current);
+        ushort friend = source.Selected!.Id;
+        source.SetPartyEndpoint(new(0, 0, 0, 32100, 512));
+
+        // 在线的同账号另一角色不继承角色好友关系。
+        session.ReturnToRoster(); session.Select(1); session.MarkReady();
+        service.EndpointChanged(source);
+        service.SocialPresenceOnline(source);
+        await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        That(frames.Count == 0, "当前角色未加好友时不发布端点或 Actor，也不制造离线事件");
+        session.ReturnToRoster(); session.Select(0); session.MarkReady();
+
+        // 固定泵的出队时序，确认删除关系后端点与 Actor 都不写出。
+        sender.Post(0, 9999, [], "fixture");
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        service.EndpointChanged(source);
+        var actor = session.CaptureSocialActor()!;
+        That(repository.ChangeCharacterLink(actor, "PresenceB", false, true, "", DateTimeOffset.UtcNow).Accepted,
+            "端点和 Actor 入队后删除关系");
+        stream.Release.SetResult();
+        await sender.DrainAsync();
+        That(frames.Count == 1 && frames[0].Opcode == 9999, "已删除好友的端点和 Actor 均被写泵跳过");
+
+        That(repository.ChangeCharacterLink(actor, "PresenceB", false, false, "", DateTimeOffset.UtcNow).Accepted,
+            "重新建立真实角色好友关系");
+        service.SocialPresenceOnline(source);
+        await sender.DrainAsync();
+        That(frames.Any(frame => frame.Action == "friend_endpoints") && frames.Any(frame => frame.Action == "friend_actor"),
+            "真实上线发布同频道端点和异区好友 Actor");
+        bool Left() => frames.Any(frame => frame.Opcode == 6);
+        frames.Clear();
+
+        SocialView Departure(ushort id, bool departed) => new([], [], [], actor.IsCurrent, id, sourceOwner.Account,
+            AccountSnapshot: false, Departed: departed);
+        SocialProjection.Notice(context, Departure(friend, false));
+        SocialProjection.Notice(context, Departure(actor.Character.Id, true));
+        await sender.DrainAsync();
+        That(!Left(), "上线缺行不删仍在线的好友，离开事件不能自删");
+
+        var sourceActor = source.CaptureSocialActor()!;
+        var party = new PartySnapshot(1, [new(actor, session.PublicCharacter(actor.Character.Id)!, 0),
+            new(sourceActor, source.PublicCharacter(friend)!, 1)], 0, 1);
+        context.SharesTownScene = (_, _) => true;
+        SocialProjection.Notice(context, Departure(friend, true));
+        await sender.DrainAsync();
+        That(!Left(), "好友清理不删除同屏 Actor");
+        context.SharesTownScene = null;
+        session.CurrentParty = () => party;
+        SocialProjection.Notice(context, Departure(friend, true));
+        await sender.DrainAsync();
+        That(!Left(), "好友清理不删除当前队友 Actor");
+        session.CurrentParty = null;
+
+        online.Remove(sourceOwner.Account, source);
+        service.PresenceChanged(friend, sourceOwner.Account, departed: true);
+        service.PresenceChanged(friend, sourceOwner.Account, departed: true);
+        await sender.DrainAsync();
+        That(frames.Count(frame => frame.Opcode == 6) == 1, "真实离开只清理一次本连接此前写出的好友 Actor");
+        online.Register(sourceOwner, source);
+        session.SocialNoticeArrived = null;
+        session.SocialEndpointsArrived = null;
     }
 
     sealed class FixedClock(DateTimeOffset now) : TimeProvider

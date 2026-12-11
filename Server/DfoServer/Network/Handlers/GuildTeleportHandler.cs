@@ -37,10 +37,11 @@ internal sealed class GuildTeleportHandler(GuildTeleportService service, TownPro
     {
         byte requestedTown = packet.Body.Length > 0 ? packet.Body[0] : (byte)0;
         var result = new GuildTeleportResult(7);
-        if (!context.BlocksTownActions && GuildTeleportRequests.TryBegin(packet.Body, out var request))
+        bool parsed = GuildTeleportRequests.TryBegin(packet.Body, out var request);
+        if (parsed && !context.BlocksTownActions)
             result = service.Begin(context.Session, request!, context.Session.GuildRequestIdentity(packet.RequestSerial));
         if (result.Success && !result.Replayed && result.Offer!.Peers.Length == 1) result = service.Complete(result.Offer);
-        await context.Reply(CmdPacketType.PARTY_TELEPORT, result.Success ? [1] : GuildTeleportPackets.Rejected(requestedTown),
+        await context.Reply(CmdPacketType.PARTY_TELEPORT, result.Success ? [1] : GuildTeleportPackets.Rejected(requestedTown, source: request?.Source ?? 0),
             "guild_teleport_begin");
         if (result.Success)
         {

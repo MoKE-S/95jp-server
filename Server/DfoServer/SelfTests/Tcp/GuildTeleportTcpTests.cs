@@ -67,7 +67,7 @@ internal static class GuildTeleportTcpTests
                 {
                     var packet = peer.Read();
                     if (packet is { Kind: 1, Opcode: 156 }) { Bytes(packet.Body, [1], "传送后继命令哨兵"); return rows.ToArray(); }
-                    That(Allowed(peer, packet), "传送只允许明确的场景、公会与真实队伍刷新"); rows.Add(packet);
+                    That(Allowed(peer, packet), $"传送只允许明确的场景、公会与真实队伍刷新，实际 {packet.Kind}/{packet.Opcode}"); rows.Add(packet);
                 }
                 throw new InvalidOperationException("公会传送刷新超过帧预算");
             }
@@ -202,7 +202,7 @@ internal static class GuildTeleportTcpTests
                 fixture.Query("SELECT count(*) FROM guild_teleport_receipts") is [[5L]],
                 "source=5组队及两次237个人地图传送只扣15币，失败和重放零资产影响且保护公共次数");
             Send(alpha, 434, Request(38, 0, 1327, 234, source: 5));
-            Bytes(Ack(Flush(alpha), 434).Body, [0, 7, 0, 38, 0, 0, 0, 0, 0], "余额不足时source=5返回7拒绝而非19");
+            Bytes(Ack(Flush(alpha), 434).Body, [0, 7, 0, 38, 0, 0, 0, 0, 5], "余额不足时返回错误7并保留source=5");
         }
         await fixture.StopAsync();
         That(fixture.Query("PRAGMA integrity_check") is [["ok"]] &&
@@ -221,8 +221,10 @@ internal static class GuildTeleportTcpTests
             peer.CheckGuildDungeon(packet.Body);
             return true;
         }
+        if (packet is { Kind: 0, Opcode: 550, Body.Length: 6 } && U32(packet.Body) != 0) return true;
         return packet.Kind == 0 && packet.Opcode is
-            2 or 3 or 6 or 7 or 8 or 9 or 11 or 22 or 23 or 24 or 26 or 58 or 70 or 127 or 151 or 153 or 377 or 379 or 487 or 488 or 1681 ||
+            2 or 3 or 6 or 7 or 8 or 9 or 11 or 22 or 23 or 24 or 26 or 58 or 70 or 127 or 151 or 153 or 377 or 379 or 487 or 488 or 1681
+                or 1771 or 1772 or 1773 or 1774 ||
             packet.Kind == 1 && packet.Opcode is 10 or 11 or 140 or 141 or 237 or 434 or 744 or 1454;
     }
 }

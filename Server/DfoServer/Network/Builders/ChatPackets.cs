@@ -32,13 +32,13 @@ internal static class ChatPackets
         WriteNamedHeader(writer, message, text);
         PacketEncoding.WriteString(writer, ChatText.Truncate(message.AdventureName, 16, out _));
         // 65/type36在附加名字后还读取会话对象；371没有这一字段。
-        if (message.Mode == ChatMessageType.OneToOne) PacketEncoding.WriteString(writer, message.Name);
+        if (message.Mode == ChatMessageType.OneToOne) PacketEncoding.WriteString(writer, message.SessionName ?? message.Name);
         return stream.ToArray();
     }
 
     internal static void WriteNamedHeader(BinaryWriter writer, NamedChatMessage message, ReadOnlySpan<byte> text)
     {
-        if (message.Mode is not (ChatMessageType.Whisper or ChatMessageType.WhisperReply or
+        if (message.Mode is not (ChatMessageType.Whisper or ChatMessageType.WhisperReply or ChatMessageType.WhisperEcho or
             ChatMessageType.OneToOne or ChatMessageType.Guild))
             throw new ArgumentOutOfRangeException(nameof(message),"尚未核定的65类型不能套用现有载荷");
         writer.Write((byte)message.Mode);

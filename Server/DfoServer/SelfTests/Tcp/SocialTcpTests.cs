@@ -12,6 +12,7 @@ internal static class SocialTcpTests
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         AccountFriendGroupTests.RunCore();
+        SocialTests.RunPresenceOwnership();
         int before = Count;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "social"), resources: resources);
         await fixture.StartAsync();
@@ -71,6 +72,7 @@ internal static class SocialTcpTests
             var friends = Refresh(alpha, 1);
             That(U32(friends, 4) == 1 && fixture.Query("SELECT owner_id,target_id,kind FROM character_social_links") is [[long, long, 0L]],
                 "290提交后回真实全量好友且只建立单向边");
+            alpha.Expect(0, 2);
             beta.Barrier();
             Execute("UPDATE account_adventures SET name=CASE account WHEN 'sociala' THEN 'TeamA' ELSE 'TeamB' END,name_initialized=1");
             byte[] Named(byte mode, string value, string target = "SocialB", byte server = 2) => Build(w =>
@@ -80,6 +82,8 @@ internal static class SocialTcpTests
             alpha.Send(17, Named(36, "一对一"));
             var incoming = beta.Expect(0, 65, Build(w => { w.Write((byte)36); w.Write((byte)0); WriteName(w, "SocialA"); w.Write((byte)2);
                 WriteName(w, "一对一"); WriteName(w, "TeamA"); WriteName(w, "SocialA"); })).Body;
+            alpha.Expect(0, 65, Build(w => { w.Write((byte)36); w.Write((byte)0); WriteName(w, "SocialA"); w.Write((byte)2);
+                WriteName(w, "一对一"); WriteName(w, "TeamA"); WriteName(w, "SocialB"); }));
             // 按消费者的字段顺序取窗口对象再回复，不能在测试里硬编码正确目标掩盖错误下行。
             using var messageReader = new BinaryReader(new MemoryStream(incoming));
             string MessageName() => System.Text.Encoding.GetEncoding(936).GetString(messageReader.ReadBytes(checked((int)messageReader.ReadUInt32())));
@@ -90,12 +94,23 @@ internal static class SocialTcpTests
             beta.Send(17, Named(40, "一对一回复", replyTarget));
             alpha.Expect(0, 65, Build(w => { w.Write((byte)36); w.Write((byte)0); WriteName(w, "SocialB"); w.Write((byte)2);
                 WriteName(w, "一对一回复"); WriteName(w, "TeamB"); WriteName(w, "SocialB"); }));
+            beta.Expect(0, 65);
             alpha.Send(17, Named(1, "悄悄话"));
             beta.Expect(0, 65, Build(w => { w.Write((byte)1); w.Write((byte)0); WriteName(w, "SocialA"); w.Write((byte)2);
                 WriteName(w, "悄悄话"); WriteName(w, "TeamA"); }));
+            alpha.Expect(0, 65, Echo("SocialB", "悄悄话"));
             beta.Send(17, Named(41, "悄悄话回复", "SocialA"));
             alpha.Expect(0, 65, Build(w => { w.Write((byte)41); w.Write((byte)0); WriteName(w, "SocialB"); w.Write((byte)2);
                 WriteName(w, "悄悄话回复"); WriteName(w, "TeamB"); }));
+            beta.Expect(0, 65, Echo("SocialA", "悄悄话回复"));
+            alpha.Send(17, Named(64, "冒险团悄悄话"));
+            beta.Expect(0, 65);
+            alpha.Expect(0, 65, Echo("<TeamB>SocialB", "冒险团悄悄话"));
+            byte[] Echo(string name, string text) => Build(w =>
+            {
+                w.Write((byte)61); w.Write((byte)0); WriteName(w, name); w.Write((byte)2);
+                WriteName(w, text); WriteName(w, name);
+            });
             beta.Send(17, Named(41, "异服拒绝", "SocialA", 5)); beta.Barrier();
             alpha.NoFrame(150, "名字回复仍拒绝其他服务器，不能按同名角色误投", (0, 65));
             beta.Send(118, BlockBody("SocialA", "勿扰"));
@@ -119,6 +134,7 @@ internal static class SocialTcpTests
                 w.Write((byte)1); w.Write(outgoing ? (byte)1 : (byte)0); WriteName(w, name); WriteName(w, "这是申请留言不是角色名"); w.Write(0x7ffeae7fu);
             });
             Refresh(alpha, 1, Request(true, "TeamB")); Refresh(beta, 0, Request(false, "TeamA"));
+            DrainFriendActors(alpha);
             beta.Send(1684);
             beta.Expect(0, 1702, Build(w => { for (byte group = 0; group < 4; group++) { w.Write(group); WriteName(w, ""); } }));
             Refresh(beta, 0, Request(false, "TeamA"));
@@ -126,11 +142,13 @@ internal static class SocialTcpTests
             beta.Expect(0, 1702, betaGroups);
             beta.Send(1684); beta.Expect(0, 1702, betaGroups); Refresh(beta, 0, Request(false, "TeamA"));
             alpha.Send(1684); alpha.Expect(0, 1702, alphaGroups); Refresh(alpha, 1, Request(true, "TeamB"));
+            DrainFriendActors(alpha);
             That(fixture.Query("SELECT count(*) FROM account_social_groups") is [[8L]], "两个账号各自保存四组，回放互不覆盖");
             That(fixture.Query("SELECT count(*) FROM account_social_links") is [[0L]], "申请仅保存pending");
             beta.Send(1440, Build(w => { WriteName(w, "TeamA"); w.Write((byte)4); WriteName(w, "队友"); }));
             beta.Expect(1, 1440, Build(w => { w.Write((byte)1); WriteName(w, "TeamA"); w.Write((byte)4); WriteName(w, "队友"); }));
             Refresh(beta, 0); Refresh(alpha, 1);
+            DrainFriendActors(beta); DrainFriendActors(alpha);
             That(fixture.Query("SELECT count(*) FROM account_social_links") is [[2L]] &&
                 fixture.Query("SELECT count(*) FROM account_social_requests") is [[0L]], "接受双向好友和消费申请同次提交");
             That(fixture.Query("SELECT owner_account,memo,group_id FROM account_social_links ORDER BY owner_account") is
@@ -138,6 +156,7 @@ internal static class SocialTcpTests
             beta.Send(1443, Build(w => { WriteName(w, "TeamA"); WriteName(w, "固定队"); w.Write((byte)3); }));
             beta.Expect(1, 1443, Build(w => { w.Write((byte)1); WriteName(w, "TeamA"); WriteName(w, "固定队"); w.Write((byte)3); }));
             Refresh(beta, 0);
+            DrainFriendActors(beta);
             fixture.Sql("UPDATE account_adventures SET capsule_experience=123,brave_experience=456,points=$p0 WHERE account='socialb'",
                 Enumerable.Repeat((byte)1, 20).ToArray());
             alpha.Send(1403, Build(w => w.Write(beta.Id)));
@@ -154,6 +173,7 @@ internal static class SocialTcpTests
             ushort original = beta.Id;
             foreach (ushort slot in new ushort[] { 1, 0 })
             {
+                ushort departingActor = beta.Id;
                 beta.Send(7);
                 if (slot == 1)
                 {
@@ -162,7 +182,7 @@ internal static class SocialTcpTests
                 }
                 beta.Expect(1, 7, [1]); beta.Expect(0, 2);
                 Refresh(alpha, 1, accountOnline: false, characterOnline: false, accountAdventure: "TeamB",
-                    presence: slot == 1 ? "SocialB" : null);
+                    presence: slot == 1 ? "SocialB" : null, actorLeave: departingActor);
                 if (slot == 1)
                 {
                     long observed = fixture.UtcNow.ToUnixTimeSeconds() - 7200;
@@ -175,6 +195,7 @@ internal static class SocialTcpTests
                 Bytes(beta.AccountFriendGroups, betaGroups, "换角登录1702恢复账号四组，不退回默认或其他账号配置");
                 Refresh(alpha, 1, characterOnline: slot == 0, accountAdventure: "TeamB",
                     accountCharacter: slot == 0 ? "SocialB" : "SocialBAlt", presence: slot == 0 ? "SocialB" : null);
+                DrainFriendActors(alpha); DrainFriendActors(beta);
                 That(slot == 0 ? beta.Id == original : beta.Id != original,
                     "换角使用真实不同Actor，冒险团好友仍只覆盖TeamB这一行");
                 beta.Barrier();
@@ -183,6 +204,7 @@ internal static class SocialTcpTests
                 "换角不新增账号好友边，双方始终各一条冒险团关系");
         }
         VerifyCharacterPresenceEvents(fixture);
+        VerifyCrossTownFriend(fixture);
         VerifyPartyDirectory(fixture);
         using (var rejected = Open(fixture, "groupsreject"))
         {
@@ -198,15 +220,17 @@ internal static class SocialTcpTests
         using (var rejected = Open(fixture, "groupsreject"))
         {
             rejected.Select(); Bytes(rejected.AccountFriendGroups, betaGroups, "存储异常后重连仍回放原持久四组");
+            DrainTownEntry(rejected);
             rejected.Send(1683, new byte[48]); rejected.Closed();
             That(fixture.Query("SELECT count(*) FROM account_social_groups WHERE account='groupsreject'") is [[4L]],
                 "截断1683沿原非法包路径关闭，不误ACK或修改已存配置");
         }
-        await fixture.StopAsync(); await fixture.StartAsync("social-reopen", isolatedProcess: true);
+        // server-MariaDB 的正式进程要求 MariaDB，TCP 夹具重建宿主并重新打开隔离的 SQLite 文件。
+        await fixture.StopAsync(); await fixture.StartAsync("social-reopen");
         using (var alpha = Open(fixture, "sociala"))
         {
             alpha.Select();
-            Bytes(alpha.AccountFriendGroups, alphaGroups, "独立进程冷启动后1702恢复实际名称与图标");
+            Bytes(alpha.AccountFriendGroups, alphaGroups, "重新打开账本后1702恢复实际名称与图标");
             alpha.Send(1684); alpha.Expect(0, 1702, alphaGroups);
             Refresh(alpha, 1, accountOnline: false, characterOnline: false);
             That(alpha.Id == alphaId && U32(alpha.CharacterFriends, 4) == 1 && alpha.AccountFriends[0] == 1,
@@ -315,7 +339,7 @@ internal static class SocialTcpTests
         alpha.Send(166); alpha.Expect(0, 153, [0]); alpha.Barrier();
         alpha.Send(2, Convert.FromHexString("051A19ACF81A19ACF80075000200000C000000303065303163356130343163"));
         beta.Send(2, Convert.FromHexString("051A19ACF81A19ACF80075000200000C000000303065303163356130343163"));
-        alpha.Barrier(); beta.Barrier();
+        DrainFriendActors(alpha); DrainFriendActors(beta);
         var repository = new CharacterRepository(fixture.Database);
         var owners = new AccountOwners();
         using var sourceOwner = owners.Acquire("sociala", () => { });
@@ -334,6 +358,8 @@ internal static class SocialTcpTests
         beta.Send(11, Peer(alpha.Id, 0, false)); beta.Expect(1, 11, [1, ..Build(w => w.Write(alpha.Id)), 0]);
         PartyInfo(alpha, 2); PartyInfo(beta, 2);
         alpha.Expect(0, 2); alpha.Expect(0, 8, Peer(beta.Id, 0, false));
+        alpha.Send(10, Peer(beta.Id, 0, true)); alpha.Expect(1, 10, [1]);
+        beta.NoFrame(150, "同队重邀无新邀请", (0, 7));
         alpha.Barrier(); beta.Barrier();
         alpha.Send(166); alpha.Expect(0, 153, Realtime(2)); alpha.Barrier();
         beta.Send(166); beta.Expect(0, 153, Realtime(2)); beta.Barrier();
@@ -358,7 +384,7 @@ internal static class SocialTcpTests
                 "队员端口变化只刷新实际端点，不重建Actor或队伍名册");
         }
         // 组队状态下从独立房间到公共地图，再离开并返回；每次场景绑定后恢复相同队伍。
-        alpha.Send(1426); alpha.SendBarrier(); alpha.Batch((0, 23), (0, 24)); SceneInfo(alpha); alpha.Expect(1, 1347, [1]);
+        alpha.Send(1426); alpha.SendBarrier(); alpha.Batch((0, 23), (0, 24), (0, 2)); SceneInfo(alpha); alpha.Expect(1, 1347, [1]);
         beta.Barrier();
         beta.Send(1426); beta.SendBarrier(); beta.Batch((0, 23), (0, 24), (0, 2), (0, 3), (0, 23), (0, 22));
         SceneInfo(beta); beta.Expect(1, 1347, [1]);
@@ -368,7 +394,7 @@ internal static class SocialTcpTests
             (Area: (byte)0, Previous: (byte)2, X: (ushort)629, Y: (ushort)196) })
         {
             alpha.Send(36, Area(38, step.Area, step.X, step.Y, 38, step.Previous, kind: 5));
-            alpha.Batch((0, 23), (0, 24)); SceneInfo(alpha); alpha.Barrier();
+            alpha.Batch((0, 23), (0, 24), (0, 2)); SceneInfo(alpha); alpha.Barrier();
             alpha.Send(166); alpha.Expect(0, 153, Realtime(2)); alpha.Barrier();
             beta.Expect(0, 23, AreaNotice(alpha.Id, 38, step.Area, step.X, step.Y)); beta.Barrier();
             beta.Send(36, Area(38, step.Area, step.X, step.Y, 38, step.Previous, kind: 5));
@@ -376,7 +402,7 @@ internal static class SocialTcpTests
             alpha.Batch((0, 2), (0, 3), (0, 23), (0, 22)); alpha.Barrier();
         }
         alpha.Send(36, Area(38, 1, 450, 234, 38, 0)); alpha.SendBarrier();
-        alpha.Batch((0, 23), (0, 24), (0, 1379)); SceneInfo(alpha); alpha.Expect(1, 1347, [1]);
+        alpha.Batch((0, 23), (0, 24), (0, 1379), (0, 2)); SceneInfo(alpha); alpha.Expect(1, 1347, [1]);
         beta.Expect(0, 23, AreaNotice(alpha.Id, 38, 1, 450, 234)); beta.Barrier();
         alpha.Send(1426); alpha.SendBarrier(); alpha.Batch((0, 23), (0, 24), (0, 2), (0, 3), (0, 23), (0, 22));
         SceneInfo(alpha); alpha.Expect(1, 1347, [1]);
@@ -605,9 +631,11 @@ internal static class SocialTcpTests
         observer.Create("PresWatch"); never.Create("PresNever");
         observer.Select();
         var states = new Dictionary<string, bool> { ["PresencePeer"] = true, ["PresNever"] = false };
+        ushort friend;
         using (var peer = Open(fixture, "presencepeer"))
         {
             peer.Create("PresencePeer"); peer.Select();
+            friend = peer.Id;
             observer.Barrier(); peer.Barrier();
             foreach (var target in new[] { (peer.Id, Name: "PresencePeer"), (never.Id, Name: "PresNever") })
             {
@@ -615,11 +643,14 @@ internal static class SocialTcpTests
                 observer.Expect(1, 290, [1]);
                 Refresh(observer, target.Id == peer.Id ? 1 : 2,
                     characterStates: target.Id == peer.Id ? null : states);
+                DrainFriendActors(observer);
             }
             observer.Send(1684); observer.Expect(0, 1702); Refresh(observer, 2, characterStates: states);
+            DrainFriendActors(observer);
             peer.Send(7); peer.Expect(1, 7, [1]); peer.Expect(0, 2);
             states["PresencePeer"] = false;
-            Refresh(observer, 2, characterOnline: false, presence: "PresencePeer", characterStates: states);
+            Refresh(observer, 2, characterOnline: false, presence: "PresencePeer", characterStates: states, accountSnapshot: false,
+                actorLeave: friend);
             observer.Send(7); observer.Expect(1, 7, [1]); observer.Expect(0, 2);
             observer.Select();
             VerifyCharacterPresence(observer.CharacterFriends, 2, states: states);
@@ -627,17 +658,75 @@ internal static class SocialTcpTests
                 "从未就绪的好友没有最近在线记录，重登入城与已离线好友一样仅回放273，不发送退出提示");
             observer.Barrier();
             peer.Select(); states["PresencePeer"] = true;
-            Refresh(observer, 2, presence: "PresencePeer", characterStates: states);
+            Refresh(observer, 2, presence: "PresencePeer", characterStates: states, accountSnapshot: false);
+            DrainFriendActors(observer);
             observer.Barrier(); peer.Barrier();
         }
         states["PresencePeer"] = false;
-        Refresh(observer, 2, characterOnline: false, presence: "PresencePeer", characterStates: states);
+        Refresh(observer, 2, characterOnline: false, presence: "PresencePeer", characterStates: states, accountSnapshot: false,
+            actorLeave: friend);
         observer.Barrier();
+    }
+
+    static void DrainFriendActors(TcpPeer peer) => peer.Barrier(packet =>
+        That(packet.Opcode is 2 or 6 or 11, $"好友刷新只附带 Actor、清理或端点，实际 {packet.Opcode}"));
+
+    static void VerifyCrossTownFriend(TcpTestFixture fixture)
+    {
+        using var observer = Open(fixture, "crossfriendwatch");
+        observer.Create("CrossWatch"); observer.Select();
+        using var idleFriend = Open(fixture, "crossfriendidle");
+        idleFriend.Create("CrossIdle");
+        ushort friend;
+        using (var peer = Open(fixture, "crossfriendpeer"))
+        {
+            peer.Create("CrossPeer"); peer.Select();
+            friend = peer.Id;
+            peer.Send(1426);
+            DrainTownEntry(peer);
+            fixture.Sql("INSERT INTO account_social_links(owner_account,target_account,created) VALUES('crossfriendwatch','crossfriendpeer',1),('crossfriendwatch','crossfriendidle',1)");
+            fixture.Sql("UPDATE account_adventures SET name='CrossTeam',name_initialized=1 WHERE account='crossfriendpeer'");
+            observer.Send(290, Build(w => { w.Write(friend); w.Write((byte)2); WriteName(w, "CrossPeer"); }));
+            observer.Expect(1, 290, [1]);
+            observer.Expect(0, 273);
+            That(observer.Expect(0, 1376).Body[0] == 2, "主动刷新冒险团好友使用完整双行");
+            observer.Expect(0, 1377);
+            observer.ExpectOtherPlayerActor(friend, 10);
+            using var udp = PartyUdpRelayTests.OpenClient();
+            PartyUdpRelayTests.Report(peer, udp);
+            var endpoints = observer.Expect(0, 11).Body;
+            That(endpoints[0] == 1 && U16(endpoints, 1) == friend, "好友首次上报后向异区观察者发布本人 UDP 端点");
+            observer.Expect(0, 2);
+        }
+        Refresh(observer, 1, accountOnline: false, characterOnline: false, presence: "CrossPeer", accountAdventure: "CrossTeam",
+            actorLeave: friend);
+        var channels = ChannelTcpTests.Endpoints(fixture);
+        byte otherChannel = channels.Keys.First(number => number != 10);
+        using var switched = Open(fixture, "crossfriendpeer", gamePort: channels[otherChannel], channelNumber: otherChannel);
+        switched.Select();
+        observer.Expect(0, 273); observer.Expect(0, 274);
+        That(observer.Expect(0, 1376).Body[0] == 1, "换线只刷新变化账号，保留另一个冒险团好友");
+        observer.Expect(0, 1377);
+        observer.ExpectOtherPlayerActor(friend, otherChannel);
+        fixture.Sql("DELETE FROM account_social_links WHERE owner_account='crossfriendwatch'");
+    }
+
+    static void DrainTownEntry(TcpPeer peer)
+    {
+        peer.Send(1278);
+        for (int i = 0; i < 40; i++)
+        {
+            var frame = peer.Read();
+            if (frame is { Kind: 1, Opcode: 1278 }) { Bytes(frame.Body, [1], "入城屏障成功"); return; }
+            That(frame.Kind == 0 && (frame.Opcode is 2 or 3 or 22 or 23 or 24 ||
+                frame is { Opcode: 550, Body.Length: 6 }), "入城只收到场景与限次帧");
+        }
+        throw new InvalidOperationException("入城未到达屏障");
     }
     static byte[] Refresh(TcpPeer peer, int count, byte[]? requests = null, bool accountOnline = true,
         bool characterOnline = true, string? accountAdventure = null, string? accountCharacter = null,
         long? expectedOfflineElapsedSeconds = null, string? presence = null,
-        IReadOnlyDictionary<string, bool>? characterStates = null)
+        IReadOnlyDictionary<string, bool>? characterStates = null, bool accountSnapshot = true, ushort? actorLeave = null)
     {
         var body = peer.Expect(0, 273).Body;
         VerifyCharacterPresence(body, count, characterOnline, characterStates);
@@ -647,8 +736,11 @@ internal static class SocialTcpTests
                 w.Write(characterOnline ? (ushort)10 : (ushort)0); w.Write((byte)2);
                 WriteName(w, presence); w.Write(characterOnline ? (byte)1 : (byte)0); w.Write((byte)0);
             }));
-        VerifyAccountPresence(peer.Expect(0, 1376).Body, accountOnline, accountAdventure, accountCharacter,
-            expectedOfflineElapsedSeconds);
+        if (actorLeave is { } gone)
+            peer.Expect(0, 6, Build(w => w.Write(gone)));
+        if (accountSnapshot)
+            VerifyAccountPresence(peer.Expect(0, 1376).Body, accountOnline, accountAdventure, accountCharacter,
+                expectedOfflineElapsedSeconds);
         var receivedRequests = peer.Expect(0, 1377).Body;
         if (requests is not null) That(receivedRequests.AsSpan().SequenceEqual(requests), "申请方向、发起方冒险团、留言和时间按原生通知中心协议投递");
         return body;

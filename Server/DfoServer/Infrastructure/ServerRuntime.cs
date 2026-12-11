@@ -484,6 +484,7 @@ internal static class ServerRuntime
         projection.GuildEconomy = guildEconomyProjection;
         projection.GuildNpcs = guildNpcProjection;
         guildManagementProjection.GuildHallWait = guildHallWait;
+        guildManagementProjection.Npcs = guildNpcProjection;
         guildManagementProjection.AccountRefresh = context =>
         {
             if (context.Session.CaptureGuildManagement(requireTown: false) is not { } actor) return;
@@ -980,7 +981,7 @@ internal static class ServerRuntime
                 adventureWeeklyProjection, avatarPresetProjection, avatarPresetService, online, socialProjection, privateCharacters,
                 guildContribution, tagEvildomProjection, clock, arena, totalTeams, repository, partyDungeons, warCatalog, warPolicy, imperialArenaProjection, raidHandler, totalTeamProjection, pvpMissions, pvpMissionBook, itemResources.Items, selectionContents, strongwayProjection, battlePassProjection, inventoryProjection),
             new SocialHandler(repository, social, online, log),
-            new PlayerInteractionHandler(parties, online, log, partyDungeons, raidHandler, projection, arena, tradeHandler),
+            new PlayerInteractionHandler(parties, online, log, partyDungeons, raidHandler, projection, arena, tradeHandler, social),
             tradeHandler,
             new AdventureHandler(adventureProjection, adventureRepresentatives, expeditionProjection, clock, online),
             new AdventureExpeditionHandler(expeditionService, expeditionProjection, clock,

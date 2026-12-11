@@ -12,7 +12,7 @@ namespace DfoServer.Network.Handlers;
 
 internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessionDirectory online, ServerLog log, PartyDungeonService? partyDungeons = null,
     RaidHandler? raids = null, TownProjection? town = null, DfoServer.Game.Pvp.PvpArenaService? arena = null,
-    TradeHandler? trade = null) : IGameCommandModule
+    TradeHandler? trade = null, DfoServer.Game.Social.SocialService? social = null) : IGameCommandModule
 {
     public void Register(GameCommandRegistry commands)
     {
@@ -88,6 +88,7 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
         context.PartyRelay?.Observe(context.Session, context.Peer, endpoint.Port, endpoint.Nat);
         log.Write("party_endpoint", new { Connection = context.Id, endpoint.Nat, endpoint.Port, endpoint.Mtu });
         parties.Publish(parties.EndpointChanged(context.Session));
+        social?.EndpointChanged(context.Session);
         if (arena is not null && context.Session.CurrentPvpArena is not null)
             arena.Publish(arena.EndpointChanged(context.Session));
         return Task.FromResult(CommandResult.Handled);

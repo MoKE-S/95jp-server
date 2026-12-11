@@ -117,6 +117,15 @@ internal static class PartyProjection
             }
             if (notice.Kind == PartyNoticeKind.SceneChanged)
             {
+                foreach (var member in party.Members)
+                {
+                    ushort id = member.Actor.Character.Id;
+                    ushort recipient = notice.Recipient.Actor.Character.Id;
+                    if (id == recipient || context.SharesTownScene?.Invoke(recipient, id) == true ||
+                        member.Actor.Session.PublicCharacter(id) is not { } identity) continue;
+                    context.Sender.Post(0, (ushort)NotiPacketType.USERINFO, ActorBody(identity), "party_scene_actor",
+                        () => Guard() && identity.IsCurrent() && context.SharesTownScene?.Invoke(recipient, id) != true);
+                }
                 // 只恢复切区者的队伍栏；重复Actor会替换客户端成员引用并触发入队音效。
                 Post(NotiPacketType.PARTY_INFO, PartyPackets.Information(party.Id, channel.ServerIndex,
                     checked((byte)channel.Number), members, party.Leader, false, party.Settings), "party_scene_info");

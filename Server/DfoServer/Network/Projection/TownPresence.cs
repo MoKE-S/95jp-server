@@ -319,6 +319,12 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
             RemoveCore(sender, departureEffect, prepareEffect, destinationArea, preserveActors);
     }
     public int Count { get { lock (gate) return members.Count; } }
+    public bool SharesScene(ushort first, ushort second)
+    {
+        lock (gate)
+            return characters.TryGetValue(first, out var a) && characters.TryGetValue(second, out var b) &&
+                a.Owner.IsCurrent && b.Owner.IsCurrent && a.Scope.IsCurrent && b.Scope.IsCurrent && a.Scene == b.Scene;
+    }
 
     // 原生宠物通知直接更新既有实体；复用同一场景及发送队列，不为此重发Actor或创建另一套在线目录。
     public void Publish(AccountOwners.Lease owner, GameConnectionSender sender, ushort opcode, byte[] body, string action,

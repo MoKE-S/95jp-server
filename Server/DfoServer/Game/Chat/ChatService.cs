@@ -68,6 +68,8 @@ internal sealed class ChatService(IChatDirectoryStore directory, IChatDelivery d
             ChatRequestType.Normal => ChatKind.Normal,
             ChatRequestType.Party => ChatKind.Party,
             ChatRequestType.Guild => ChatKind.Guild,
+            ChatRequestType.Raid55 => ChatKind.Raid55,
+            ChatRequestType.Raid56 => ChatKind.Raid56,
             ChatRequestType.LegacyCharacterWhisper => ChatKind.Whisper,
             ChatRequestType.ServerMegaphone => ChatKind.ServerMegaphone,
             ChatRequestType.ChannelMegaphone => ChatKind.ChannelMegaphone,
@@ -114,6 +116,7 @@ internal sealed class ChatService(IChatDirectoryStore directory, IChatDelivery d
         {
             ChatKind.Normal => Normal(request, sender, textBytes, itemRecords),
             ChatKind.Party => Party(request, sender, source, textBytes, itemRecords),
+            ChatKind.Raid55 or ChatKind.Raid56 => Raid(request, sender, source, kind, textBytes, itemRecords),
             ChatKind.Guild => Guild(request, sender, textBytes, itemRecords),
             ChatKind.Whisper => Whisper(request, sender, textBytes, itemRecords),
             ChatKind.ServerMegaphone or ChatKind.ChannelMegaphone or ChatKind.OfficialMegaphone =>
@@ -131,6 +134,30 @@ internal sealed class ChatService(IChatDirectoryStore directory, IChatDelivery d
     {
         var notice = NoticeOf(ChatKind.Normal, request, sender, textBytes, itemRecords);
         int recipients = Deliver(sender, recipient => recipient.Scene == sender.Scene, notice);
+        return new(true, recipients);
+    }
+
+    ChatDispatch Raid(ChatSend request, ChatOrigin sender, GameSession? source, ChatKind kind,
+        byte[]? textBytes, byte[]? itemRecords)
+    {
+        var raid = source?.ChatRaidParty();
+        var own = raid?.Members.FirstOrDefault(member => ReferenceEquals(member.Actor.Session, source) &&
+            member.Actor.Character == sender.CharacterId);
+        if (raid is null || own is null) return ChatDispatch.Rejected("not-in-raid");
+        var blocked = social?.BlockingCharacters(sender.CharacterId);
+        var notice = NoticeOf(kind, request, sender, textBytes, itemRecords);
+        bool Current() => raid.TownIdentity.IsCurrent && own.TownPublication.IsCurrent && (sender.IsCurrent?.Invoke() ?? true) &&
+            own.Actor.Session.HasRaidKey(own.Actor, raid.Key);
+        int recipients = 0;
+        foreach (var member in raid.Members)
+        {
+            var actor = member.Actor;
+            if (blocked?.Contains(actor.Character) == true) continue;
+            bool Guard() => Current() && member.TownPublication.IsCurrent && actor.Session.HasRaidKey(actor, raid.Key);
+            if (delivery.DeliverTo(actor.Owner.Account, recipient => recipient.CharacterId == actor.Character && Guard(),
+                    notice with { Guard = Guard }))
+                recipients++;
+        }
         return new(true, recipients);
     }
 

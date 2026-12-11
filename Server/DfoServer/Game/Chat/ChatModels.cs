@@ -13,7 +13,9 @@ internal enum ChatKind : byte
     Whisper,
     ServerMegaphone,
     ChannelMegaphone,
-    OfficialMegaphone
+    OfficialMegaphone,
+    Raid55,
+    Raid56
 }
 
 /// <summary>
@@ -48,6 +50,7 @@ internal static class ChatWire
         ChatChannel.Party => (byte)ChatMessageType.Party,
         ChatChannel.Normal or ChatChannel.Whisper => NormalType,
         ChatChannel.Guild => GuildType,
+        ChatChannel.Raid => (byte)ChatMessageType.Raid56,
         _ => throw new ArgumentOutOfRangeException(nameof(channel), channel, "未知聊天频道")
     };
 
@@ -58,11 +61,13 @@ internal static class ChatWire
         ChatKind.Party => ChatChannel.Party,
         ChatKind.Whisper => ChatChannel.Whisper,
         ChatKind.Guild => ChatChannel.Guild,
+        ChatKind.Raid55 or ChatKind.Raid56 => ChatChannel.Raid,
         _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "该聊天种类不走 0x000C 聊天行")
     };
 
     /// <summary>下行 <c>0x000C</c> 正文首字节；队伍2、普通/悄悄话3、公会6。</summary>
-    public static byte TypeOf(ChatKind kind) => TypeOf(ChannelOf(kind));
+    public static byte TypeOf(ChatKind kind) =>
+        kind == ChatKind.Raid55 ? (byte)ChatMessageType.Raid55 : TypeOf(ChannelOf(kind));
 }
 
 /// <summary>
@@ -127,6 +132,7 @@ internal sealed record NamedChatMessage(ChatMessageType Mode, byte Status, strin
     public string AdventureName { get; init; } = "";
     public byte GuildFlag { get; init; }
     public byte GuildColorFlag { get; init; }
+    public string? SessionName { get; init; }
 }
 
 /// <summary>

@@ -1,4 +1,5 @@
 using DfoServer.Game.Accounts;
+using DfoServer.Game.Chat;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Raids;
 using DfoServer.Game.Session;
@@ -97,6 +98,31 @@ internal static class RaidMemberTests
                 "同分队不同槽位可共存");
             That(registry.AssignPrey(preyLeader, preyMember.Character, 0)?.After?.Members.Single(m => m.Actor.Character == preyMember.Character) is { Squad: 0, PreyPosition: 0 },
                 "普通普雷0编码清除编队及位置，不影响团内身份");
+            var online = new OnlineSessionDirectory();
+            online.Register(preyLeader.Owner, preyLeader.Session);
+            online.Register(preyMember.Owner, preyMember.Session);
+            ChatNotice? queued = null;
+            preyMember.Session.ChatNoticeArrived = notice => queued = notice;
+            var chat = new ChatService(repository, new ChatDelivery(online));
+            var origin = preyLeader.Session.ChatOrigin()! with { IsCurrent = null };
+            That(chat.Broadcast(new(55, 0, 0, 1, "a"), origin, preyLeader.Session).Recipients == 1 &&
+                queued?.Guard?.Invoke() == true, "无发送者回调时也能向原团成员入队");
+            registry.Leave(preyMember, preyMember.Character);
+            That(queued?.Guard?.Invoke() == false, "写出前退团使已排队的攻坚聊天失效");
+            That(registry.Invite(preyMember, preyLeader, 0) is not null &&
+                registry.Respond(preyLeader, preyMember.Character, true).Accepted && registry.Find(preyMember)?.Key == prey.Key,
+                "收件人使用同一角色重新加入原团");
+            That(queued?.Guard?.Invoke() == false, "收件人重进原团后旧消息仍失效");
+            preyMember.Session.ChatNoticeArrived = null;
+            preyLeader.Session.ChatNoticeArrived = notice => queued = notice;
+            origin = preyMember.Session.ChatOrigin()! with { IsCurrent = null };
+            That(chat.Broadcast(new(56, 0, 0, 1, "b"), origin, preyMember.Session).Recipients == 1 &&
+                queued?.Guard?.Invoke() == true, "新成员资格可以发送新的攻坚聊天");
+            registry.Leave(preyMember, preyMember.Character);
+            That(registry.Invite(preyMember, preyLeader, 0) is not null &&
+                registry.Respond(preyLeader, preyMember.Character, true).Accepted && registry.Find(preyMember)?.Key == prey.Key,
+                "发送方使用同一角色重新加入原团");
+            That(queued?.Guard?.Invoke() == false, "发送方重进原团后旧消息仍失效");
             registry.Leave(preyMember, preyMember.Character);
             registry.Leave(preyLeader, preyLeader.Character);
             var first = registry.Create(leader, 0, "a", "a"u8.ToArray(), 20, recruitRoles: 5)!;

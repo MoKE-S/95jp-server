@@ -5,6 +5,7 @@ namespace DfoServer.Game.Session;
 internal sealed partial class GameSession
 {
     public Action<SocialView>? SocialNoticeArrived { get; set; }
+    public Action<SocialPeer[], Func<bool>>? SocialEndpointsArrived { get; set; }
     public Action<string, Func<bool>>? SocialAccountDeleted { get; set; }
 
     // 在源账号锁内固定身份；接收者发送泵只读失效标记，不能再取源账号锁。

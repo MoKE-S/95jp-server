@@ -6,8 +6,8 @@ namespace DfoServer.Network.Builders;
 
 internal static class GuildTeleportPackets
 {
-    public static byte[] Rejected(byte town, ushort error = 7) =>
-        TeleportPackets.PartyRejected(new PartyTeleportRequest(new(town, 0, 0, 0, 5), 0), error: error);
+    public static byte[] Rejected(byte town, ushort error = 7, byte source = 0) =>
+        TeleportPackets.PartyRejected(new PartyTeleportRequest(new(town, 0, 0, 0, 5), source), error: error);
     public static byte[] Status(GuildTeleportStatus notice)
     {
         byte[] body = new byte[30];

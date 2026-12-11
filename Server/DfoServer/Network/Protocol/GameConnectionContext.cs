@@ -16,6 +16,10 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     IGameConnectionActivity? activity = null, ChannelIdentity channel = default)
 {
     internal MarriageAppearance? MarriageAppearance { get; init; }
+    internal Func<ushort, ushort, bool>? SharesTownScene { get; set; }
+    // 由写泵记下本选角实际发布的好友 Actor。
+    internal long FriendActorEpoch { get; set; }
+    internal Dictionary<ushort, ChannelIdentity> WrittenFriendActors { get; } = [];
     // 仅记录本连接已写出的任务期段；账号任务状态仍由原Session和仓储持有。
     internal (long Epoch, long Period)? BattlePassMissionDisplay { get; set; }
     // 只保存实际发布的活动周期；进度和领奖资格由账号账本读取。

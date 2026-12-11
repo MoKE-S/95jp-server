@@ -65,7 +65,7 @@ internal static class GuildManagementTcpTests
             master.Expect(0, 148, [1, .. Dstr("BWireTarget")]);
             Barrier(master);
             var joined = Barrier(target);
-            That(joined.Contains((0, 58)) && joined.Contains((0, 127)) && joined.Contains((0, 70)) &&
+            That(joined.Contains((0, 58)) && joined.Contains((0, 127)) && joined.Contains((0, 70)) && joined.Contains((0, 1771)) &&
                 fixture.Query("SELECT grade FROM guild_members WHERE character_id=$p0", targetId) is [[4L]],
                 "接受入会事务落普通职位4，原连接接收归属、职级和管理页刷新");
             master.Send(154, Dstr("公会新公告"));
@@ -89,7 +89,8 @@ internal static class GuildManagementTcpTests
             master.Expect(1, 153, [1, 2, .. Dstr("管理测试"), 0, .. Dstr("BWireTarget")]);
             Barrier(master);
             var cleared = Barrier(target);
-            That(cleared.Contains((0, 151)) && fixture.Query("SELECT count(*) FROM guild_membership_cooldowns") is [[0L]],
+            That(cleared.Contains((0, 151)) && cleared.Contains((0, 1773)) &&
+                fixture.Query("SELECT count(*) FROM guild_membership_cooldowns") is [[0L]],
                 "踢人确认完整且目标即时收到清会籍通知，被踢不增加主动退会限制");
             That(fixture.Query("SELECT count(*) FROM character_guild_npc_benefits WHERE character_id=$p0", targetId) is [[0L]],
                 "真实踢人同时删除个人福利，立即重新受邀也不继承解锁或选择");
@@ -158,7 +159,7 @@ internal static class GuildManagementTcpTests
                 Bytes(packet.Body, Convert.FromHexString("01FC040000"), "普通成员刷新仅重置已投影的守护石1276");
                 continue;
             }
-            That(packet.Kind == 0 && packet.Opcode is 2 or 58 or 70 or 127 or 151 ||
+            That(packet.Kind == 0 && packet.Opcode is 2 or 58 or 70 or 127 or 151 or 1771 or 1772 or 1773 or 1774 ||
                 packet.Kind == 1 && packet.Opcode is 140 or 141 or 744 or 1454,
                 "只允许跨连接成员刷新晚于前一连接哨兵到达");
         }

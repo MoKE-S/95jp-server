@@ -151,7 +151,7 @@ internal static class ChatRequests
     }
 
     static bool HasNamedTarget(byte type) => (ChatRequestType)type is ChatRequestType.Whisper or
-        ChatRequestType.OneToOne or ChatRequestType.OneToOneReply or ChatRequestType.WhisperReply;
+        ChatRequestType.OneToOne or ChatRequestType.OneToOneReply or ChatRequestType.WhisperReply or ChatRequestType.Named64;
 
     static bool TryNamedTarget(ReadOnlySpan<byte> body, ref int at, ref ChatSend request)
     {
