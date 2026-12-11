@@ -84,24 +84,21 @@ internal sealed partial class DungeonHandler
                 TownPackets.Player(identity.Character, (partyStats ?? throw new InvalidOperationException("组队副本缺少属性目录")).Compute(identity.Character),
                     identity.AdventureLevel, identity.Channel), "party_dungeon_player", guard);
         }
-        if (party is null || !guard()) return;
+        bool SnapshotCurrent() => ReferenceEquals(context.Session.CurrentParty?.Invoke(), party);
+        if (party is null || !guard() || !SnapshotCurrent()) return;
         var endpoints = PartyProjection.EndpointsFor(context, party, out var written, out var current);
         if (endpoints is null) return;
         var channel = members[0].Identity.Channel;
         var roster = PartyPackets.Information(party.Id, channel.ServerIndex, checked((byte)channel.Number),
             members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray(), party.Leader, false, party.Settings);
-        // 原生收到名册时立即用已安装的端点建 peer，Auto 的三帧共用名册有效性。
-        if (current is not null)
-            await context.Sender.SendBatch(PartyProjection.RosterFrames(endpoints, roster, "party_dungeon_endpoints_before_roster",
-                "party_dungeon_roster", "party_dungeon_endpoints", written), guard, current, recoverExpiredScope: true);
-        else
-        {
-            await context.Notify(NotiPacketType.USER_UDP_IP_PORT, endpoints, "party_dungeon_endpoints_before_roster", guard);
-            await context.Notify(NotiPacketType.PARTY_INFO, roster, "party_dungeon_roster", guard);
-            await context.Notify(NotiPacketType.USER_UDP_IP_PORT, endpoints, "party_dungeon_endpoints", guard);
-        }
-        await context.Notify(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
-            PartyPackets.Realtime(members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_dungeon_realtime", guard);
+        bool RosterCurrent() => SnapshotCurrent() && (current?.Invoke() ?? true);
+        // 减员后即使中继已退回原生端点，写泵也必须复核这份名册。
+        await context.Sender.SendBatch([
+            .. PartyProjection.RosterFrames(endpoints, roster, "party_dungeon_endpoints_before_roster",
+                "party_dungeon_roster", "party_dungeon_endpoints", written, () => context.WrittenPartyRoster = new(members, endpoints)),
+            new(0, (ushort)NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
+                PartyPackets.Realtime(members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_dungeon_realtime")
+        ], guard, RosterCurrent, recoverExpiredScope: true);
     }
 
     async Task PublishPartyNoticeAsync(GameConnectionContext context, PartyDungeonNotice notice)

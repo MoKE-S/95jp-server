@@ -23,11 +23,15 @@ internal static class PartyProjection
     }
 
     internal static GameConnectionSender.BatchFrame[] RosterFrames(byte[] endpoints, byte[] roster, string before, string middle,
-        string after, Action? written) =>
+        string after, Action? written, Action? completed = null) =>
     [
         new(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, endpoints, before, AfterWritten: written),
         new(0, (ushort)NotiPacketType.PARTY_INFO, roster, middle),
-        new(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, endpoints, after, AfterWritten: written)
+        new(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, endpoints, after, AfterWritten: completed is null ? written : () =>
+        {
+            written?.Invoke();
+            completed();
+        })
     ];
 
     internal static void PostRelayHint(GameConnectionContext context, PartySnapshot party, Func<bool> current)
@@ -44,10 +48,11 @@ internal static class PartyProjection
     {
         bool Guard() => notice.Recipient.Actor.IsCurrent() && (notice.Guard?.Invoke() ?? true);
         void Post(NotiPacketType opcode, byte[] body, string action) => context.Sender.Post(0, (ushort)opcode, body, action, Guard);
-        void Actor(PublicCharacterSnapshot identity) => Post(NotiPacketType.USERINFO,
+        byte[] ActorBody(PublicCharacterSnapshot identity) =>
             TownPackets.Actor(identity.Character, identity.PvpGrade, identity.Channel, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), identity.AdventureName,
                 identity.Phase is SessionPhase.Dungeon or SessionPhase.Settlement ? ActorSceneState.Dungeon : ActorSceneState.Town,
-                identity.PremiumPcRoom, returningAdventurerType: identity.ReturningAdventurerType, marriage: context.MarriageAppearance), "party_actor");
+                identity.PremiumPcRoom, returningAdventurerType: identity.ReturningAdventurerType, marriage: context.MarriageAppearance);
+        void Actor(PublicCharacterSnapshot identity) => Post(NotiPacketType.USERINFO, ActorBody(identity), "party_actor");
         if (notice.Kind == PartyNoticeKind.SettlementCard && notice.Dungeon is { } dungeon)
         {
             if (context.Stop.IsCancellationRequested || context.PartyCardScene is not { } scene ||
@@ -80,6 +85,14 @@ internal static class PartyProjection
             var channel = party.Members[0].Identity.Channel;
             var members = party.Members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray();
             byte[] Realtime() => PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray());
+            byte[] Information(bool removed = false) => PartyPackets.Information(party.Id, channel.ServerIndex,
+                checked((byte)channel.Number), members, party.Leader, removed, party.Settings);
+            void EndpointsWritten(byte[] body, Action? written)
+            {
+                written?.Invoke();
+                if (ReferenceEquals(context.WrittenPartyRoster?.Members, party.Members))
+                    context.WrittenPartyRoster = new(party.Members, body);
+            }
             if (notice.Kind == PartyNoticeKind.FrameChanged && notice.Peer is { } changed)
             {
                 // 仓库回执不更新Data+488；先安装变化者，再由名册消费者重绘边框。
@@ -113,6 +126,28 @@ internal static class PartyProjection
             }
             if (notice.Kind == PartyNoticeKind.LeaderChanged)
             {
+                var leaderEndpoints = EndpointsFor(context, party, out var endpointsWritten, out var endpointsCurrent);
+                var published = context.WrittenPartyRoster;
+                if (published is null || !ReferenceEquals(published.Members, party.Members))
+                {
+                    if (leaderEndpoints is null) return;
+                    List<GameConnectionSender.BatchFrame> frames = [];
+                    foreach (var member in party.Members)
+                        if (member.Actor.Session.PublicCharacter(member.Actor.Character.Id) is { } identity)
+                            frames.Add(new(0, (ushort)NotiPacketType.USERINFO, ActorBody(identity), "party_actor"));
+                    frames.AddRange(RosterFrames(leaderEndpoints, Information(), "party_endpoints", "party_info",
+                        "party_endpoints_after_roster", endpointsWritten, () => context.WrittenPartyRoster = new(party.Members, leaderEndpoints)));
+                    frames.Add(new(0, (ushort)NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_host"));
+                    frames.Add(new(0, (ushort)NotiPacketType.PARTY_MEMBER_REALTIME_INFO, Realtime(), "party_leader_realtime"));
+                    // 旧批次失效时接管首次发布，队友 Actor 须先于完整名册安装。
+                    context.Sender.PostBatch(frames, Guard, () => Guard() && (endpointsCurrent?.Invoke() ?? true), recoverExpiredScope: true);
+                    return;
+                }
+                if (leaderEndpoints is not null)
+                    context.Sender.TryPost(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, leaderEndpoints, "party_leader_endpoints",
+                        () => Guard() && (endpointsCurrent?.Invoke() ?? true) && context.WrittenPartyRoster is { } latest &&
+                            ReferenceEquals(latest.Members, party.Members) && !latest.Endpoints.AsSpan().SequenceEqual(leaderEndpoints),
+                        afterWritten: () => EndpointsWritten(leaderEndpoints, endpointsWritten));
                 Post(NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_host");
                 Post(NotiPacketType.PARTY_INFO, PartyPackets.Members(party.Id, channel.ServerIndex,
                     checked((byte)channel.Number), members, party.Leader, party.Settings), "party_leader_info");
@@ -141,25 +176,24 @@ internal static class PartyProjection
             {
                 endpoints = EndpointsFor(context, party, out written, out rosterCurrent);
                 if (endpoints is null) return;
-                if (notice.Kind == PartyNoticeKind.Endpoints || rosterCurrent is null)
+                if (notice.Kind == PartyNoticeKind.Endpoints)
                     context.Sender.TryPost(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, endpoints, "party_endpoints",
-                        () => Guard() && (rosterCurrent?.Invoke() ?? true), afterWritten: written);
+                        () => Guard() && (rosterCurrent?.Invoke() ?? true), afterWritten: () => EndpointsWritten(endpoints, written));
             }
             if (notice.Kind == PartyNoticeKind.Endpoints) return;
             // 原生WALKOUT先按旧槽查Actor；清名册后再通知会静默。两帧共用原接收者守卫。
             if (notice.Kind == PartyNoticeKind.Removed && notice.RemovalReason == PartyRemovalReason.Kicked)
                 Post(NotiPacketType.WALKOUT, PartyPackets.Kicked(notice.Recipient.Slot), "party_kicked");
-            var roster = PartyPackets.Information(party.Id, channel.ServerIndex, checked((byte)channel.Number), members,
-                party.Leader, notice.Kind == PartyNoticeKind.Removed, party.Settings);
-            if (endpoints is not null && rosterCurrent is not null)
+            var roster = Information(notice.Kind == PartyNoticeKind.Removed);
+            if (endpoints is not null)
                 context.Sender.PostBatch(RosterFrames(endpoints, roster, "party_endpoints", "party_info",
-                    "party_endpoints_after_roster", written), Guard, rosterCurrent, recoverExpiredScope: true);
+                    "party_endpoints_after_roster", written, () => context.WrittenPartyRoster = new(party.Members, endpoints)),
+                    Guard, rosterCurrent ?? Guard, recoverExpiredScope: true);
             else
                 Post(NotiPacketType.PARTY_INFO, roster, "party_info");
             if (notice.Kind == PartyNoticeKind.Updated)
             {
                 // 成员增减后的名册可替换成员对象，端点和血条必须安装到最终对象。
-                if (rosterCurrent is null) Post(NotiPacketType.USER_UDP_IP_PORT, endpoints!, "party_endpoints_after_roster");
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
                     PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_realtime_after_roster");
                 Post(NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_host");

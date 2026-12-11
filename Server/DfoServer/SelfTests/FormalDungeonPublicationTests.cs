@@ -833,9 +833,7 @@ internal static class FormalDungeonPublicationTests
         relay.Start();
         relay.Observe(first.Session, IPAddress.Loopback, 31720);
         relay.Observe(second.Session, IPAddress.Parse("127.0.0.2"), 31721);
-        relay.SetPartyRoster(currentParty.Id, currentParty.Members.Select(m => new UdpRelayParticipant(m.Actor.Session,
-            m.Actor.Character.Id, m.Actor.Session.PartyMembershipVersion, m.IsCurrent, m.Actor.Owner.Account, m.Actor.Epoch)).ToArray(),
-            currentParty.Revision);
+        UpdateRelayRoster(currentParty);
         using var stop = new CancellationTokenSource();
         using var stream = new ControlledOutput();
         await using var sender = new GameConnectionSender(first.Owner, stream, stop, 0, (_, _, _, _, _) => { });
@@ -854,13 +852,209 @@ internal static class FormalDungeonPublicationTests
             frames[0].AsSpan(16).SequenceEqual(frames[2].AsSpan(16)) && frames[1].AsSpan(16).SequenceEqual(expected),
             "迟到副本选图通知沿生产回调补发时，端点与名册使用当前同一份快照及新槽位");
 
+        var twoMembers = currentParty;
+        var solo = twoMembers with { Members = [leader], Revision = twoMembers.Revision + 1 };
+        first.Session.CurrentParty = () =>
+        {
+            // 副本补发拿到旧快照时恰好减员。Auto 模式随即移除，原端点改写会退回原生。
+            currentParty = solo;
+            UpdateRelayRoster(solo);
+            first.Session.CurrentParty = () => currentParty;
+            return twoMembers;
+        };
+        int start = stream.Frames.Count;
+        await first.Session.PartyDungeonNoticeArrived!(new(PartyDungeonNoticeKind.Selection, leader, twoMembers.Members, Selection: selection));
+        await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        Check(ReferenceEquals(currentParty, solo) && !RosterFramesSince(start).Any(),
+            "Auto 双人快照取出后减为单人，旧端点、名册和实时信息全部跳过");
+
+        start = stream.Frames.Count;
+        await first.Session.PartyDungeonNoticeArrived!(new(PartyDungeonNoticeKind.Selection, leader, solo.Members, Selection: selection));
+        await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        var soloFrames = RosterFramesSince(start).ToArray();
+        (byte Slot, ushort Actor)[] soloSlots = [(leader.Slot, leader.Actor.Character.Id)];
+        var soloInfo = PartyPackets.Information(solo.Id, channel.ServerIndex, checked((byte)channel.Number),
+            soloSlots, solo.Leader, false, solo.Settings);
+        Check(soloFrames.Select(frame => frame[1]).SequenceEqual(new byte[] { 11, 9, 11, 153 }) &&
+            soloFrames[0].AsSpan(16).SequenceEqual(soloFrames[2].AsSpan(16)) &&
+            soloFrames[1].AsSpan(16).SequenceEqual(soloInfo) &&
+            soloFrames[3].AsSpan(16).SequenceEqual(PartyPackets.Realtime([(leader.Actor.Character.Id, leader.Slot)])) &&
+            !stop.IsCancellationRequested,
+            "同一连接继续发布当前单人端点、名册和实时信息");
+
         Console.WriteLine($"PASS {TestCheck.Count - before} 副本名册发布快照断言");
+
+        IEnumerable<byte[]> RosterFramesSince(int index) => stream.Frames.Skip(index).Where(frame =>
+            frame[0] == 0 && BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(1)) is 9 or 11 or 153);
+
+        void UpdateRelayRoster(PartySnapshot snapshot) => relay.SetPartyRoster(snapshot.Id,
+            snapshot.Members.Select(m => new UdpRelayParticipant(m.Actor.Session, m.Actor.Character.Id,
+                m.Actor.Session.PartyMembershipVersion, m.IsCurrent, m.Actor.Owner.Account, m.Actor.Epoch)).ToArray(),
+            snapshot.Revision);
 
         static PartyMember Member(GameSession session, byte slot)
         {
             var actor = session.CaptureSocialActor()!;
             return new(actor, session.PublicCharacter(actor.Character.Id)!, slot);
         }
+    }
+
+    internal static async Task RunPartyLeaderPublicationAsync(TcpTestResources resources)
+    {
+        int before = TestCheck.Count;
+        var owners = new AccountOwners();
+        using var first = new Fixture(resources.Towns, resources.Characters, resources.Learning, resources.Quests, false, owners: owners);
+        using var second = new Fixture(resources.Towns, resources.Characters, resources.Learning, resources.Quests, false,
+            reserveFirstId: true, owners: owners, account: "leader-publication-peer");
+        first.Session.SetPartyEndpoint(new(5, 1, 2, 31720, 512));
+        second.Session.SetPartyEndpoint(new(5, 3, 4, 31721, 512));
+        var timeout = TimeSpan.FromSeconds(5);
+        foreach (string mode in new[] { "Auto", "Off", "On" })
+        {
+            await using var relay = mode == "Off" ? null :
+                new PartyUdpRelay(IPAddress.Loopback, IPAddress.Parse("127.0.0.10"), new int[4], auto: mode == "Auto");
+            relay?.Start();
+            relay?.Observe(first.Session, IPAddress.Loopback, 31720);
+            relay?.Observe(second.Session, IPAddress.Parse("127.0.0.2"), 31721);
+            foreach (bool duringWrite in new[] { false, true })
+            {
+                var parties = new PartyService(first.Repository, inviteAntiEvil: _ => 0, relayRoster: (id, revision, members) =>
+                    relay?.SetPartyRoster(id, members.Select(m => new UdpRelayParticipant(m.Actor.Session, m.Actor.Character.Id,
+                        m.Actor.Session.PartyMembershipVersion, m.IsCurrent, m.Actor.Owner.Account, m.Actor.Epoch)).ToArray(), revision));
+                first.Session.CurrentParty = () => parties.Current(first.Session);
+                second.Session.CurrentParty = () => parties.Current(second.Session);
+                Check(parties.Invite(first.Session, second.Session, 1).Accepted, $"{mode} 换队长夹具创建真实邀请");
+                var initial = Notice(parties.Respond(second.Session, first.Created.Id, 2, true), PartyNoticeKind.Updated);
+
+                using var stop = new CancellationTokenSource();
+                using var stream = new ControlledOutput
+                {
+                    HoldOn = duringWrite ? 0 : 1,
+                    HoldOnOpcode = duringWrite ? (ushort)NotiPacketType.USER_UDP_IP_PORT : null
+                };
+                await using var sender = new GameConnectionSender(first.Owner, stream, stop, 0, (_, _, _, _, _) => { });
+                var context = new GameConnectionContext(new(202, IPAddress.Loopback, stream, stop), first.Owner, first.Session, sender)
+                    { PartyRelay = relay };
+                if (!duringWrite) sender.Post(0, 1, [], "hold_before_party_roster");
+                PartyProjection.Notice(context, initial);
+                await stream.Started.Task.WaitAsync(timeout);
+                var next = Notice(parties.TransferLeader(first.Session, 1), PartyNoticeKind.LeaderChanged);
+                PartyProjection.Notice(context, next);
+                stream.Release.TrySetResult();
+                await sender.DrainAsync().WaitAsync(timeout);
+
+                var party = next.Party!;
+                var channel = next.Recipient.Identity.Channel;
+                var members = party.Members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray();
+                var roster = stream.Frames.Where(frame => frame[1] is 9 or 11 or 26).ToArray();
+                byte[] expected = duringWrite ? [11, 11, 9, 11, 26] : [11, 9, 11, 26];
+                Check(roster.Select(frame => frame[1]).SequenceEqual(expected) &&
+                    roster[^3].AsSpan(16).SequenceEqual(PartyPackets.Information(party.Id, channel.ServerIndex,
+                        checked((byte)channel.Number), members, 1, false, party.Settings)) &&
+                    roster[^4].AsSpan(16).SequenceEqual(roster[^2].AsSpan(16)) &&
+                    roster[^1].AsSpan(16).SequenceEqual(PartyPackets.Host(1)) &&
+                    stream.Frames[^1][1] == 153 &&
+                    stream.Frames.TakeWhile(frame => !ReferenceEquals(frame, roster[^4])).Count(frame => frame[1] == 2) >= 2 &&
+                    !stop.IsCancellationRequested, $"{mode} 首份端点{(duringWrite ? "写出中" : "开写前")}换队长，补齐 Actor、端点与新队长完整名册");
+
+                int sent = stream.Frames.Count;
+                PartyProjection.Notice(context, Notice(parties.TransferLeader(second.Session, 0), PartyNoticeKind.LeaderChanged));
+                await sender.DrainAsync().WaitAsync(timeout);
+                var delta = stream.Frames.Skip(sent).ToArray();
+                Check(delta.Select(frame => frame[1]).SequenceEqual(new byte[] { 26, 9, 153 }) &&
+                    delta[1].AsSpan(16).SequenceEqual(PartyPackets.Members(party.Id, channel.ServerIndex,
+                        checked((byte)channel.Number), members, 0, party.Settings)) &&
+                    !stop.IsCancellationRequested, $"{mode} 完成首次发布后换队长只发原成员增量");
+                parties.Leave(first.Session);
+                parties.Leave(second.Session);
+            }
+        }
+        Console.WriteLine($"PASS {TestCheck.Count - before} 换队长名册发布断言");
+
+        PartyNotice Notice(PartyResult result, PartyNoticeKind kind) => result.Notices.Single(notice =>
+            notice.Kind == kind && ReferenceEquals(notice.Recipient.Actor.Session, first.Session));
+    }
+
+    internal static async Task RunPartyLateEndpointPublicationAsync(TcpTestResources resources)
+    {
+        const int endpointRowSize = 22;
+        int before = TestCheck.Count;
+        var owners = new AccountOwners();
+        using var first = new Fixture(resources.Towns, resources.Characters, resources.Learning, resources.Quests, false, owners: owners);
+        first.Session.SetPartyEndpoint(new(5, 1, 2, 31720, 512));
+        var timeout = TimeSpan.FromSeconds(5);
+        foreach (string mode in new[] { "Off", "On", "Auto" })
+        foreach (string timing in mode == "On" ? new[] { "queued", "writing", "written" } : new[] { "queued", "writing", "written", "aba" })
+        {
+            using var second = new Fixture(resources.Towns, resources.Characters, resources.Learning, resources.Quests, false,
+                reserveFirstId: true, owners: owners, account: "late-endpoint-peer");
+            await using var relay = mode == "Off" ? null :
+                new PartyUdpRelay(IPAddress.Loopback, IPAddress.Parse("127.0.0.10"), new int[4], auto: mode == "Auto");
+            relay?.Start();
+            relay?.Observe(first.Session, IPAddress.Loopback, 31720);
+            var parties = new PartyService(first.Repository, inviteAntiEvil: _ => 0, relayRoster: (id, revision, members) =>
+                relay?.SetPartyRoster(id, members.Select(m => new UdpRelayParticipant(m.Actor.Session, m.Actor.Character.Id,
+                    m.Actor.Session.PartyMembershipVersion, m.IsCurrent, m.Actor.Owner.Account, m.Actor.Epoch)).ToArray(), revision));
+            using var stop = new CancellationTokenSource();
+            using var stream = new ControlledOutput();
+            await using var sender = new GameConnectionSender(first.Owner, stream, stop, 0, (_, _, _, _, _) => { });
+            var context = new GameConnectionContext(new(203, IPAddress.Loopback, stream, stop), first.Owner, first.Session, sender)
+                { PartyRelay = relay };
+            PartyNotice ForFirst(PartyNotice[] notices, PartyNoticeKind kind) => notices.Single(notice =>
+                notice.Kind == kind && ReferenceEquals(notice.Recipient.Actor.Session, first.Session));
+            void Report(ushort port)
+            {
+                second.Session.SetPartyEndpoint(new(5, 3, 4, port, 512));
+                relay?.Observe(second.Session, IPAddress.Parse("127.0.0.2"), port);
+                PartyProjection.Notice(context, ForFirst(parties.EndpointChanged(second.Session), PartyNoticeKind.Endpoints));
+            }
+
+            Check(parties.Invite(first.Session, second.Session, 1).Accepted, $"{mode}/{timing} 建立真实组队邀请");
+            var joined = parties.Respond(second.Session, first.Created.Id, 2, true);
+            PartyProjection.Notice(context, ForFirst(joined.Notices, PartyNoticeKind.Updated));
+            await sender.DrainAsync().WaitAsync(timeout);
+            var initial = stream.Frames.Where(frame => frame[1] == 11).ToArray();
+            Check(initial.Length == 2 && initial.All(frame => frame[16] == 1 &&
+                BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(17)) == first.Created.Id),
+                $"{mode}/{timing} 首次完整名册的端点只含 A");
+
+            bool aba = timing == "aba";
+            if (aba)
+            {
+                Report(31721);
+                await sender.DrainAsync().WaitAsync(timeout);
+            }
+            int start = stream.Frames.Count;
+            if (timing != "written") stream.HoldOn = start + 1;
+            if (timing == "queued") sender.Post(0, 1, [], "hold_before_late_endpoint");
+            Report(aba ? (ushort)31722 : (ushort)31721);
+            if (timing == "written") await sender.DrainAsync().WaitAsync(timeout);
+            else await stream.Started.Task.WaitAsync(timeout);
+            if (aba) Report(31721);
+
+            int beforeLeader = timing == "written" ? stream.Frames.Count : start;
+            var changed = ForFirst(parties.TransferLeader(first.Session, 1).Notices, PartyNoticeKind.LeaderChanged);
+            PartyProjection.Notice(context, changed);
+            stream.Release.TrySetResult();
+            await sender.DrainAsync().WaitAsync(timeout);
+            var endpointFrames = stream.Frames.Skip(start).Where(frame => frame[1] == 11).ToArray();
+            if (aba)
+            {
+                // NOTI 11 的第二行端口在 Actor 与两个 IPv4 之后，使用网络字节序。
+                const int peerPortOffset = 17 + endpointRowSize + 2 + 4 + 4;
+                Check(endpointFrames.Select(frame => BinaryPrimitives.ReadUInt16BigEndian(frame.AsSpan(peerPortOffset)))
+                    .SequenceEqual(new ushort[] { 31722, 31721 }) &&
+                    stream.Frames.Skip(start).Select(frame => frame[1]).SequenceEqual(new byte[] { 11, 11, 26, 9, 153 }) &&
+                    !stop.IsCancellationRequested, $"{mode} 在途端口 31722 写出后补回 31721，再发送队长增量");
+                continue;
+            }
+            byte[] expected = timing == "written" ? [26, 9, 153] : [11, 26, 9, 153];
+            Check(endpointFrames is [var endpoint] && endpoint[16] == 2 &&
+                BinaryPrimitives.ReadUInt16LittleEndian(endpoint.AsSpan(17 + endpointRowSize)) == second.Created.Id &&
+                stream.Frames.Skip(beforeLeader).Where(frame => frame[1] != 1).Select(frame => frame[1]).SequenceEqual(expected) &&
+                !stop.IsCancellationRequested, $"{mode}/{timing} B 首次端点恰好写出一次，队长增量正常送达");
+        }
+        Console.WriteLine($"PASS {TestCheck.Count - before} 迟到端点换队长断言");
     }
 
     // 独立编码本版88B合成统计，故障测试通过正式Parser/Handler进入业务。
@@ -897,7 +1091,8 @@ internal static class FormalDungeonPublicationTests
     {
         public int FailOn { get; init; }
         public ushort? FailOnOpcode { get; init; }
-        public int HoldOn { get; init; }
+        public int HoldOn { get; set; }
+        public ushort? HoldOnOpcode { get; init; }
         int writes;
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -906,12 +1101,12 @@ internal static class FormalDungeonPublicationTests
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
             int number = ++writes;
-            if (number == HoldOn)
+            ushort opcode = BinaryPrimitives.ReadUInt16LittleEndian(buffer.Span[1..]);
+            if ((number == HoldOn || opcode == HoldOnOpcode) && Started.TrySetResult())
             {
-                Started.TrySetResult();
                 await Release.Task.WaitAsync(cancellationToken);
             }
-            if (number == FailOn || BinaryPrimitives.ReadUInt16LittleEndian(buffer.Span[1..]) == FailOnOpcode)
+            if (number == FailOn || opcode == FailOnOpcode)
                 throw new IOException("合成正式副本通知写入故障");
             Frames.Add(buffer.ToArray());
         }
@@ -921,6 +1116,7 @@ internal static class FormalDungeonPublicationTests
         readonly string root = Path.Combine(Path.GetTempPath(), "S5A9-formal-publication-" + Guid.NewGuid().ToString("N"));
         readonly string path;
         readonly CharacterRepository repository;
+        public CharacterRepository Repository => repository;
         public AccountOwners.Lease Owner { get; }
         public GameSession Session { get; }
         public Character Created { get; }

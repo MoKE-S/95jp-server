@@ -270,11 +270,11 @@ internal sealed partial class PartyUdpRelay
                 !group.Roster.All(p => roster.Contains(p.Identity)) ||
                 !group.Roster.Any(p => ReferenceEquals(p.Session, recipient) && p.Current())) return null;
             long revision = group.Revision;
-            // 阶段推进可沿用已准入名册。换人或退队作废整份端点与名册。
+            // 阶段推进可沿用已准入名册。名册修订变化（含换队长）作废整批余帧。
             current = () =>
             {
                 lock (gate) return autoGroups.GetValueOrDefault(id) == group && group.Revision == revision &&
-                    group.Roster.All(p => p.Current());
+                    group.PartyRevision == partyRevision && group.Roster.All(p => p.Current());
             };
             PlanAuto(id, group, rows);
             List<(AutoEdge Edge, bool IsA)> published = [];

@@ -14,6 +14,8 @@ internal static partial class PartyDungeonTcpTests
     internal static async Task RunAutoRelayAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         await FormalDungeonPublicationTests.RunPartyRosterSnapshotAsync(resources);
+        await FormalDungeonPublicationTests.RunPartyLeaderPublicationAsync(resources);
+        await FormalDungeonPublicationTests.RunPartyLateEndpointPublicationAsync(resources);
         var options = source with { PartyRelayEnabled = true, PartyRelayAuto = true, PartyRelayPorts = "auto",
             PartyRelayAddress = "127.0.0.10" };
         await using var fixture = new TcpTestFixture(options, Path.Combine(root, "party-relay-auto-wire"), gm: true, resources: resources);

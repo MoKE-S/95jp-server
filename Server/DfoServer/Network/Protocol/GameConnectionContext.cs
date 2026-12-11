@@ -1,5 +1,6 @@
 using DfoServer.Game.Session;
 using DfoServer.Game.Accounts;
+using DfoServer.Game.Party;
 using System.Net;
 using DfoServer.GameWorld.Channels;
 using DfoServer.Network.Builders;
@@ -9,6 +10,7 @@ namespace DfoServer.Network.Protocol;
 internal sealed record PartyCardScene(DfoServer.Game.Dungeons.PartyDungeonInstance Instance,
     DfoServer.Game.Dungeons.FormalDungeonReceipt Receipt);
 internal sealed record DungeonSupportScene(DfoServer.Game.Dungeons.FormalDungeonReceipt Receipt, uint Serial);
+internal sealed record PartyRosterPublication(PartyMember[] Members, byte[] Endpoints);
 
 internal sealed class GameConnectionContext(ConnectionContext connection, AccountOwners.Lease owner, GameSession session, GameConnectionSender sender,
     IGameConnectionActivity? activity = null, ChannelIdentity channel = default)
@@ -21,6 +23,8 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     // 本连接当前目录的账号材料显示槽；余额仍只取Selected的钱包，不进入实体库存。
     internal (long Epoch, int[] ItemIds)? ActivityCalendarItems { get; set; }
     internal PartyCardScene? PartyCardScene { get; set; }
+    // 同一成员名册的快照共享 Members，换队长只推进 Revision。收尾端点写出后才记录。
+    internal volatile PartyRosterPublication? WrittenPartyRoster;
     internal DfoServer.Network.Projection.FiendwarCounterRoom? FiendwarCounterRoom { get; set; }
     internal DfoServer.Game.Dungeons.FiendwarKeyLeaseMessage? FiendwarWrittenOffer { get; set; }
     internal DfoServer.Network.Projection.AntonNativeRoom? AntonNativeRoom { get; set; }
