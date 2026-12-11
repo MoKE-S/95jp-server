@@ -127,20 +127,27 @@ macOS/Linux 的 `start-server.sh` 接受相同参数。`auto` 自动选择活动
 
 ### 5. 可选组队 / 决斗进程内 UDP 中继
 
-服务端默认采用玩家直连（`--party-relay Off`，不额外监听任何 UDP 端口）。在公网多 NAT 或本机双开等直连受限场景下，可按需开启进程内纯 UDP 中继：
+服务端默认采用玩家直连（`--party-relay Off`，不额外监听任何 UDP 端口）。在公网多 NAT 或直连受限场景下，推荐开启按玩家对自适应的 `Auto` 模式，或按需启用全员中继 `On` 模式：
 
 ```powershell
-# 命令行开启（推荐 4–16 个连续或逗号分隔的 UDP 端口）
+# 推荐：按玩家对自适应（L1 直连优先，实锤直连失败的对自动切 L2 纯 UDP 中继）
+dotnet DfoServer.dll --server-ip <服务端公网IPv4> --party-relay Auto --party-relay-ports 23200-23215
+
+# 可选：全员强制走进程内 UDP 中继（组队与决斗场均生效）
 dotnet DfoServer.dll --server-ip <服务端公网IPv4> --party-relay On --party-relay-ports 23200-23215
 ```
 
 - **命令行开关**：
-  - `--party-relay On|Off`（默认 `Off`）：总开关；
+  - `--party-relay Off|Auto|On`（默认 `Off`）：
+    - `Off`：纯玩家直连，不监听 UDP 端口；
+    - `Auto`（推荐）：仅作用于组队（与决斗场隔离）。默认按玩家对优先下发 L1 直连；仅当某对玩家在副本内实锤落入 `NativeChannel` TCP 兜底写出战斗帧后，才记入 5 小时失败记忆并在回城提示重组，后续仅将该坏边升至 L2 纯 UDP 中继，同队其余直连正常的队友不受影响；
+    - `On`：组队与决斗场统一走进程内纯 UDP 中继。
   - `--party-relay-ports <区间或逗号列表|auto>`：固定 UDP 端口池（4–16 个端口，跨队复用；本机回环测试可用 `auto` 分配 4 个临时端口）；
   - `--party-relay-ip <IPv4>`（可选）：单独指定通告给客户端的中继 IPv4，默认沿用 `--server-ip`（当 `--server-ip connection` 时须显式指定）。
-- **等价环境变量**：`DFO_PARTY_RELAY`、`DFO_PARTY_RELAY_PORTS`、`DFO_PARTY_RELAY_IP`。
+- **等价环境变量**：`DFO_PARTY_RELAY`（`Off` / `Auto` / `On`）、`DFO_PARTY_RELAY_PORTS`、`DFO_PARTY_RELAY_IP`。
+- **运行时动态切换**：启动时已启用 UDP 监听（`Auto` 或 `On`）的服务端，支持通过本机 GM 文本指令 `party-relay` 查看当前模式，或执行 `party-relay Off|Auto|On` 切换后续新建/重组队伍的默认模式（不打断已发布队伍，且不影响决斗场）。
 - **端口与容器映射**：中继只监听 UDP，与频道/游戏服的 TCP 监听互不冲突，可直接复用现有频道端口段的 UDP 协议（例如 `23200-23215/udp`）。公网 NAT 映射须保持内外同号且放行 UDP；Docker 部署时补充 `-p 23200-23215:23200-23215/udp`。
-- **生效核验**：启动后查看 `Logs/ready.json` 中的 `PartyRelayPorts` 与 `Logs/server.jsonl` 的 `party_udp_relay_started` 事件；队伍解散时可通过 `party_udp_relay_group_released` 的 `Counters`（`Learned` / `Forwarded` / `LearningDrops`）核对实际转发量。详细机制见 [队伍模块文档](Docs/模块/队伍.md#可选的进程内-udp-中继)。
+- **生效核验**：启动后查看 `Logs/ready.json` 中的 `PartyRelayPorts` 与 `Logs/server.jsonl` 的 `party_udp_relay_started` 事件；`Auto` 模式可观察 `party_relay_auto_planned` / `party_relay_auto_projected` / `party_relay_auto_failed`，`On` 模式可查看 `party_udp_relay_group_released` 的 `Counters`（`Learned` / `Forwarded` / `LearningDrops`）。详细机制见 [队伍模块文档](Docs/模块/队伍.md#可选的进程内-udp-中继)。
 
 ## 运行目录与数据
 
