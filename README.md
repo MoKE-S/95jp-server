@@ -137,17 +137,30 @@ dotnet DfoServer.dll --server-ip <服务端公网IPv4> --party-relay Auto --part
 dotnet DfoServer.dll --server-ip <服务端公网IPv4> --party-relay On --party-relay-ports 23200-23215
 ```
 
-- **命令行开关**：
+- **命令行开关**（参数值不区分大小写）：
   - `--party-relay Off|Auto|On`（默认 `Off`）：
     - `Off`：纯玩家直连，不监听 UDP 端口；
-    - `Auto`（推荐）：仅作用于组队（与决斗场隔离）。默认按玩家对优先下发 L1 直连；仅当某对玩家在副本内实锤落入 `NativeChannel` TCP 兜底写出战斗帧后，才记入 5 小时失败记忆并在回城提示重组，后续仅将该坏边升至 L2 纯 UDP 中继，同队其余直连正常的队友不受影响；
+    - `Auto`（推荐）：仅作用于组队（与决斗场隔离）。默认按玩家对优先下发 L1 直连；仅当某对玩家在副本内实锤落入 `NativeChannel` TCP 兜底写出战斗帧后，才记入 5 小时失败记忆并在回城提示重组，后续仅将该坏边升至 L2 纯 UDP 中继，同队其余直连正常的队友不受影响；同公网 IP 多人队（如网吧/同屋双开）按 `(来源公网 IP, 入口端口)` 按边独立分配，互不干扰；
     - `On`：组队与决斗场统一走进程内纯 UDP 中继。
-  - `--party-relay-ports <区间或逗号列表|auto>`：固定 UDP 端口池（4–16 个端口，跨队复用；本机回环测试可用 `auto` 分配 4 个临时端口）；
+  - `--party-relay-ports <区间或逗号列表|auto>`：固定 UDP 端口池（4–16 个不重复端口，跨队复用；本机回环测试可用 `auto` 分配 4 个临时端口）；
   - `--party-relay-ip <IPv4>`（可选）：单独指定通告给客户端的中继 IPv4，默认沿用 `--server-ip`（当 `--server-ip connection` 时须显式指定）。
-- **等价环境变量**：`DFO_PARTY_RELAY`（`Off` / `Auto` / `On`）、`DFO_PARTY_RELAY_PORTS`、`DFO_PARTY_RELAY_IP`。
-- **运行时动态切换**：启动时已启用 UDP 监听（`Auto` 或 `On`）的服务端，支持通过本机 GM 文本指令 `party-relay` 查看当前模式，或执行 `party-relay Off|Auto|On` 切换后续新建/重组队伍的默认模式（不打断已发布队伍，且不影响决斗场）。
+- **等价环境变量**：`DFO_PARTY_RELAY`（`Off` / `Auto` / `On`）、`DFO_PARTY_RELAY_PORTS`、`DFO_PARTY_RELAY_IP`（另支持诊断开关 `DFO_PARTY_RELAY_SHADOW=1`，仅规划观测不改写端点）。
+- **运行时热切换 `Off / Auto / On`**（无需重启）：
+  - 前提：服务端启动时须已开启 `--gm-port <端口>`（例如 `23102`）且以 `Auto` 或 `On` 配置了 UDP 端口池；若以 `Off` 启动则未绑定 UDP 监听，热切换会返回 `ERR UDP监听未配置，启用须在启动时指定 Auto 或 On`，需改参数重启。
+  - 切换命令（支持 `Off` / `Auto` / `On`，不区分大小写；返回 `OK Off` / `OK Auto` / `OK On`）：
+
+```powershell
+# 查看当前模式
+dotnet DfoServer.dll --gm-port 23102 --gm party-relay
+# 切换为按对自适应 Auto / 全员中继 On / 纯直连 Off
+dotnet DfoServer.dll --gm-port 23102 --gm party-relay Auto
+dotnet DfoServer.dll --gm-port 23102 --gm party-relay On
+dotnet DfoServer.dll --gm-port 23102 --gm party-relay Off
+```
+
+  - Linux / Docker 容器内也可直接向本机 GM 文本口发一行指令（例如 `printf 'party-relay auto\n' | nc 127.0.0.1 23102`）。热切换仅对**后续新建或重组**的队伍生效，不打断已在队成员，不影响决斗场，且不写库（重启后恢复启动参数/环境变量）。
 - **端口与容器映射**：中继只监听 UDP，与频道/游戏服的 TCP 监听互不冲突，可直接复用现有频道端口段的 UDP 协议（例如 `23200-23215/udp`）。公网 NAT 映射须保持内外同号且放行 UDP；Docker 部署时补充 `-p 23200-23215:23200-23215/udp`。
-- **生效核验**：启动后查看 `Logs/ready.json` 中的 `PartyRelayPorts` 与 `Logs/server.jsonl` 的 `party_udp_relay_started` 事件；`Auto` 模式可观察 `party_relay_auto_planned` / `party_relay_auto_projected` / `party_relay_auto_failed`，`On` 模式可查看 `party_udp_relay_group_released` 的 `Counters`（`Learned` / `Forwarded` / `LearningDrops`）。详细机制见 [队伍模块文档](Docs/模块/队伍.md#可选的进程内-udp-中继)。
+- **生效核验**：启动后查看 `Logs/ready.json` 中的 `PartyRelayPorts` 与 `Logs/server.jsonl` 的 `party_udp_relay_started` 事件；`Auto` 模式重点观察 `party_relay_auto_native`（命中直连失败记入缓存）、`party_relay_auto_projected`（重组升 L2 下发端口）、`party_relay_auto_forwarded`（L2 纯 UDP 实际转发成功）以及 `party_relay_auto_planned` / `party_relay_auto_failed`；`On` 模式查看 `party_udp_relay_group_released` 的 `Counters`（`Learned` / `Forwarded` / `LearningDrops`）。详细机制见 [队伍模块文档](Docs/模块/队伍.md#可选的进程内-udp-中继) 与 [开发 GM 文档](Docs/开发/GM.md#1-能改什么)。
 
 ## 运行目录与数据
 
