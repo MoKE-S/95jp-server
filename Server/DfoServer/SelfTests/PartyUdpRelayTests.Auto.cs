@@ -1,5 +1,6 @@
 // 定级：一级（端点发布、旧边续用及写泵回执验证）。
 using System.Net;
+using System.Net.Sockets;
 using DfoServer.Game.Party;
 using DfoServer.Network;
 using DfoServer.Network.Parsers;
@@ -87,15 +88,6 @@ internal static partial class PartyUdpRelayTests
         That(hint is { } shown && shown.Current(), "对可改善边生成重组提示");
         hint!.Value.Written();
         That(relay.AutoHint(1, a.Session) is null, "实际写完后同一代次不重复提醒");
-        // 为同出口 B 的独立 L1 边建立真实失败样本，再检查入口冲突时保留已发布 A↔D。
-        relay.SetAutoRoster(2, [b, d]);
-        var bRows = new[] { new PartyEndpointRow(b.Actor, new(5, 1, 2, 31720, 512), 0),
-            new PartyEndpointRow(d.Actor, new(5, 1, 2, 31720, 512), 0) };
-        relay.RewriteAuto(2, 0, b.Session, [b.Identity, d.Identity], bRows, out var bWritten, out _);
-        relay.RewriteAuto(2, 0, d.Session, [b.Identity, d.Identity], bRows, out var dWritten, out _);
-        bWritten!(); dWritten!();
-        relay.AutoNativeWritten(2, b.Session, d.Session)!();
-        relay.SetAutoRoster(2, []);
         clock.Advance(TimeSpan.FromHours(4));
         That(relay.AutoNativeWritten(1, d.Session, a.Session) is null, "同尝试反向战斗帧不续期");
 
@@ -195,7 +187,131 @@ internal static partial class PartyUdpRelayTests
         }
         await LegacyRecipientMissingEndpointAsync();
         await AutoSelectionEpochAsync();
+        foreach (string layout in new[] { "AABB", "ABCD", "AABC", "AAB" })
+            await AutoSharedPoolAsync(layout);
         Console.WriteLine($"PASS {Count - before} party relay Auto assertions");
+    }
+
+    static async Task AutoSharedPoolAsync(string layout)
+    {
+        var clock = new TestClock();
+        await using var relay = new PartyUdpRelay(IPAddress.Loopback, IPAddress.Parse("127.0.0.10"), new int[4], clock, auto: true);
+        relay.Start();
+        var addresses = layout.Select(network => IPAddress.Parse($"127.0.0.{network - 'A' + 1}")).ToArray();
+        var sockets = addresses.Select(OpenClient).ToArray();
+        var roster = addresses.Select((address, i) => Participant(address, 61 + i, sockets[i])).ToArray();
+        try
+        {
+            SeedFailures(1, roster);
+            var rows = Publish(1, roster);
+            var directions = (from source in Enumerable.Range(0, roster.Length)
+                              from target in Enumerable.Range(0, roster.Length)
+                              where source != target && !addresses[source].Equals(addresses[target])
+                              select (Source: source, Target: target, Port: rows[source][target].Endpoint.Port)).ToArray();
+            That(directions.All(d => relay.PortNumbers.Contains(d.Port) && rows[d.Target][d.Source].Endpoint.Port != d.Port) &&
+                directions.Select(d => (addresses[d.Source], d.Port)).Distinct().Count() == directions.Length,
+                $"{layout} 的所有跨网方向有独立入口，同一边两端端口不同");
+            for (int source = 0; source < roster.Length; source++)
+                for (int target = source + 1; target < roster.Length; target++)
+                {
+                    bool shared = addresses[source].Equals(addresses[target]);
+                    That(relay.AutoRoute(1, roster[source].Session, roster[target].Session).Route == (shared ? "l1" : "l2") &&
+                        (!shared || rows[source][target].Endpoint.Port == 31720 && rows[target][source].Endpoint.Port == 31720),
+                        $"{layout} 的 {source}↔{target} 双端按公网地址规划");
+                }
+
+            // 并行打洞，逐接收端核对数据和回包源端口。
+            byte Tag(int source, int target) => checked((byte)(128 + source * roster.Length + target));
+            await Task.WhenAll(sockets.Select((socket, target) => ReceiveAllAsync(socket, target)));
+            await Task.WhenAll(sockets.Select((socket, target) => ReceiveAllAsync(socket, target, drain: true)));
+
+            if (layout == "AABB")
+            {
+                var otherA = IPAddress.Parse("127.0.0.3");
+                var otherB = IPAddress.Parse("127.0.0.4");
+                using var otherFirst = OpenClient(otherA);
+                using var otherSecond = OpenClient(otherB);
+                UdpRelayParticipant[] otherRoster = [Participant(otherA, 71, otherFirst), Participant(otherB, 72, otherSecond)];
+                SeedFailures(2, otherRoster);
+                var otherRows = Publish(2, otherRoster);
+                That(relay.AutoRoute(2, otherRoster[0].Session, otherRoster[1].Session).Route == "l2" &&
+                    directions.Any(d => d.Port == otherRows[0][1].Endpoint.Port),
+                    "AABB 占满其公网 IP 的入口时，另一队仍可复用相同端口");
+                await ExchangeAsync(otherFirst, otherSecond, otherRows[1][0].Endpoint.Port, otherRows[0][1].Endpoint.Port);
+
+                relay.SetAutoRoster(1, []);
+                clock.Advance(TimeSpan.FromSeconds(1));
+                var rejoined = Publish(1, roster.Select(member => member with { Epoch = 2 }).ToArray());
+                That(rejoined.Zip(rows).All(pair => pair.First.SequenceEqual(pair.Second)), "AABB 原会话原对在冷却期间复用全部入口");
+                relay.SetAutoRoster(1, []);
+                using var replacementSocket = OpenClient(addresses[0]);
+                var replacement = roster[0] with { Session = new object() };
+                relay.Observe(replacement.Session, addresses[0], ClientPort(replacementSocket));
+                Publish(1, [replacement, roster[2]]);
+                That(relay.AutoRoute(1, replacement.Session, roster[2].Session).Route == "l1", "新会话无法占用仍在冷却的旧入口");
+                Send(sockets[0], rows[0][2].Endpoint.Port, 79);
+                Send(sockets[2], rows[2][0].Endpoint.Port, 80);
+                await Task.WhenAll(sockets.Append(replacementSocket).Select(ExpectNoPacketAsync));
+            }
+
+            async Task ReceiveAllAsync(UdpClient socket, int target, bool drain = false)
+            {
+                var incoming = directions.Where(d => d.Target == target).ToArray();
+                var expected = incoming.ToDictionary(d => Tag(d.Source, target), d => rows[target][d.Source].Endpoint.Port);
+                var pending = expected.Keys.ToHashSet();
+                using var deadline = new CancellationTokenSource(drain ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromSeconds(2));
+                while (drain || pending.Count != 0)
+                {
+                    if (!drain)
+                        foreach (var d in incoming.Where(d => pending.Contains(Tag(d.Source, target))))
+                            Send(sockets[d.Source], d.Port, Tag(d.Source, target));
+                    using var attempt = CancellationTokenSource.CreateLinkedTokenSource(deadline.Token);
+                    if (!drain) attempt.CancelAfter(30);
+                    try
+                    {
+                        var packet = await socket.ReceiveAsync(attempt.Token);
+                        That(packet.Buffer.Length == 1 && expected.TryGetValue(packet.Buffer[0], out ushort sourcePort) &&
+                            sourcePort == packet.RemoteEndPoint.Port, $"{layout} 成员 {target} 只收到预期方向与端口的数据报");
+                        pending.Remove(packet.Buffer[0]);
+                    }
+                    catch (OperationCanceledException) when (drain) { return; }
+                    catch (OperationCanceledException) when (!deadline.IsCancellationRequested) { }
+                }
+            }
+        }
+        finally
+        {
+            foreach (var socket in sockets) socket.Dispose();
+        }
+
+        UdpRelayParticipant Participant(IPAddress address, int actor, UdpClient socket)
+        {
+            var member = new UdpRelayParticipant(new object(), checked((ushort)actor), 1, () => true, $"pool-{actor}");
+            relay.Observe(member.Session, address, ClientPort(socket));
+            return member;
+        }
+
+        PartyEndpointRow[][] Publish(ushort id, UdpRelayParticipant[] members)
+        {
+            relay.SetAutoRoster(id, members);
+            var identities = members.Select(member => member.Identity).ToArray();
+            return members.Select(recipient =>
+            {
+                var original = members.Select(member => new PartyEndpointRow(member.Actor, new(5, 1, 2, 31720, 512), 0)).ToArray();
+                var projected = relay.RewriteAuto(id, 0, recipient.Session, identities, original, out var written, out _)!;
+                written?.Invoke();
+                return projected;
+            }).ToArray();
+        }
+
+        void SeedFailures(ushort id, UdpRelayParticipant[] members)
+        {
+            Publish(id, members);
+            for (int i = 0; i < members.Length; i++)
+                for (int j = i + 1; j < members.Length; j++)
+                    relay.AutoNativeWritten(id, members[i].Session, members[j].Session)!();
+            relay.SetAutoRoster(id, []);
+        }
     }
 
     static async Task RetiredLegacyIngressAsync(bool arena, bool learned)

@@ -152,7 +152,7 @@ internal sealed partial class PartyUdpRelay
             var pair = AutoPair(a, b);
             var edge = new AutoEdge(a, b, pair);
             if (pair is { } key && autoCache.Contains(key) && rows.Any(row => row.Actor == a.Actor) &&
-                rows.Any(row => row.Actor == b.Actor) && TryPorts(group, a, b, out int pa, out int pb))
+                rows.Any(row => row.Actor == b.Actor) && TryPorts(a, b, out int pa, out int pb))
             {
                 var ab = edge.AB = new(edge, peers[a.Session].Address, pb);
                 var ba = edge.BA = new(edge, peers[b.Session].Address, pa);
@@ -172,29 +172,18 @@ internal sealed partial class PartyUdpRelay
         ReferenceEquals(edge.A.Session, a) && ReferenceEquals(edge.B.Session, b) ||
         ReferenceEquals(edge.A.Session, b) && ReferenceEquals(edge.B.Session, a));
 
-    bool TryPorts(AutoGroup group, UdpRelayParticipant a, UdpRelayParticipant b, out int pa, out int pb)
+    bool TryPorts(UdpRelayParticipant a, UdpRelayParticipant b, out int pa, out int pb)
     {
         pa = pb = -1;
         if (!a.Current() || !b.Current() || !peers.TryGetValue(a.Session, out var first) ||
             !peers.TryGetValue(b.Session, out var second) || first.Address == second.Address) return false;
-        int MemberPort(UdpRelayParticipant member)
-        {
-            foreach (var edge in group.Edges)
-            {
-                if (edge.AB is null) continue;
-                if (SameParticipant(edge.A, member)) return edge.BA!.Entry.Port;
-                if (SameParticipant(edge.B, member)) return edge.AB.Entry.Port;
-            }
-            return -1;
-        }
-        int existingA = MemberPort(a), existingB = MemberPort(b);
-        bool MemberUsesPort(int port) => group.Edges.Any(e => e.AB?.Entry.Port == port || e.BA?.Entry.Port == port);
+        // 每个收件人按边收到对端端口，入口只需在来源公网 IP 内唯一。
         for (int i = 0; i < ports.Length; i++)
         {
-            if ((existingA >= 0 ? i != existingA : MemberUsesPort(i)) || !CanReserve(second.Address, i, b, a)) continue;
+            if (!CanReserve(second.Address, i, b, a)) continue;
             for (int j = 0; j < ports.Length; j++)
             {
-                if (i == j || (existingB >= 0 ? j != existingB : MemberUsesPort(j)) || !CanReserve(first.Address, j, a, b)) continue;
+                if (i == j || !CanReserve(first.Address, j, a, b)) continue;
                 (pa, pb) = (i, j);
                 return true;
             }
@@ -363,7 +352,7 @@ internal sealed partial class PartyUdpRelay
                 !group.Roster.Any(p => ReferenceEquals(p.Session, recipient))) return null;
             long revision = group.Revision;
             bool Eligible() => group.Edges.Any(e => !e.Relay && e.APublished && e.BPublished &&
-                e.Pair is { } pair && autoCache.Contains(pair) && TryPorts(group, e.A, e.B, out _, out _));
+                e.Pair is { } pair && autoCache.Contains(pair) && TryPorts(e.A, e.B, out _, out _));
             if (!Eligible()) return null;
             bool Current()
             {
