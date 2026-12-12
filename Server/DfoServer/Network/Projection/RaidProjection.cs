@@ -229,13 +229,7 @@ internal static class RaidProjection
             if (change.Kicked)
                 context.Sender.Post(1, (ushort)CmdPacketType.LEAVE_RAID, [1, 1], "raid_kicked",
                     () => recipient.IsCurrent && !recipient.Session.HasCurrentRaid(recipient));
-            if (change.TownReturn is { } receipt && town is not null)
-            {
-                bool Current() => recipient.IsCurrent && !recipient.Session.HasCurrentRaid(recipient) &&
-                    ReferenceEquals(recipient.Session.Selected, receipt.Character);
-                town.QueueRaidDeparture(context, receipt.Character, Current);
-                town.QueueRaidArrival(context, receipt.Character, Current);
-            }
+            if (change.TownReturn is { } receipt) town?.QueueStreetArrival(context, receipt);
             return;
         }
         if (change.After is not { } after) return;

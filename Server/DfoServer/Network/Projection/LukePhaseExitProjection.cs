@@ -234,9 +234,9 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
                             context.Session.PublishRaidCombat();
                             return;
                         }
-                        bool preyFinal = exitReason == ExitReason.PhaseCompleted &&
-                            originalBattle is { Kind: RaidKind.Prey, PreyGuide: false } prey && view.Phase == 1 &&
-                            view.Phase + 1 == prey.PhaseCount;
+                        bool preyFinal = originalBattle is { Kind: RaidKind.Prey, PreyGuide: false } prey &&
+                            (exitReason == ExitReason.PhaseExpired || exitReason == ExitReason.PhaseCompleted &&
+                                view.Phase + 1 == prey.PhaseCount);
                         if (run is null && context.Session.Phase == Game.Session.SessionPhase.MapSelect)
                         {
                             // 末阶段选图者只消费原菜单，随后一次保存到备战区，不先中转甲板。
@@ -335,10 +335,12 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
                 return;
             }
             if (exitReason != ExitReason.PhaseExpired || originalBattle is not { Kind: RaidKind.Prey, PreyGuide: false }) return;
+            bool alreadyWaiting = context.Session.Selected?.Position is { Town: 59, Area: 2 };
             if (raidStart?.ReturnPreyWaiting(actor, view.Instance) is { } returned)
             {
                 returnCommitted = true;
-                await town.ReturnFromFormalDungeonAsync(context, returned, "prey_failed_waiting_return");
+                if (!alreadyWaiting)
+                    await town.ReturnFromFormalDungeonAsync(context, returned, "prey_failed_waiting_return");
                 log.Write("prey_phase_waiting_return", new { Connection = context.Id, view.Instance, view.Phase, State = "returned", Reason = "raid-failed" });
             }
         }

@@ -81,6 +81,8 @@ internal sealed class GameCommandRegistry(ItemCatalog? items = null)
         // 保留旧owner拒绝的优先级；等待门禁期间可能接管，取得后仍须复验。
         context.Owner.Execute(() => true);
         commands.TryGetValue(request.Opcode, out var command);
+        if (request.Opcode == (ushort)CmdPacketType.MOVE_MAP && context.Session.PartyDungeon is not null)
+            request = request with { MoveOrigin = context.Session.CapturePartyMoveOrigin() };
         CommandResult result = CommandResult.Unhandled;
         Func<Task>? after = null;
         using (var gates = await DispatchGateScope.EnterAsync(context, request, command?.SharedGate))

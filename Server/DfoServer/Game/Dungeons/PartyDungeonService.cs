@@ -145,10 +145,11 @@ internal sealed partial class PartyDungeonService(PartyService parties, IPartyDu
             !instance.Members.Contains(removed)) return new(19, [], []);
         var target = removed.Actor.Session;
         bool preserveRaidSquad = target.IsFormalRaidDungeon;
-        var travel = instance.Execute(_ => target.ReturnFromFormalDungeon());
+        bool leaveParty = !preserveRaidSquad && !(preserveSolo && party.Members.Length == 1);
+        var travel = instance.Execute(_ => target.ReturnFromFormalDungeon(leavingParty: leaveParty));
         if (travel is null) return new(19, [], []);
         // 提交完成后仍在命令门禁内移除名册，并释放剩余加载屏障。
-        var result = preserveRaidSquad || preserveSolo && party.Members.Length == 1 ? new PartyResult(0, []) : parties.Leave(target);
+        var result = leaveParty ? parties.Leave(target) : new PartyResult(0, []);
         if (!result.Accepted) throw new InvalidOperationException("副本回城提交后退队状态不一致");
         // 权限已按原队长和旧槽校验；只标注实际被踢者，不把回城或附带拆队解释为踢人。
         if (kickSlot is not null)

@@ -12,17 +12,15 @@ internal sealed partial class GameSession
         MatchesRaidCombatActor(raid.Actor) && HasCurrentRaid(raid.Actor) &&
         raid.Battle.AllowsFiendwarMerchant(raid.Actor, character.Position.Area);
 
-    internal Town.TownTravelReceipt? ReturnFiendwarLobby(RaidActor actor) => owner.Execute<Town.TownTravelReceipt?>(() =>
+    internal StreetArrival? ReturnFiendwarLobby(RaidActor actor, Guid? instance) => owner.Execute<StreetArrival?>(() =>
     {
-        if (!actor.IsCurrent || !ReferenceEquals(actor.Session, this) || HasCurrentRaid(actor) || raidCombat is not null ||
+        if (!actor.IsCurrent || !ReferenceEquals(actor.Session, this) || !HasCurrentRaid(actor) || raidCombat?.Battle.Instance != instance ||
             !CanChangeTownParty || ChannelEntry?.Type != 45 || Selected is not { Position.Town: 57, Position.Area: >= 2 } character)
             return null;
+        if (instance is null) return ReturnWaitingStreet();
         var target = towns.Spawn(new(57, 1, 0, 0), completed);
-        if (target is null) return null;
-        var saved = SaveTownPosition(character, target, character.Return);
-        if (saved is null) return null;
-        Selected = saved;
-        return new(saved, owner.Generation, SelectionEpoch);
+        if (target is null || repository is not IFiendwarRecoveryStore store) return null;
+        return SaveStreetArrival(() => store.SaveFiendwarDeparture(actor, instance.Value, character, target));
     });
 
     internal AntonRaidBattleChange? ReportFiendwarBoss(uint operation, uint value) => owner.Execute(() =>

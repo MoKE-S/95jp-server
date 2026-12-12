@@ -12,7 +12,7 @@ namespace DfoServer;
 
 internal static partial class FiendwarRecoveryTests
 {
-    static void RunDepartureFailure(string root, TcpTestResources resources)
+    internal static void RunDepartureFailure(string root, TcpTestResources resources)
     {
         Directory.CreateDirectory(root);
         string path = Path.Combine(root, "game.db");
@@ -38,6 +38,24 @@ internal static partial class FiendwarRecoveryTests
             var started = start.Start(actor, registry.Find(actor)!, definition);
             That(started.Error == 0, $"离线故障用例沿原Start取得实际Battle和持久身份：{started.Reason}");
             Guid oldInstance = started.Receipt!.Party.Started!.InstanceId;
+            var waiting = session.Selected!;
+            var originalParty = registry.Find(actor)!;
+            var originalSquad = parties.Current(session);
+            var originalBattle = session.CurrentRaidBattle(actor)!;
+            Sql("CREATE TRIGGER reject_lobby BEFORE UPDATE OF area ON characters BEGIN SELECT RAISE(ABORT,'fixture street failure'); END");
+            try
+            {
+                Reject<GameSession.StreetSaveFailed>(() => start.Leave(actor, actor.Character), "漩涡开战后返街位置失败明确上报");
+                That(ReferenceEquals(session.Selected, waiting), "返街失败不安装新角色快照");
+                That(repository.LoadCharacter(owner, 0).Position == waiting.Position, "返街失败保留数据库位置");
+                That(ReferenceEquals(registry.Find(actor), originalParty) && originalParty.Members.Single().TownPublication.IsCurrent &&
+                    ReferenceEquals(session.CurrentRaidBattle(actor), originalBattle) && originalBattle.Instance == oldInstance,
+                    "返街失败保留原攻坚成员及开战绑定");
+                That(ReferenceEquals(parties.Current(session), originalSquad), "漩涡开战不预建普通分队，返街失败不改变分队身份");
+                That(Query($"SELECT state FROM character_fiendwar_recovery WHERE instance_id='{oldInstance:N}'") is 0L,
+                    "返街位置提交失败时弃票一同回滚");
+            }
+            finally { Sql("DROP TRIGGER reject_lobby"); }
             That(start.Leave(actor, actor.Character) is not null &&
                 Query($"SELECT state FROM character_fiendwar_recovery WHERE instance_id='{oldInstance:N}'") is 2L,
                 "普通主动离团仍记录原实例放弃恢复，不受超时回调守卫影响");

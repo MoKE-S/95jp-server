@@ -6,9 +6,9 @@ internal sealed record PreyBoardingState(RaidActor Actor, AntonRaidBattle Battle
 
 internal sealed partial class GameSession
 {
-    // 准备倒数期间只允许原候战区登上甲板，不能据此进入左右待机区或正式副本。
-    bool HasPreyPreparationBoardingAccess => CapturePreyBoarding() is { Area: 2, Battle.PreyGuide: false } boarding &&
-        boarding.Battle.PreyPreparationPending(boarding.Battle.View);
+    // 仅放宽候战区到甲板的演出路线；甲板与两侧仍经实际地图门及名额检查。
+    bool HasPreyPreparationBoardingAccess => Selected?.Position is { Town: 59, Area: 2 } &&
+        CanChangeTownParty && formalDungeon is null && PartyDungeon is null && CanUsePreyDeck(allowPreparation: true);
 
     internal AntonRaidBattleChange? CompletePreyBoardingPreparation(Guid instance) => owner.Execute(() =>
     {
@@ -51,8 +51,7 @@ internal sealed partial class GameSession
             raidRegistry?.FindCurrent(this, SelectionEpoch) is not { Type: 3, Started: { } started } party ||
             party.Guide != raid.Battle.PreyGuide ||
             started.InstanceId != raid.Battle.Instance) return null;
-        if (position.Area is 4 or 5 && (!HasPreyTeamTownAccess ||
-            raid.Battle.View.State != AntonRaidBattleState.Fighting)) return null;
+        if (position.Area >= 3 && !CanUsePreyDeck(allowPreparation: true)) return null;
         long order = preyBoardingInstance == raid.Battle.Instance && preyBoardingEpoch == SelectionEpoch &&
             preyBoardingArea == position.Area ? preyBoardingOrder : 0;
         return new PreyBoardingState(raid.Actor, raid.Battle, position.Area, order);

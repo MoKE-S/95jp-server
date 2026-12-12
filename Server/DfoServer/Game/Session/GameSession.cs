@@ -59,7 +59,13 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
     public Character? Selected
     {
         get => Volatile.Read(ref selected);
-        private set { InvalidateNativeScenePublication(); InvalidateGuildHallWait(selected, value); TrackHiddenQuestArea(selected, value); Volatile.Write(ref selected, value); PublishAntonQuestBindings(); }
+        private set
+        {
+            if (streetArrival is not null && (selected?.Position.Town != value?.Position.Town || selected?.Position.Area != value?.Position.Area))
+                streetArrival = null;
+            InvalidateNativeScenePublication(); InvalidateGuildHallWait(selected, value); TrackHiddenQuestArea(selected, value);
+            Volatile.Write(ref selected, value); PublishAntonQuestBindings();
+        }
     }
     volatile bool ready;
     public bool Ready
@@ -76,6 +82,7 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
             InvalidateNativeScenePublication();
             if (phase != value)
             {
+                if (phase == SessionPhase.Town) streetArrival = null;
                 InvalidateHelperAssetSafety();
                 ResetGuildHallWaitClock(clearPublishedDeadline: true);
                 hiddenAreaEnteredAt = value == SessionPhase.Town ? HiddenQuestTimestamp() : null;

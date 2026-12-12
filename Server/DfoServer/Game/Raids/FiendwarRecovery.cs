@@ -39,6 +39,7 @@ internal sealed record FiendwarPaymentSnapshot(ImmutableArray<InventoryItem> Ite
 
 internal interface IFiendwarRecoveryStore
 {
+    Characters.Character SaveFiendwarDeparture(RaidActor actor, Guid instance, Characters.Character character, GameWorld.Towns.Location street);
     void RecordFiendwarDeparture(RaidActor actor, Guid instance, DateTimeOffset? rejoinUntil);
     bool ChangeFiendwarRejoin(RaidActor original, RaidActor replacement, Guid instance, DateTimeOffset now, bool undo = false);
 }

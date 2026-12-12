@@ -248,7 +248,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         session.SocialAccountDeleted = (name, guard) => sender.Post(0, (ushort)NotiPacketType.ACCOUNT_FRIEND_DELETE,
             SocialPackets.Name(name), "account_friend_deleted", guard);
         ushort socialCharacter = 0;
-        session.PartyNoticeArrived = notice => PartyProjection.Notice(context, notice);
+        session.PartyNoticeArrived = notice => PartyProjection.Notice(context, notice, projection);
         session.RaidNoticeArrived = (change, actor) => RaidProjection.Notice(context, change, actor, enableLukeRaidStart, projection);
         session.PreyWaitingLocationsArrived = (budget, prepare) => sender.PostPrepared(1, (ushort)CmdPacketType.REQUEST_RAID_INFO,
             budget, prepare, "prey_waiting_locations", () => session.Ready, allowShorter: true);

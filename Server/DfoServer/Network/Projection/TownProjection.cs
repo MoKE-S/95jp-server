@@ -639,6 +639,27 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         catch (InvalidOperationException) when (!recipient.Owner.IsCurrent) { }
     }
 
+    internal void RefreshPartyScope(GameConnectionContext context) => context.Owner.Execute(() =>
+    {
+        if (context.Session.CanChangeTownParty && context.Session.Selected is { Position: { Town: 67 or 124, Area: 2 } } character)
+            presence?.Refresh(context.Owner, context.Sender, character, broadcast: false, allowMissing: true,
+                scope: context.Session.CaptureRaidTownScope(character), sameAreaOnly: true);
+        return true;
+    });
+
+    internal void QueueStreetArrival(GameConnectionContext context, Game.Session.GameSession.StreetArrival receipt)
+    {
+        bool Current() => !context.Stop.IsCancellationRequested && context.Session.CanPublishStreet(receipt);
+        if (!context.Owner.IsCurrent) return;
+        context.Owner.Execute(() =>
+        {
+            if (!Current() || context.Session.Selected is not { } character) return false;
+            QueueRaidDeparture(context, character, Current);
+            QueueRaidArrival(context, character, Current);
+            return true;
+        });
+    }
+
     internal void QueueRaidDeparture(GameConnectionContext context, Character character, Func<bool> current)
     {
         using var publication = context.Sender.QueuePublication(current);

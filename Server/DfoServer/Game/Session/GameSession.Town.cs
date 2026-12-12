@@ -28,6 +28,37 @@ internal sealed partial class GameSession
 
     public bool Travel(AreaRequest request) => Travel(request, out _);
 
+    // 只在原 owner 内安装/核对。普通走动和换队不换区，离开再返回相同区域也不能复活旧回执。
+    internal sealed record StreetArrival(Accounts.AccountOwners.Lease Owner, ushort CharacterId, long Epoch);
+    internal sealed class StreetSaveFailed(Exception cause) : InvalidOperationException("返街位置未提交", cause);
+    StreetArrival? streetArrival;
+    internal bool CanPublishStreet(StreetArrival receipt) => ReferenceEquals(owner, receipt.Owner) && owner.IsCurrent &&
+        Ready && SelectionEpoch == receipt.Epoch && Selected?.Id == receipt.CharacterId && ReferenceEquals(streetArrival, receipt);
+
+    internal StreetArrival? ReturnWaitingStreet() => owner.Execute<StreetArrival?>(() =>
+    {
+        if (!CanChangeTownParty || Selected is not { } character) return null;
+        var pos = character.Position;
+        byte street = pos.Town == 32 ? (byte)3 : (byte)1;
+        var destination = towns.Spawn(new(pos.Town, street, 0, 0), completed);
+        return destination is null ? null : SaveStreetArrival(() => SaveTownPosition(character, destination, character.Return));
+    });
+
+    StreetArrival? SaveStreetArrival(Func<Characters.Character?> save)
+    {
+        Characters.Character? saved;
+        try { saved = save(); }
+        catch (Exception error) when (error is System.Data.Common.DbException or
+            InvalidOperationException { Message: "Character revision or owner changed" })
+        {
+            // 忙锁也交由本次命令拒绝，不在外层按可能已换人的槽位重放踢人。
+            throw new StreetSaveFailed(error);
+        }
+        if (saved is null) return null;
+        Selected = saved;
+        return streetArrival = new(owner, saved.Id, SelectionEpoch);
+    }
+
     public bool Travel(AreaRequest request, out TownTravelReceipt? receipt)
     {
         receipt = owner.Execute(() => CommitTravel(Phase == SessionPhase.Town && Selected is not null
@@ -68,8 +99,7 @@ internal sealed partial class GameSession
         }
         if (plan.Position is { Town: 59, Area: >= 2 and <= 5 } preyTarget &&
             (ChannelEntry?.Type != 50 || raidRegistry?.FindCurrent(this, SelectionEpoch) is not { Type: 3 } ||
-                preyTarget.Area >= 3 && !HasPreyTeamTownAccess &&
-                    !(preyTarget.Area == 3 && HasPreyPreparationBoardingAccess)))
+                preyTarget.Area >= 3 && !CanUsePreyDeck(allowPreparation: true)))
         {
             TravelReason = "prey-raid-required";
             return null;

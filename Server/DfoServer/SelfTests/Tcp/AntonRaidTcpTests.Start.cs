@@ -129,10 +129,14 @@ internal static partial class AntonRaidTcpTests
         That(fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY 1,2") == committedInventory &&
             fixture.Query("SELECT count(DISTINCT action_name) FROM inventory_audit_log WHERE action_name LIKE 'anton_raid_start:%'") is [[1L]],
             "多人选图返回不重复扣票，门票审计仍属于原开战实例");
-        // 132按原城镇规则保存安全返回点与revision；之后的退团断言从这次实际提交开始比较。
-        committed = fixture.Snapshot();
-
         var leaving = members[3]; ushort originalParty = U16(frames[3].Single(p => p.Opcode == 9).Body, 4);
+        // 665 只允许退团者保存一次返街位置；其他角色仍逐列比较。
+        var unchanged = string.Join(",", fixture.Query("SELECT name FROM pragma_table_info('characters') WHERE name NOT IN ('revision','area','x','y','direction') ORDER BY cid")
+            .Select(row => $"`{row[0]}`"));
+        string StableRows() => fixture.Snapshot("SELECT * FROM characters WHERE id<>$p0 ORDER BY id", leaving.Id) +
+            fixture.Snapshot($"SELECT {unchanged} FROM characters WHERE id=$p0", leaving.Id);
+        committed = StableRows();
+        var revision = (long)fixture.Query("SELECT revision FROM characters WHERE id=$p0 AND town=19 AND area=2", leaving.Id).Single()[0];
         leaving.Send(665, Build(w => w.Write(leaving.Id)));
         bool detached = false, left = false;
         for (int n = 0; n < 256 && !left; n++)
@@ -171,7 +175,9 @@ internal static partial class AntonRaidTcpTests
             "退出后原生成组12成功取得新Party编号和唯一真实成员slot0");
         That(created.Last() is { Kind: 0, Opcode: 26 }, "原生成组在原收包预算内完成host通知");
         Bytes(created.Last().Body, [0], "退出后新普通单人队正确安装host");
-        That(fixture.Snapshot() == committed && fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY 1,2") == committedInventory,
+        That(fixture.Query("SELECT town,area,revision FROM characters WHERE id=$p0", leaving.Id) is [[19L, 1L, long current]] && current == revision + 1,
+            "665退团者从19/2仅提交一次返街至19/1，重新普通成组不重复迁移");
+        That(StableRows() == committed && fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY 1,2") == committedInventory,
             "候战室退出与重新普通成组不冒充未知退款，不再修改已提交资产");
         return Task.CompletedTask;
     }

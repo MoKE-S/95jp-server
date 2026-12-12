@@ -17,6 +17,7 @@ internal sealed record PartyMember(SocialActor Actor, PublicCharacterSnapshot Id
 internal sealed record PartySnapshot(ushort Id, PartyMember[] Members, byte Leader, long Revision)
 {
     public SemaphoreSlim Commands { get; } = new(1, 1);
+    internal Raids.RaidTownLifetime TownIdentity { get; } = new();
     public PartySettings Settings { get; init; } = PartySettings.Default;
     public Guid? EvildomWarBattleId { get; init; }
     public Guid? FiendwarBattleId { get; init; }
@@ -32,6 +33,7 @@ internal sealed record PartyNotice(PartyNoticeKind Kind, PartyMember Recipient, 
 {
     public ImmutableArray<DungeonCardView?> CardEvent { get; init; }
     public PartyRemovalReason RemovalReason { get; init; }
+    internal GameSession.StreetArrival? TownReturn { get; init; }
     public PartyInviteDisplay? InviteDisplay { get; init; }
 }
 internal sealed record PartyResult(ushort Error, PartyNotice[] Notices)
@@ -105,6 +107,7 @@ internal sealed partial class PartyService
 
     void RemoveNativeParty(ushort id)
     {
+        if (parties.TryGetValue(id, out var party)) party.TownIdentity.Invalidate();
         nativeParties.TryGetValue(id, out var previous);
         Volatile.Write(ref nativeParties, nativeParties.Remove(id));
         if (previous is not null)
@@ -467,25 +470,45 @@ internal sealed partial class PartyService
             }
         });
     }
-    public PartyResult Leave(GameSession session, byte? kickSlot = null, bool blocked = false)
+    public PartyResult Leave(GameSession session, byte? kickSlot = null, bool blocked = false, bool leaveWaitingRoom = false,
+        PartyMember? expectedTarget = null)
     {
         if (blocked || Capture(session) is not { } member) return Reject(19);
-        return member.Actor.Execute(() =>
+        PartyMember? removed;
+        lock (gate)
         {
+            var party = Find(member);
+            if (party is null) return Reject(19);
+            var own = party.Members.Single(m => ReferenceEquals(m.Actor.Session, session));
+            if (kickSlot is not null && (party.Leader != own.Slot || kickSlot == own.Slot)) return Reject(4);
+            removed = kickSlot is { } slot ? party.Members.FirstOrDefault(m => m.Slot == slot) : own;
+            if (removed is null || expectedTarget is not null && !ReferenceEquals(removed, expectedTarget)) return Reject(19);
+        }
+        return kickSlot is not null && leaveWaitingRoom ? Pair(member, removed, Commit) : member.Actor.Execute(Commit);
+
+        PartyResult Commit()
+        {
+            PartySnapshot? party;
             lock (gate)
             {
                 if (!member.IsCurrent() || !session.CanChangeTownParty || session.StartedRaid is not null) return Reject(19);
-                var party = Find(member);
-                if (party is null) return Reject(19);
-                var own = party.Members.Single(m => ReferenceEquals(m.Actor.Session, session));
-                if (kickSlot is not null && (party.Leader != own.Slot || kickSlot == own.Slot)) return Reject(4);
-                var removed = kickSlot is { } slot ? party.Members.FirstOrDefault(m => m.Slot == slot) : own;
-                if (removed is null) return Reject(19);
-                return new PartyResult(0, Remove(party, [removed], kickSlot is not null ? removed : null));
+                party = Find(member);
+                if (party is null || !party.Members.Any(m => ReferenceEquals(m, removed))) return Reject(19);
+                if (kickSlot is not null && !party.Members.Any(m => m.Slot == party.Leader && ReferenceEquals(m.Actor.Session, session))) return Reject(4);
+                if (!leaveWaitingRoom || removed.Actor.Session.Selected?.Position is not { Town: 67 or 124, Area: 2 })
+                    return new(0, Remove(party, [removed], kickSlot is not null ? removed : null));
             }
-        });
+            // 双方 owner 固定资格，保存不占共享 gate。其他队员可退出，不能按槽位重选目标。
+            if (!removed.IsCurrent() || removed.Actor.Session.ReturnWaitingStreet() is not { } street) return Reject(19);
+            lock (gate)
+            {
+                if (!parties.TryGetValue(party.Id, out var latest) || !latest.Members.Any(m => ReferenceEquals(m, removed)))
+                    throw new InvalidOperationException("返街提交期间原队员资格变化");
+                return new(0, Remove(latest, [removed], kickSlot is not null ? removed : null, street));
+            }
+        }
     }
-    PartyNotice[] Remove(PartySnapshot party, PartyMember[] removed, PartyMember? kicked = null)
+    PartyNotice[] Remove(PartySnapshot party, PartyMember[] removed, PartyMember? kicked = null, GameSession.StreetArrival? street = null)
     {
         var remaining = party.Members.Except(removed).ToArray();
         bool boarding = party.PreyBattleId is not null && remaining.All(m =>
@@ -504,7 +527,8 @@ internal sealed partial class PartyService
             long membership = m.Actor.Session.AdvancePartyMembership();
             return new PartyNotice(PartyNoticeKind.Removed, m, Party: party,
                 Guard: () => m.Actor.IsCurrent() && m.Actor.Session.PartyMembershipVersion == membership && Absent(m))
-            { RemovalReason = ReferenceEquals(m, kicked) ? PartyRemovalReason.Kicked : PartyRemovalReason.None };
+            { RemovalReason = ReferenceEquals(m, kicked) ? PartyRemovalReason.Kicked : PartyRemovalReason.None,
+                TownReturn = street };
         }).ToList();
         if (remaining.Length == 0) RemoveNativeParty(party.Id);
         else

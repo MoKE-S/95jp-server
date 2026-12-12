@@ -124,6 +124,9 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
         if (next.Length == 0) CancelLoadingTimeout();
     }
     readonly HashSet<ushort> loaded = [];
+    // 只保留本 Run 最近一次完整独立过门的输入/输出代次，加载屏障释放即作废。
+    sealed record DoorPass(PartyMember Member, DungeonRunIdentity Source, DungeonRunIdentity Destination);
+    DoorPass[]? lastDoor;
     readonly HashSet<ushort> deaths = [];
     sealed class PendingDeath(ushort key, Func<GameSession, FormalDungeonDeathResult> observe,
         Func<GameSession, AntonRaidBattle.RaidDeathEligibility?>? captureRaidEligibility,
@@ -311,6 +314,7 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
     PartyDungeonNotice[] ReleaseLoading(PartyMember[] current)
     {
         if (current.Any(m => !loaded.Contains(m.Actor.Character.Id))) return [];
+        lastDoor = null;
         var notices = current.Select(m =>
         {
             bool rejoining = m.Actor.Session.HasAntonRejoinPresentation;
@@ -339,18 +343,34 @@ internal sealed partial class PartyDungeonInstance(Guid id, PartySnapshot party,
             !scene.Snapshot.LivingMonsters.SequenceEqual(leaderScene.Snapshot.LivingMonsters)) ||
             current.Any(member => !member.Actor.Session.CanMoveEvildomWarChallengeWithParty(x, y, kind))) return [];
         helperForced &= kind == 0 && current.Any(member => member.Slot == Leader && ReferenceEquals(member.Actor.Session, reporter));
+        var origins = kind == 0 && !helperForced && leaderScene.Entry.IndividualMapMovement &&
+            leaderScene.Snapshot.CurrentMap.Position != new DungeonPoint(x, y)
+            ? current.Select(m => m.Actor.Session.CapturePartyMoveOrigin()).ToArray() : null;
         if (reporter.MoveFormalDungeon(x, y, kind, helperForced) is not { } first) return [];
         var notices = current.Select(m => new PartyDungeonNotice(PartyDungeonNoticeKind.Move, m, current,
             ReferenceEquals(m.Actor.Session, reporter) ? first : m.Actor.Session.MoveFormalDungeon(x, y, kind, helperForced) ??
                 throw new InvalidOperationException("共享房间推进的角色投影不一致"))).ToArray();
         if (!first.NavigationReplay)
         {
+            lastDoor = origins is not null && origins.All(o => o?.InstanceId == Id) &&
+                notices.All(n => n.Scene is { Snapshot.Phase: SinglePlayerDungeonPhase.Loading, ScriptedReturnId: var script } && script == Guid.Empty)
+                ? notices.Select((n, i) => new DoorPass(n.Recipient, origins[i]!, n.Scene!.Snapshot.Identity)).ToArray() : null;
             loaded.Clear();
             CancelLoadingTimeout();
             SetStoryRoom(null);
         }
         return notices;
     });
+
+    internal bool IsLateDoor(GameSession reporter, DungeonRunIdentity origin, byte x, byte y) => TryExecute(current =>
+    {
+        if (lastDoor is not { } pass || origin.InstanceId != Id || current.Length != pass.Length ||
+            !pass.Any(p => ReferenceEquals(p.Member.Actor.Session, reporter) && (p.Source == origin || p.Destination == origin))) return false;
+        return pass.All(p => current.Any(m => ReferenceEquals(m, p.Member)) && p.Destination.InstanceId == Id &&
+            p.Member.Actor.Session.CurrentFormalDungeonScene() is { Entry.IndividualMapMovement: true,
+                Snapshot.Phase: SinglePlayerDungeonPhase.Loading } scene && scene.Snapshot.Identity == p.Destination &&
+            scene.Snapshot.CurrentMap.Position == new DungeonPoint(x, y));
+    }, false);
 
     public bool OperateRidable(GameSession reporter, byte operation, uint resource, byte x, byte y) => Execute(current =>
     {

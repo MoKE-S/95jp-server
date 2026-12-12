@@ -74,9 +74,18 @@ internal sealed partial class GameSession
         // 文字消息只依赖频道及角色身份，不把加载、结算或场景切换当作禁言条件。
         bool Current() => owner.IsCurrent && SelectionEpoch == epoch && Selected?.Id == character.Id &&
             (ChannelEntry?.Identity ?? default) == channel;
+        var scope = ChatTownScope(character);
+        var scene = ChatSceneOf(character);
+        // 收件人的写泵不能再取发件人的账号锁；只读原成员的单向资格和位置。
+        bool NormalCurrent() => Current() && scope.IsCurrent && Selected is { } latest &&
+            latest.Position.Town == character.Position.Town && latest.Position.Area == character.Position.Area &&
+            (scope.Scene == default || Phase is SessionPhase.Town or SessionPhase.MapSelect);
         return new ChatOrigin(character.Id, character.Name, character.Guild is { } guild ? (long)guild.Id : null,
-            ChatSceneOf(character)) { AdventureName = includeAdventureName ? ReadAdventureName() : "", IsCurrent = Current };
+            scene with { TownScope = scope.Scene }) { AdventureName = includeAdventureName ? ReadAdventureName() : "", IsCurrent = Current, NormalCurrent = NormalCurrent };
     });
+
+    Raids.RaidTownScope ChatTownScope(Character character) => Ready && Phase is SessionPhase.Town or SessionPhase.MapSelect
+        ? CaptureRaidTownScope(character) : Raids.RaidTownScope.Public;
 
     ChatScene ChatSceneOf(Character character)
     {
@@ -105,6 +114,8 @@ internal sealed partial class GameSession
             {
                 if (!Ready || Selected is not { } character)
                     return null;
+                var scope = notice.Kind == ChatKind.Normal ? ChatTownScope(character) : Raids.RaidTownScope.Public;
+                ChatScene Scene(Character row) => ChatSceneOf(row) with { TownScope = scope.Scene };
                 if (notice.Megaphone is { } megaphone)
                 {
                     long epoch = SelectionEpoch;
@@ -123,7 +134,7 @@ internal sealed partial class GameSession
                         if (notice.Origin is not { } origin || Selected is not { } current) return notice.Origin is null;
                         return notice.Kind switch
                         {
-                            ChatKind.Normal => ChatSceneOf(current) == origin.Scene,
+                            ChatKind.Normal => scope.IsCurrent && Scene(current) == origin.Scene,
                             ChatKind.Guild => current.Guild?.Id == origin.GuildId &&
                                 (ChannelEntry?.Identity ?? default).ServerIndex == origin.Scene.Channel.ServerIndex,
                             ChatKind.Whisper => (ChannelEntry?.Identity ?? default).ServerIndex == origin.Scene.Channel.ServerIndex,
@@ -134,7 +145,7 @@ internal sealed partial class GameSession
                         ScopeCurrent() && (notice.Guard?.Invoke() ?? true) };
                 }
                 return filter(new ChatRecipient(owner.Account, character.Id,
-                    character.Guild is { } guild ? (long)guild.Id : null, ChatSceneOf(character))) ? ChatNoticeArrived : null;
+                    character.Guild is { } guild ? (long)guild.Id : null, Scene(character))) ? ChatNoticeArrived : null;
             });
         }
         catch (InvalidOperationException) when (!owner.IsCurrent)

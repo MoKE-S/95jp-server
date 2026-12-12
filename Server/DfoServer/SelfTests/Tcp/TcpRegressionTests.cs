@@ -240,6 +240,8 @@ internal static class TcpRegressionTests
         ("packet-http", PacketCaptureTcpTests.RunHttpAsync),
         ("town", TownProtocolTcpTests.RunAsync),
         ("raid-npc-travel", RaidChannelLandingTcpTests.RunNpcTravelAsync),
+        ("raid-scene-isolation", RaidChannelLandingTcpTests.RunSceneIsolationAsync),
+        ("raid-street-publication", RaidChannelLandingTcpTests.RunStreetPublicationAsync),
         ("party-dungeon", PartyDungeonTcpTests.RunAsync),
         ("party-relay-auto-wire", PartyDungeonTcpTests.RunAutoRelayAsync),
         ("party-relay-auto", (_, _, _) => PartyUdpRelayTests.RunAutoAsync()),

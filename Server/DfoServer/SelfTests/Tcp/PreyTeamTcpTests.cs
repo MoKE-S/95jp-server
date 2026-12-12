@@ -241,6 +241,19 @@ internal static partial class PreyTeamTcpTests
                 foreach (var rows in prepared)
                     That(rows.All(row => row is not { Kind: 0, Opcode: 587, Body: [2, 0] }),
                         "登船到达不提前发送作战开始，仍保留资源15秒中的十秒圣地准备");
+                if (sideCapacity)
+                {
+                    foreach (byte side in new byte[] { 4, 5 })
+                    {
+                        Cross(fixture, peers[0], resources.Towns, side);
+                        var second = Cross(fixture, peers[1], resources.Towns, side);
+                        That(second.Any(row => row is { Kind: 0, Opcode: 9 }) && second.All(row => row.Opcode is not (28 or 29)) &&
+                            ReadDisplayedState(peers[1], key) == 1, "准备期甲板两侧允许实际成队，不提前进图或转作战态");
+                        Cross(fixture, peers[1], resources.Towns, 3);
+                        Cross(fixture, peers[0], resources.Towns, 3);
+                        foreach (var member in peers) Read(member, "preparation back on deck");
+                    }
+                }
                 int waited = checked((int)((clock.GetTimestamp() - startStamp) / clock.TimestampFrequency));
                 if (waited < delay) clock.Advance(delay - waited);
                 for (int index = 0; index < peers.Count; index++)

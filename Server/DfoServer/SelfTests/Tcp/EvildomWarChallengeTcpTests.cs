@@ -263,11 +263,14 @@ internal static class EvildomWarChallengeTcpTests
                             "任一真实成员按已证ACT目标令全部真实成员进入首次封印房");
                         var sealMap = sealing[0].Single(packet => packet is { Kind: 0, Opcode: 29 }).Body;
                         That(Enumerable.Range(0, sealMap[18]).Any(index => U32(sealMap, 19 + index * 22 + 8) == 407000558) &&
-                            sealing.All(rows => rows.Single(packet => packet is { Kind: 0, Opcode: 29 }).Body.SequenceEqual(sealMap)),
+                            sealing.Select((rows, slot) => rows.Single(packet => packet is { Kind: 0, Opcode: 29 }).Body
+                                .SequenceEqual([.. sealMap[..^1], peers.Count == 1 ? byte.MaxValue : (byte)slot])).All(equal => equal),
                             "实际成员共用原407000558封印演员计划，不建立个人实例");
                         visited.Add(new(12, 1));
                         leader.Send(45, warp);
-                        That(All().All(rows => !rows.Any(packet => packet is { Kind: 0, Opcode: 29 })) && fixture.Snapshot() == fighting,
+                        var replay = All();
+                        That(replay[0].Any(p => p is { Kind: 1, Opcode: 45, Body: [1] }) &&
+                            replay.All(rows => !rows.Any(packet => packet is { Kind: 0, Opcode: 29 })) && fixture.Snapshot() == fighting,
                             "封印加载屏障内迟到的其他玩家同目标请求不重建地图或提前发奖");
                         foreach (var peer in peers) { peer.Send(37, new byte[8]); All(peer); }
                         int sealAt = Enumerable.Range(0, sealMap[18]).Select(index => 19 + index * 22)
@@ -356,6 +359,26 @@ internal static class EvildomWarChallengeTcpTests
                     }
                     peers[x % peers.Count].Send(45, move);
                     var moved = All(peers[x % peers.Count]);
+                    if (x == 0 && peers.Count > 1)
+                    {
+                        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+                        var host = typeof(TcpTestFixture).GetField("runtimeHost", flags)!.GetValue(fixture)!;
+                        var protocol = host.GetType().GetFields(flags).Select(f => f.GetValue(host)).OfType<Network.Protocol.GameProtocolHandler>().Single();
+                        var online = protocol.GetType().GetFields(flags).Select(f => f.GetValue(protocol)).OfType<Game.Session.OnlineSessionDirectory>().Single();
+                        var reporter = online.FindReadyCharacter(peers[1].Id)!;
+                        var origin = reporter.CapturePartyMoveOrigin()!;
+                        var run = reporter.PartyDungeon!;
+                        That(run.IsLateDoor(reporter, origin, move[0], move[1]) &&
+                            !run.IsLateDoor(reporter, origin with { InstanceId = Guid.NewGuid() }, move[0], move[1]) &&
+                            !run.IsLateDoor(reporter, origin with { Epoch = origin.Epoch + 1 }, move[0], move[1]),
+                            "同一坐标只有当次Run及过门代次能命中回执");
+                        peers[1].Send(45, move);
+                        var late = All(peers[1]);
+                        That(late[1].Any(p => p is { Kind: 1, Opcode: 45, Body: [1] }) &&
+                            late.All(rows => rows.All(p => p is not { Kind: 0, Opcode: 29 })), "同一次过门迟到只确认，不重发地图");
+                        peers[1].Send(45, new byte[100]);
+                        That(All(peers[1])[1].Any(p => p is { Kind: 1, Opcode: 45, Body: [0, 19, 0] }), "Loading 中其他门仍拒绝");
+                    }
                     That(moved.All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 29 })),
                         "真实队员触发原Greed邻接，全队共用同一新地图");
                     map = moved[0].Single(packet => packet is { Kind: 0, Opcode: 29 }).Body;
@@ -367,10 +390,17 @@ internal static class EvildomWarChallengeTcpTests
                 That(All().All(rows => !rows.Any(packet => packet is { Kind: 0, Opcode: 38 or 1673 })) && fixture.Snapshot() == killed,
                     "重复英雄末怪不重复死亡、成长或发普通困难战役奖励");
                 var report = DungeonSettlementProtocolTests.Report(peers.Select(peer => (peer.Id, (byte)99)).ToArray());
+                foreach (var member in peers.Skip(1))
+                {
+                    member.Send(46, report);
+                    That(All(member).All(rows => rows.All(p => p is not { Kind: 0, Opcode: 34 or 35 })),
+                        "多人结算等待全员报告，不提前发牌");
+                }
+                leader.Send(46, report);
+                var released = All(leader);
                 foreach (var peer in peers)
                 {
-                    peer.Send(46, report);
-                    var settled = All(peer)[peers.IndexOf(peer)];
+                    var settled = released[peers.IndexOf(peer)];
                     That(settled.Count(packet => packet is { Kind: 0, Opcode: 34 }) == 1,
                         "每位真实成员由46提交自己唯一正式结算");
                     That(settled.Any(packet => packet is { Kind: 0, Opcode: 35 }),
@@ -380,8 +410,10 @@ internal static class EvildomWarChallengeTcpTests
                         "英雄翻牌只预载零金币首槽及PVF唯一装饰，不附加护石符文或碎片");
                     string committed = Assets();
                     peer.Send(46, report);
-                    That(All(peer)[peers.IndexOf(peer)].Any(packet => packet is { Kind: 0, Opcode: 34 }) && Assets() == committed,
-                        "英雄原46报告重放仅回显结果，不重复写入资产");
+                    var repeated = All(peer);
+                    That((count == 1 ? repeated[0].Any(packet => packet is { Kind: 0, Opcode: 34 }) :
+                        repeated.All(rows => rows.All(p => p is not { Kind: 0, Opcode: 34 or 35 }))) && Assets() == committed,
+                        "英雄原46单人回显、多人不重复初始化，均不重复写入资产");
                     That(fixture.Query("SELECT used FROM character_fatigue WHERE character_id=$p0", peer.Id) is [[0L]] &&
                         fixture.Query("SELECT count(*) FROM character_evildom_war_rewards WHERE character_id=$p0", peer.Id) is [[0L]],
                         "英雄结算保持无疲劳，不混普通三模式战役专用奖励账本");

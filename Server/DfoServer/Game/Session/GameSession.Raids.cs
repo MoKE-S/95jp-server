@@ -24,10 +24,30 @@ internal sealed partial class GameSession
         if (!Ready || !ReferenceEquals(Selected, character))
             throw new InvalidOperationException("城镇攻坚身份不属于当前角色快照");
         var position = character.Position;
-        if (position.Town != 57 || position.Area is 0 or 1 or 33) return RaidTownScope.Public;
+        if (position.Area is 0 or 1 or 33) return RaidTownScope.Public;
+        int type = (position.Town, position.Area) switch
+        {
+            (19, 2) => 0, (32, 4) => 1, (57, _) => 2, (59, >= 2 and <= 5) => 3,
+            (67 or 124, 2) => 4, _ => -1
+        };
+        if (type < 0) return RaidTownScope.Public;
         var actor = new RaidActor(this, owner, SelectionEpoch, character.Id, character.Name, ChannelEntry?.Identity ?? default);
         RaidTownScope Isolated() => new(new(IsolatedOwner: owner, Epoch: SelectionEpoch), actor);
+        if (type == 4)
+        {
+            long membership = PartyMembershipVersion;
+            var team = CurrentParty?.Invoke();
+            return team is not null && team.Members.Any(m => ReferenceEquals(m.Actor.Session, this) &&
+                m.Actor.Epoch == SelectionEpoch && m.Actor.Character.Id == character.Id && m.IsCurrent())
+                ? new RaidTownScope(new(team.TownIdentity), actor) { PartyMembership = membership } : Isolated();
+        }
         var party = raidRegistry?.FindCurrent(this, SelectionEpoch);
+        if (type != 2)
+        {
+            if (party?.Type != type) return Isolated();
+            var seat = party.Members.Single(m => ReferenceEquals(m.Actor.Session, this) && m.Actor.Epoch == SelectionEpoch);
+            return new RaidTownScope(new(party.TownIdentity), seat.Actor, seat.TownPublication);
+        }
         if (party is not { Type: 2, Guide: false })
             return position.Area == 2 ? Isolated() : RaidTownScope.Public;
         var member = party.Members.Single(m => ReferenceEquals(m.Actor.Session, this) && m.Actor.Epoch == SelectionEpoch);

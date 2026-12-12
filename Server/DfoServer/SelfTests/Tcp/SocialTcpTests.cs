@@ -340,6 +340,8 @@ internal static class SocialTcpTests
         alpha.Send(2, Convert.FromHexString("051A19ACF81A19ACF80075000200000C000000303065303163356130343163"));
         beta.Send(2, Convert.FromHexString("051A19ACF81A19ACF80075000200000C000000303065303163356130343163"));
         DrainFriendActors(alpha); DrainFriendActors(beta);
+        // beta 的 CMD2 可能晚于 alpha 的首个屏障；等双方提交后再收完投给 alpha 的好友端点。
+        DrainFriendActors(alpha);
         var repository = new CharacterRepository(fixture.Database);
         var owners = new AccountOwners();
         using var sourceOwner = owners.Acquire("sociala", () => { });

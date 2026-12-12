@@ -104,9 +104,22 @@ internal sealed class AntonRaidStart(RaidRegistry registry, PartyService parties
         return result.Receipt;
     }
 
-    public RaidChange? Leave(RaidActor actor, ushort target, Guid? expiredAntonInstance = null)
+    public RaidChange? Leave(RaidActor actor, ushort target, Guid? expiredAntonInstance = null, RaidMember? expectedMember = null)
     {
-        var result = actor.Owner.Execute<(RaidChange? Change, PartyNotice[] Notices, AntonRaidBattle? Battle, AntonRaidBattleView? BeforeBattle)>(() =>
+        var member = expectedMember ?? registry.Find(actor)?.Members.FirstOrDefault(m => m.Actor.Character == target);
+        if (member is null || member.Actor.Character != target) return null;
+        (RaidChange? Change, PartyNotice[] Notices, AntonRaidBattle? Battle, AntonRaidBattleView? BeforeBattle) result;
+        if (target == actor.Character) result = actor.Owner.Execute(Commit);
+        else
+        {
+            try { result = AccountOwners.Lease.ExecuteTogether(actor.Owner, member.Actor.Owner, Commit); }
+            catch (InvalidOperationException) when (!actor.Owner.IsCurrent || !member.Actor.Owner.IsCurrent) { return null; }
+        }
+        if (result.Notices.Length != 0) parties.Publish(result.Notices);
+        if (result.Battle is { Kind: RaidKind.Luke } battle && !ReferenceEquals(battle.View, result.BeforeBattle)) battle.Publish(battle.View);
+        return result.Change;
+
+        (RaidChange? Change, PartyNotice[] Notices, AntonRaidBattle? Battle, AntonRaidBattleView? BeforeBattle) Commit()
         {
             var departingBattle = actor.Session.CurrentRaidBattle(actor);
             var beforeBattle = departingBattle?.View;
@@ -115,52 +128,33 @@ internal sealed class AntonRaidStart(RaidRegistry registry, PartyService parties
             if (expiredAntonInstance is { } expected && (!actor.IsCurrent || departingBattle is not { Kind: RaidKind.Anton or RaidKind.Fiendwar, View.PhaseExpired: true } ||
                 departingBattle.Instance != expected || before?.Started?.InstanceId != expected))
                 return (null, [], departingBattle, beforeBattle);
-            Game.Town.TownTravelReceipt? townReturn = null;
-            if (target == actor.Character && actor.CanManage && before is { Type: 3 } &&
-                actor.Session.Selected?.Position is { Town: 59 } pos &&
-                (before.Guide ? pos.Area is >= 3 and <= 5 : pos.Area is >= 2 and <= 5))
+            // 原成员和发起者的 owner 固定身份。先验权限，再在目录锁外提交位置。
+            if (!actor.CanManage || !member.Actor.IsCurrent || before is null ||
+                !before.Members.Any(m => ReferenceEquals(m.TownPublication, member.TownPublication)) ||
+                target != actor.Character && (before.Leader != actor.Character || before.Started is not null))
+                return (null, [], departingBattle, beforeBattle);
+            Game.Session.GameSession.StreetArrival? townReturn = null;
+            var leaving = member.Actor.Session;
+            if (leaving.Selected is { } character && ChannelAreaLanding.IsRaidInstanceArea(character.Position))
             {
-                townReturn = actor.Session.ReturnPreyLobby(actor, before);
+                townReturn = before.Type switch
+                {
+                    3 => leaving.ReturnPreyLobby(member.Actor, before),
+                    2 => leaving.ReturnFiendwarLobby(member.Actor, before.Started?.InstanceId),
+                    _ => leaving.ReturnWaitingStreet()
+                };
                 if (townReturn is null) return (null, [], departingBattle, beforeBattle);
             }
-            if (target == actor.Character && actor.CanManage && departingBattle is { Kind: RaidKind.Fiendwar } &&
-                registry.Find(actor)?.Started?.InstanceId == departingBattle.Instance)
+            else if (target == actor.Character && departingBattle is { Kind: RaidKind.Fiendwar } &&
+                before.Started?.InstanceId == departingBattle.Instance)
                 actor.Session.RecordFiendwarDeparture(actor, departingBattle, disconnected: false);
-            var change = registry.Leave(actor, target);
+            var change = registry.Leave(actor, target, member.TownPublication);
             if (change is not null && townReturn is not null) change = change with { TownReturn = townReturn };
             if (change is { Before.Started: { } started, Removed: { } departed })
                 departed.Session.DetachRaidCombatStart(departed, started.InstanceId);
             PartyNotice[] notices = change?.Before.Started is not null && change.Removed is { } removed
                 ? parties.DetachNotices(removed.Session) : [];
             return (Change: change, Notices: notices, Battle: departingBattle, BeforeBattle: beforeBattle);
-        });
-        if (result.Notices.Length != 0) parties.Publish(result.Notices);
-        if (result.Battle is { Kind: RaidKind.Luke } battle && !ReferenceEquals(battle.View, result.BeforeBattle)) battle.Publish(battle.View);
-        return result.Change is { Before.Type: 2, Removed: { } removedActor } change
-            ? change with { TownReturn = TryReturnFiendwarLobby(actor, removedActor) } : result.Change;
-    }
-
-    static Game.Town.TownTravelReceipt? TryReturnFiendwarLobby(RaidActor caller, RaidActor removed)
-    {
-        bool self = ReferenceEquals(removed.Session, caller.Session);
-        bool acquired = false;
-        if (!self)
-        {
-            acquired = removed.Session.CommandGate.Wait(50);
-            if (!acquired) return null;
-        }
-        try
-        {
-            return removed.Session.ReturnFiendwarLobby(removed);
-        }
-        catch (Exception error) when (error is System.Data.Common.DbException ||
-            (error is InvalidOperationException && !removed.IsCurrent))
-        {
-            return null;
-        }
-        finally
-        {
-            if (acquired) removed.Session.CommandGate.Release();
         }
     }
 

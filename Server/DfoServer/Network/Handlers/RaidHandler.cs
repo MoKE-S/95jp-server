@@ -491,7 +491,26 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
     {
         if (request.Body.Length != 2 || Actor(context) is not { } actor) return CommandResult.Unhandled;
         ushort target = System.Buffers.Binary.BinaryPrimitives.ReadUInt16LittleEndian(request.Body);
-        var change = start is null ? registry.Leave(actor, target) : start.Leave(actor, target);
+        var kicked = target == actor.Character ? null : registry.Find(actor)?.Members.FirstOrDefault(m => m.Actor.Character == target);
+        if (target != actor.Character && kicked is null) return CommandResult.Unhandled;
+        if (kicked is not null && !kicked.Actor.Session.CommandGate.Wait(0)) return CommandResult.Handled;
+        try
+        {
+            if (kicked is not null && !kicked.TownPublication.IsCurrent) return CommandResult.Handled;
+            return await LeaveCurrentAsync(context, actor, target, kicked);
+        }
+        finally { kicked?.Actor.Session.CommandGate.Release(); }
+    }
+
+    async Task<CommandResult> LeaveCurrentAsync(GameConnectionContext context, RaidActor actor, ushort target, RaidMember? kicked)
+    {
+        RaidChange? change;
+        try { change = start is null ? registry.Leave(actor, target, kicked?.TownPublication) : start.Leave(actor, target, expectedMember: kicked); }
+        catch (GameSession.StreetSaveFailed error)
+        {
+            log.Write("raid_street_save_failed", new { Connection = context.Id, Target = target, Error = error.InnerException?.GetType().Name });
+            return CommandResult.Handled;
+        }
         log.Write("raid_leave_request", new { Connection = context.Id, Target = target, Self = actor.Character, Accepted = change is not null,
             Key = change?.Before.Key.ToString("X8"), Leader = change?.After?.Leader, Revision = change?.After?.Revision });
         if (change is null) return CommandResult.Unhandled;

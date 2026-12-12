@@ -98,7 +98,8 @@ internal sealed record ChatHyperlink(ChatSend Request, byte[] Text, byte[] Recor
 /// <paramref name="Instance"/> 只在副本/选图/结算阶段使用，取本角色副本实例的 <c>InstanceId</c>：
 /// 两个角色坐标相同但分属不同副本实例时不得互相收到普通聊天。城镇阶段为 <see cref="Guid.Empty"/>。
 /// </summary>
-internal readonly record struct ChatScene(ChannelIdentity Channel, byte Town, byte Area, string Map, string? RoomAccount, Guid Instance);
+internal readonly record struct ChatScene(ChannelIdentity Channel, byte Town, byte Area, string Map, string? RoomAccount, Guid Instance,
+    Raids.RaidTownScene TownScope = default);
 
 /// <summary>
 /// 发送者快照：在 <see cref="Game.Session.GameSession"/> 的账号锁内取得，供锁外的投递选择使用。
@@ -109,6 +110,7 @@ internal sealed record ChatOrigin(ushort CharacterId, string Name, long? GuildId
     public byte ChannelNumber => Scene.Channel.Number;
     public string AdventureName { get; init; } = "";
     public Func<bool>? IsCurrent { get; init; }
+    public Func<bool>? NormalCurrent { get; init; }
 }
 
 /// <summary>接收者快照：同样在目标会话的账号锁内取得，<see cref="Account"/> 用于公会成员表与实际在线会话对齐。</summary>

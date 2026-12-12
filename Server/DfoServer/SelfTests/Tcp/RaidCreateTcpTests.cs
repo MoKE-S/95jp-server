@@ -40,10 +40,12 @@ internal static class RaidCreateTcpTests
             peer.Send(666, []);
             peer.Expect(1, 666, [0, 0x13, 0]);
             // 此角色没有队伍，芮兹开战与重复请求都必须拒绝，不能伪造成功。
-            peer.Send(1652, []);
-            peer.Expect(1, 1652, [0, 0, 0]);
-            peer.Send(1652, []);
-            peer.Expect(1, 1652, [0, 0, 0]);
+            for (int attempt = 0; attempt < 2; attempt++)
+            {
+                peer.Send(1652, []);
+                peer.Expect(1, 1652, [0, 0, 0]);
+                peer.Expect(0, 1709, Network.Builders.ServerNoticePackets.Build("魔界大战", "请由队长发起挑战。"));
+            }
             peer.Barrier();
             That(fixture.Snapshot() == saved, "evildom 664/1361/667/666 与无队1652拒绝均不写库");
         }

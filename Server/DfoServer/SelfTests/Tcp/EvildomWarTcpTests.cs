@@ -199,6 +199,10 @@ internal static class EvildomWarTcpTests
                     fixture.Snapshot() == assets, "1652资格拒绝或冻结战役，首次进图前不提前扣费: " + scenario);
                 if (!accepted)
                 {
+                    var tip = started[peers.IndexOf(requester)].Single(p => p is { Kind: 0, Opcode: 1709 });
+                    if (scenario is "fatigue" or "daily" or "weekly")
+                        Bytes(tip.Body, DfoServer.Network.Builders.ServerNoticePackets.Build("魔界大战", scenario == "fatigue"
+                            ? "有队员的疲劳值不足。" : "有队员的每日或每周入场次数已用尽。"), "1652按实际拒绝原因提示");
                     That(started.All(rows => !rows.Any(packet => packet.Opcode is 1671 or 28 or 29)), "拒绝不发布战斗状态或进图成功");
                     continue;
                 }

@@ -2035,9 +2035,9 @@ internal sealed partial class GameSession
         { PreviousQuests = previousQuests };
     });
 
-    public TownTravelReceipt? ReturnFromFormalDungeon() => ReturnFromFormalDungeonCore(false);
+    public TownTravelReceipt? ReturnFromFormalDungeon(bool leavingParty = false) => ReturnFromFormalDungeonCore(false, leavingParty);
 
-    TownTravelReceipt? ReturnFromFormalDungeonCore(bool clearedHell) => owner.Execute(() =>
+    TownTravelReceipt? ReturnFromFormalDungeonCore(bool clearedHell, bool leavingParty = false) => owner.Execute(() =>
     {
         if ((!CanMutatePartyDungeon && !(AntonRejoinPresentationPending && PartyDungeon is { IsExecuting: true })) ||
             !CheckState(UserStateRequirement.DungeonContext) || Selected is null || formalDungeon is not { } dungeon || dungeon.Ground.HasPendingOperation || HasPendingFormalCard || pendingQuestCompletion is not null || dungeon.HasPendingFatigue || HasPendingQuestScene) return null;
@@ -2059,6 +2059,11 @@ internal sealed partial class GameSession
             after = ConsumableStatePolicy.CrossBoundary(after, ConsumableMaintenance.Town, retreatAt.ToUnixTimeMilliseconds());
             if ((fiendwarReturn is null ? RaidDungeonExitPosition(dungeon, Selected) :
                 FiendwarReturnPosition(fiendwarReturn.Destination)) is not { } back) return null;
+            if (leavingParty && back is { Town: 67 or 124, Area: 2 })
+            {
+                if (towns.Spawn(new(back.Town, 1, 0, 0), completed) is not { } street) return null;
+                back = street;
+            }
             if (dungeon.Run.TagEvildomAdmission is not null && repository is DfoServer.Game.TagEvildom.ITagEvildomConfigurationStore tagStore)
                 Selected = tagStore.CommitTagEvildomReturn(owner, Selected, dungeon.Run.Snapshot.Identity.InstanceId,
                     back, Selected.Return, after == before ? null : new InventoryPlan(before, after, "dungeon_retreat_stamina", new(Selected)),

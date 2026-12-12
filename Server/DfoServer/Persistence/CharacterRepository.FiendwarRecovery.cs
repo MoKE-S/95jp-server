@@ -35,7 +35,25 @@ internal sealed partial class CharacterRepository : IFiendwarRecoveryStore
     public void RecordFiendwarDeparture(RaidActor actor, Guid instance, DateTimeOffset? rejoinUntil)
     {
         using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.RecordFiendwarDeparture");
-        using var tx = write.Transaction; using var command = db.CreateCommand(); command.Transaction = tx;
+        using var tx = write.Transaction;
+        RecordFiendwarDeparture(db, tx, actor, instance, rejoinUntil);
+        tx.Commit();
+    }
+
+    public Game.Characters.Character SaveFiendwarDeparture(RaidActor actor, Guid instance, Game.Characters.Character character,
+        GameWorld.Towns.Location street)
+    {
+        using var db = database.Open(); using var write = database.BeginWrite(db, "CharacterRepository.SaveFiendwarDeparture");
+        using var tx = write.Transaction;
+        RecordFiendwarDeparture(db, tx, actor, instance, null);
+        var saved = SaveInTransaction(db, tx, actor.Owner, character, street, character.Return, null);
+        tx.Commit();
+        return saved;
+    }
+
+    static void RecordFiendwarDeparture(DbConnection db, DbTransaction tx, RaidActor actor, Guid instance, DateTimeOffset? rejoinUntil)
+    {
+        using var command = db.CreateCommand(); command.Transaction = tx;
         AddFiendwarIdentity(command, actor, instance);
         GuildBind(command, "@state", rejoinUntil is null ? 2 : 1);
         GuildBind(command, "@until", rejoinUntil?.ToUnixTimeSeconds() ?? 0);
@@ -45,7 +63,7 @@ internal sealed partial class CharacterRepository : IFiendwarRecoveryStore
               AND EXISTS(SELECT 1 FROM character_raid_runs r WHERE r.character_id=@id AND r.instance_id=@instance
                 AND r.account=@account AND r.raid_type=2 AND r.state=0 AND r.phase0_event IS NULL AND r.clear_week IS NULL)
             """;
-        command.ExecuteNonQuery(); tx.Commit();
+        command.ExecuteNonQuery();
     }
 
     public bool ChangeFiendwarRejoin(RaidActor original, RaidActor replacement, Guid instance, DateTimeOffset now, bool undo = false)

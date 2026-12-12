@@ -173,7 +173,8 @@ internal sealed partial class AntonRaidBattle
             Instance == instance && current.Phase == phase &&
             !current.ClockFaulted && actor.IsCurrent && members.ContainsKey(actor) &&
             (pendingTransition is { State: AntonRaidBattleState.Reward } terminal && terminal.Phase == phase ||
-                current.State == AntonRaidBattleState.Reward) &&
+                current.State == AntonRaidBattleState.Reward || Kind == RaidKind.Prey && !PreyGuide &&
+                phase + 1 == PhaseCount && current.State == AntonRaidBattleState.Completed) &&
             lukePhaseCommits.ContainsKey(phase) &&
             // 阶段资格时钟也会发布终结view；所有原通关事件先入全团FIFO再允许退场。
             !dungeonRuns.Values.Any(run => run.Phase == phase && run.LukeClear is { Published: false });

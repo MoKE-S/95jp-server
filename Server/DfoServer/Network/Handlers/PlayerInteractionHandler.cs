@@ -208,7 +208,20 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
             }
             return CommandResult.Handled;
         }
-        var result = parties.Leave(context.Session, kick ? request.Body[0] : null, context.BlocksTownActions);
+        var target = kick ? context.Session.CurrentParty?.Invoke()?.Members.FirstOrDefault(m => m.Slot == request.Body[0]) : null;
+        using var waitingPeers = target?.Actor.Session.Selected?.Position is { Town: 67 or 124, Area: 2 }
+            ? await PartyDungeonProjection.AcquirePeersAsync(context, [target]) : null;
+        PartyResult result;
+        try
+        {
+            result = kick && target is null ? new PartyResult(19, []) :
+                parties.Leave(context.Session, kick ? request.Body[0] : null, context.BlocksTownActions, leaveWaitingRoom: true, expectedTarget: target);
+        }
+        catch (GameSession.StreetSaveFailed error)
+        {
+            log.Write("party_street_save_failed", new { Connection = context.Id, Error = error.InnerException?.GetType().Name });
+            result = new(19, []);
+        }
         log.Write(result.Accepted ? "party_left" : "party_rejected", new { Connection = context.Id, request.Opcode, result.Error });
         // 魔界大战开战记录绑定队伍快照与选角代次：退队后 CurrentParty 不再等于记录里的快照，开战自动失效。
         var replied = context.Reply((CmdPacketType)request.Opcode, SocialPackets.Ack(result.Error), "party_leave_result");

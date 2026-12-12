@@ -59,7 +59,7 @@ internal static class PartyProjection
             () => current() && context.Session.Phase == SessionPhase.Town && hint.Current(), afterWritten: hint.Written);
     }
 
-    public static void Notice(GameConnectionContext context, PartyNotice notice)
+    public static void Notice(GameConnectionContext context, PartyNotice notice, TownProjection? town = null)
     {
         bool Guard() => notice.Recipient.Actor.IsCurrent() && (notice.Guard?.Invoke() ?? true);
         void Post(NotiPacketType opcode, byte[] body, string action) => context.Sender.Post(0, (ushort)opcode, body, action, Guard);
@@ -187,6 +187,7 @@ internal static class PartyProjection
             }
             if (notice.Kind == PartyNoticeKind.Updated)
             {
+                if (context.Session.Selected?.Position is { Town: 67 or 124, Area: 2 } && Guard()) town?.RefreshPartyScope(context);
                 foreach (var member in party.Members)
                     if (member.Actor.Session.PublicCharacter(member.Actor.Character.Id) is { } current) Actor(current);
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
@@ -214,6 +215,7 @@ internal static class PartyProjection
                     Guard, rosterCurrent ?? Guard, recoverExpiredScope: true);
             else
                 Post(NotiPacketType.PARTY_INFO, roster, "party_info");
+            if (notice.TownReturn is { } returned) town?.QueueStreetArrival(context, returned);
             if (notice.Kind == PartyNoticeKind.Updated)
             {
                 // 成员增减后的名册可替换成员对象，端点和血条必须安装到最终对象。

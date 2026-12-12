@@ -1024,6 +1024,14 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
     async Task<CommandResult> MoveAsync(GameConnectionContext context, Packet request)
     {
         if (!DungeonRequests.TryParseMove(request.Body, out var move)) return CommandResult.Unhandled;
+        // 进入共享命令门之前捕获的身份。过期请求只可命中刚提交的同门回执，不能推进新房间。
+        if (request.MoveOrigin is { } received && context.Session.CapturePartyMoveOrigin() != received &&
+            (move!.Unknown10 != 0 || context.Session.PartyDungeon is not { } original ||
+                !original.IsLateDoor(context.Session, received, move.X, move.Y)))
+        {
+            await context.Reply(CmdPacketType.MOVE_MAP, DungeonPackets.MoveRejected(), "party_move_stale");
+            return CommandResult.Handled;
+        }
         if (move!.Unknown10 == 1 && context.Session.ConfirmFormalDungeonLayerBase(move.X,move.Y))
         {
             log.Write("formal_layer_base_ack",new { Connection = context.Id, move.X, move.Y });
@@ -1039,7 +1047,16 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 ? strongwayRoute!.Move(context.Session, move.X, move.Y, move.Unknown10,
                     gate => context.DispatchGates?.Holds(context, gate) == true)
                 : party.Move(context.Session, move.X, move.Y, move.Unknown10, helperForced);
-            log.Write("formal_dungeon_move", new { Connection = context.Id, Party = party.Id, Accepted = moved.Length > 0, move.X, move.Y });
+            bool duplicate = moved.Length == 0 && !strongway && !helperForced && move.Unknown10 == 0 &&
+                request.MoveOrigin is { } origin && party.IsLateDoor(context.Session, origin, move.X, move.Y);
+            log.Write("formal_dungeon_move", new { Connection = context.Id, Party = party.Id, Accepted = moved.Length > 0 || duplicate, duplicate, move.X, move.Y });
+            if (duplicate)
+            {
+                var destination = context.Session.CapturePartyMoveOrigin();
+                await context.Reply(CmdPacketType.MOVE_MAP, DungeonPackets.MoveAccepted(), "party_individual_move_duplicate_ack",
+                    () => ReferenceEquals(context.Session.PartyDungeon, party) && context.Session.CapturePartyMoveOrigin() == destination);
+                return CommandResult.Handled;
+            }
             if (moved.Length == 0)
             {
                 await context.Reply(CmdPacketType.MOVE_MAP, DungeonPackets.MoveRejected(), "party_move_rejected");

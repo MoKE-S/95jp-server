@@ -132,7 +132,8 @@ internal sealed class ChatService(IChatDirectoryStore directory, IChatDelivery d
     /// </summary>
     ChatDispatch Normal(ChatSend request, ChatOrigin sender, byte[]? textBytes = null, byte[]? itemRecords = null)
     {
-        var notice = NoticeOf(ChatKind.Normal, request, sender, textBytes, itemRecords);
+        if (sender.NormalCurrent?.Invoke() == false) return new(true, 0);
+        var notice = NoticeOf(ChatKind.Normal, request, sender, textBytes, itemRecords) with { Guard = sender.NormalCurrent ?? sender.IsCurrent };
         int recipients = Deliver(sender, recipient => recipient.Scene == sender.Scene, notice);
         return new(true, recipients);
     }

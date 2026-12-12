@@ -3,7 +3,6 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Party;
 using DfoServer.Game.Session;
-using DfoServer.Game.Town;
 using DfoServer.GameWorld.Channels;
 using DfoServer.GameWorld.Raids;
 
@@ -52,11 +51,13 @@ internal readonly record struct RaidTownScene(RaidTownLifetime? Raid = null, Rai
 internal sealed record RaidTownScope(RaidTownScene Scene, RaidActor? Actor = null, RaidTownLifetime? Member = null)
 {
     internal static RaidTownScope Public { get; } = new(default(RaidTownScene));
-    internal bool IsCurrent => Scene.Raid?.IsCurrent != false && Member?.IsCurrent != false && Actor?.IsCurrent != false;
+    internal long? PartyMembership { get; init; }
+    internal bool IsCurrent => Scene.Raid?.IsCurrent != false && Member?.IsCurrent != false && Actor?.IsCurrent != false &&
+        (PartyMembership is null || Actor?.Session.PartyMembershipVersion == PartyMembership);
 }
 internal sealed record RaidChange(RaidParty Before, RaidParty? After, RaidActor? Removed = null, bool Kicked = false)
 {
-    internal TownTravelReceipt? TownReturn { get; init; }
+    internal GameSession.StreetArrival? TownReturn { get; init; }
     internal ushort? StateMember { get; init; }
     internal bool CreatedOnAccept { get; init; }
 }
@@ -389,14 +390,15 @@ internal sealed partial class RaidRegistry
         });
     }
 
-    public RaidChange? Leave(RaidActor actor, ushort target) => actor.Owner.Execute(() =>
+    public RaidChange? Leave(RaidActor actor, ushort target, RaidTownLifetime? expectedMember = null) => actor.Owner.Execute(() =>
     {
         lock (gate)
         {
             var party = FindCore(actor);
             if (!actor.CanManage || party is null || target != actor.Character && (party.Leader != actor.Character || party.Started is not null)) return null;
             var removed = party.Members.FirstOrDefault(m => m.Actor.Character == target);
-            return removed is null ? null : RemoveCore(party, removed.Actor, target != actor.Character);
+            return removed is null || expectedMember is not null && !ReferenceEquals(removed.TownPublication, expectedMember)
+                ? null : RemoveCore(party, removed.Actor, target != actor.Character);
         }
     });
 

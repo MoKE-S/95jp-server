@@ -9,6 +9,14 @@ internal sealed partial class AntonRaidBattle
 
     readonly Dictionary<RaidActor, PreySideEntry> preySideEntries = [];
 
+    internal bool AllowsPreyDeck(RaidActor actor, bool allowPreparation)
+    {
+        lock (gate) return Kind == RaidKind.Prey && actor.IsCurrent && members.ContainsKey(actor) &&
+            !TerminalRequested(current) && pendingTransition is null &&
+            (current.Symbols.GetValueOrDefault("[prepare raid]") == 1 ||
+                allowPreparation && !PreyGuide && PreyPreparationPending(current));
+    }
+
     // 名额覆盖位置SQL之前的在途入侧；退出者须等原位置提交后才释放旧侧名额。
     internal PreySideEntry? ReservePreySideEntry(RaidActor actor, byte destination)
     {

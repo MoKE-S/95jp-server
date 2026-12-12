@@ -299,6 +299,7 @@ internal static partial class PreyTeamTcpTests
                 completed.FindIndex(row => row is { Kind: 0, Opcode: 601, Body.Length: 10 } && row.Body[1] == 1) > returned &&
                 completed.FindIndex(row => row is { Kind: 0, Opcode: 600 }) > returned,
                 "本体正式Run与无Run选图者都只在24回备战区后显示最终结果与奖励");
+            RejectTravel(fixture, peers[index], BoardingRequest, 3, "翻牌后迟到36不能再次登船", reply: false);
         }
 
         void AwaitReturn(int entryStart, string detail, byte area = 3)

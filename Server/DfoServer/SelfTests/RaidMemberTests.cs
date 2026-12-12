@@ -64,7 +64,11 @@ internal static class RaidMemberTests
         {
             var point = new Location(1, 0, 10, 10);
             var map = new TownMap("raid-fixture.map", [new(new(0,0,20,20),[],[])], [], false, []);
-            var towns = new TownCatalog(new() { [(1,0)] = new(1,0,1,[],[],[],point,map,[],[]) },
+            var towns = new TownCatalog(new() { [(1,0)] = new(1,0,1,[],[],[],point,map,[],[]),
+                [(59,2)] = new(59,2,1,[],[],[],new(59,2,10,10),map,[],[]),
+                [(59,3)] = new(59,3,1,[],[],[],new(59,3,10,10),map,[],[]),
+                [(59,4)] = new(59,4,1,[],[],[],new(59,4,10,10),map,[],[]),
+                [(59,5)] = new(59,5,1,[],[],[],new(59,5,10,10),map,[],[]) },
                 point, point, new(0,[],[]), [], new Dictionary<uint,uint[]>());
             var owners = new AccountOwners();
             var repository = new CharacterRepository(Path.Combine(root, "game.db"));
@@ -155,6 +159,20 @@ internal static class RaidMemberTests
             ChatNotice? queued = null;
             preyMember.Session.ChatNoticeArrived = notice => queued = notice;
             var chat = new ChatService(repository, new ChatDelivery(online));
+            var outsider = Make(98, true);
+            That(registry.Create(outsider, 3, "other", "other"u8.ToArray(), 12) is not null, "第二支普雷团队独立创建");
+            foreach (byte area in new byte[] { 2, 3, 4, 5 })
+            {
+                foreach (var actor in new[] { preyLeader, preyMember, outsider })
+                    typeof(GameSession).GetProperty(nameof(GameSession.Selected))!.SetValue(actor.Session,
+                        actor.Session.Selected! with { Position = new(59, area, 10, 10) });
+                var scene = preyLeader.Session.ChatOrigin()!.Scene;
+                That(scene.TownScope.Raid == prey.TownIdentity && scene == preyMember.Session.ChatOrigin()!.Scene &&
+                    scene != outsider.Session.ChatOrigin()!.Scene, $"59/{area} 同团同景、异团不同景");
+            }
+            registry.Leave(outsider, outsider.Character);
+            SlowWhiteChat(registry, chat, preyLeader, preyMember).GetAwaiter().GetResult();
+            preyMember.Session.ChatNoticeArrived = notice => queued = notice;
             var origin = preyLeader.Session.ChatOrigin()! with { IsCurrent = null };
             That(chat.Broadcast(new(55, 0, 0, 1, "a"), origin, preyLeader.Session).Recipients == 1 &&
                 queued?.Guard?.Invoke() == true, "无发送者回调时也能向原团成员入队");
@@ -270,6 +288,36 @@ internal static class RaidMemberTests
             TestFiles.DeleteDirectory(root, recursive: true);
         }
         Console.WriteLine($"PASS {Count - before} 团本成员、分队、权限、版本和会话清理断言");
+    }
+
+    static async Task SlowWhiteChat(RaidRegistry registry, ChatService chat, RaidActor leader, RaidActor member)
+    {
+        foreach (bool recipientLeaves in new[] { true, false })
+        {
+            var from = recipientLeaves ? leader : member;
+            var to = recipientLeaves ? member : leader;
+            using var stop = new CancellationTokenSource();
+            using var stream = new GameSenderBudgetTests.HeldStream();
+            await using var sender = new GameConnectionSender(to.Owner, stream, stop, 0, (_, _, _, _, _) => { });
+            var context = new GameConnectionContext(new(77, IPAddress.Loopback, stream, stop), to.Owner, to.Session, sender);
+            from.Session.ChatNoticeArrived = null;
+            to.Session.ChatNoticeArrived = notice => ChatProjection.Notice(context, notice);
+            var held = sender.Send(1, 1278, [1], "hold");
+            await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                var origin = from.Session.ChatOrigin()!;
+                That(chat.Broadcast(new(3, 0, 0, 1, "old"), origin, from.Session).Recipients == 1, "同团白字进入慢队列");
+                That(registry.Leave(member, member.Character) is not null && registry.Invite(member, leader, 0) is not null &&
+                    registry.Respond(leader, member.Character, true).Accepted, "同一选角退团再进原团");
+                That(chat.Broadcast(new(3, 0, 0, 1, "new"), from.Session.ChatOrigin()!, from.Session).Recipients == 1,
+                    "重入后新白字仍可投递");
+            }
+            finally { stream.Release.TrySetResult(); to.Session.ChatNoticeArrived = null; }
+            await Task.WhenAll(held, sender.DrainAsync()).WaitAsync(TimeSpan.FromSeconds(5));
+            That(stream.Frames.Count == 2 && stream.Frames[1].AsSpan().IndexOf("new"u8) >= 0 && !stop.IsCancellationRequested,
+                recipientLeaves ? "收件人重入，旧白字失效" : "发送者重入，旧白字失效");
+        }
     }
 
     static async Task SlowPublication(RaidActor leader, RaidActor member, RaidActor entrant, RaidRegistry registry)

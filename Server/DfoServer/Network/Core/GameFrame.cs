@@ -6,6 +6,7 @@ internal sealed record Packet(byte Kind, ushort Opcode, byte[] Body)
 {
     public ushort Sequence { get; init; }
     public ulong RequestSerial { get; init; }
+    internal Game.Dungeons.DungeonRunIdentity? MoveOrigin { get; init; }
 }
 internal static class GameFrame
 {

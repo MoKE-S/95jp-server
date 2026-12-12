@@ -178,7 +178,7 @@ internal sealed partial class GameSession
     }
 
     // 离团先提交公共落点；调用方随后才解除原攻坚与队伍绑定，SQL失败仍可重试原请求。
-    internal Town.TownTravelReceipt? ReturnPreyLobby(RaidActor actor, RaidParty expected) => owner.Execute<Town.TownTravelReceipt?>(() =>
+    internal StreetArrival? ReturnPreyLobby(RaidActor actor, RaidParty expected) => owner.Execute<StreetArrival?>(() =>
     {
         if (!actor.IsCurrent || !ReferenceEquals(actor.Session, this) || !ReferenceEquals(actor.Owner, owner) ||
             !CanChangeTownParty || ChannelEntry?.Type != 50 || expected is not { Type: 3 } ||
@@ -192,11 +192,10 @@ internal sealed partial class GameSession
             raid.Battle.Instance != started.InstanceId)) return null;
         var target = ChannelAreaLanding.RoomExit(towns, ChannelEntry, towns.Room, character.Level, completed);
         if (target is null) return null;
-        var saved = SaveTownPosition(character, target, character.Return);
-        if (saved is null) return null;
-        Selected = saved;
+        var receipt = SaveStreetArrival(() => SaveTownPosition(character, target, character.Return));
+        if (receipt is null) return null;
         RecordPreyBoardingArrival();
-        return new(saved, owner.Generation, SelectionEpoch);
+        return receipt;
     });
 
     internal AntonRaidBattleChange? SetPreyMarker(byte group, int target) => owner.Execute(() =>
@@ -206,10 +205,10 @@ internal sealed partial class GameSession
             Selected?.Id != leader || party.Started?.InstanceId != raid.Battle.Instance) return null;
         return raid.Battle.SetPreyMarker(raid.Actor, group, target);
     });
-    bool HasPreyTeamTownAccess => ChannelEntry?.Type == 50 &&
+    bool HasPreyTeamTownAccess => CanUsePreyDeck(allowPreparation: false);
+    bool CanUsePreyDeck(bool allowPreparation) => ChannelEntry?.Type == 50 &&
         raidCombat is { Actor.IsCurrent: true, Battle.Kind: RaidKind.Prey } raid &&
-        raid.Battle.View is { PhaseExpired: false, ClockFaulted: false } view &&
-        view.Symbols.GetValueOrDefault("[prepare raid]") == 1 &&
+        raid.Battle.AllowsPreyDeck(raid.Actor, allowPreparation) &&
         raidRegistry?.FindCurrent(this, SelectionEpoch) is { Type: 3, Started: { } started } party &&
         party.Guide == raid.Battle.PreyGuide &&
         started.InstanceId == raid.Battle.Instance;

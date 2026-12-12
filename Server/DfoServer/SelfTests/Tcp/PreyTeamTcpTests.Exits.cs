@@ -122,6 +122,7 @@ internal static partial class PreyTeamTcpTests
             "未清图失败没有成功资格、周通关或奖励收据");
         foreach (var peer in remaining)
         {
+            RejectTravel(fixture, peer, BoardingRequest, 3, "失败返场后旧36不能再次登船", reply: false);
             peer.Send(665, Build(writer => writer.Write(peer.Id)));
             var left = Read(peer, "failed raid voluntary leave");
             Ack(left, 665, [1, 0], "失败后仍通过本人665主动退出原攻坚队");

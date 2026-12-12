@@ -28,6 +28,7 @@ internal static class AntonRaidStartTests
             var map = new TownMap("start.map", [new(new(0, 0, 30, 30), [], [])], [], false, []);
             var waiting = map with { Links = [new(new(10, 6, 4, 10), 1, 0, [], [])] };
             var towns = new TownCatalog(new() { [(1, 0)] = new(1, 0, 1, [], [], [], origin, map, [], []),
+                [(19, 1)] = new(19, 1, 1, [], [], [], null, map, [], []),
                 [(19, 2)] = new(19, 2, 1, [], [], [], null, waiting, [], []) }, origin, origin, new(0, [], []), [], new Dictionary<uint, uint[]>());
             var registry = new RaidRegistry(); var ownership = new AccountOwners();
             var repository = new CharacterRepository(Path.Combine(root, "game.db"));
@@ -150,11 +151,13 @@ internal static class AntonRaidStartTests
             var saved = repository.LoadCharacter(actors[0].Owner, 0);
             That(saved.Position == landing && saved.Inventory.Items.Single().Core.Count == 1,
                 "新仓储读取实际已落库门票和候战室，不用在线快照证明持久化");
-            var departing = sessions[3].Selected;
+            var departing = sessions[3].Selected!;
             var left = service.Leave(actors[3], actors[3].Character);
             That(left is not null && left.Before.Started?.InstanceId == receipt.Party.Started!.InstanceId && left.After?.Members.Length == 19 &&
                 registry.Find(actors[3]) is null && sessions[3].StartedRaid is null && sessions[3].RaidCombatView() is null && parties.Current(sessions[3]) is null &&
-                parties.Current(sessions[0])?.Members.Length == 3 && ReferenceEquals(sessions[3].Selected, departing) && Scalar(balance) == 30,
+                parties.Current(sessions[0])?.Members.Length == 3 && sessions[3].Selected is { Position: { Town: 19, Area: 1 } } arrived &&
+                arrived == departing with { Position = arrived.Position, Revision = departing.Revision + 1 } &&
+                repository.LoadCharacter(actors[3].Owner, 0).Position == arrived.Position && Scalar(balance) == 30,
                 "665在原owner内同时清除攻坚与普通分队身份，剩余名册取实际结果且不凭未知退款合同改资产");
 
             var soloDefinition = new RaidStartSettings { StartMinimumOverride = 1 }
