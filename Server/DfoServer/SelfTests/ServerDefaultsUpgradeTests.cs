@@ -44,8 +44,9 @@ internal static class ServerDefaultsUpgradeTests
         var now = DateTimeOffset.UtcNow;
         var current = new ServerEventService(new ServerEventRepository(Path.Combine(directory, "game.db")));
         current.ConfigureBattlePass(now.AddDays(-1), now.AddDays(1), true);
-        That(ServerEventService.Definitions.All(entry => current.Read(entry.Id) is { Active: true, Schedule.OverrideActive: true, Schedule.Revision: > 0 }),
-            "已装配生产链的十三项白名单活动全部有真实持久开启配置");
+        That(ServerEventService.Definitions.All(entry => store.Read(entry.Id) is { OverrideActive: true, Revision: > 0 } &&
+            current.Read(entry.Id).Active == !ServerEventService.Retired(entry.Id)),
+            "逐项核对升级持久配置；退役活动即使有旧开启记录也不对外激活");
         var raids = new RaidEntryStore(directory);
         That(RaidEntrySchedule.Names.All(raid => Enumerable.Range(0, 7).All(day =>
             raids.IsOpen(raid, new DateTimeOffset(2026, 11, 2, 0, 0, 0, RaidEntrySchedule.Zone).AddDays(day)) &&

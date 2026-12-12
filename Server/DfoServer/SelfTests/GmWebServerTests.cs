@@ -37,6 +37,8 @@ internal static partial class GmWebServerTests
         public Game.Mailbox.MailRewardReceipt DeliverMailReward(Game.Mailbox.MailRewardRequest request)
         {
             RewardWrites.Add(request);
+            // 与 GmWebData 一样由投递方发送首次成功提醒，本替身只返回新回执。
+            NotifyMailArrived(request.Account, request.Name);
             return new(request.Source, request.RequestId, request.Account, request.Name, request.CharacterId,
                 request.Digest, [1], DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         }
