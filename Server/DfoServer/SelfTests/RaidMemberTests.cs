@@ -88,6 +88,13 @@ internal static class RaidMemberTests
             var prey = registry.Create(preyLeader, 3, "prey", "prey"u8.ToArray(), 12)!;
             That(registry.AssignPrey(preyLeader, preyLeader.Character, 11)?.After?.Members[0] is { Squad: 1, PreyPosition: 11 }, "普雷编码11提交红队首槽");
             var preyCurrent = registry.Find(preyLeader)!;
+            var directory = Enumerable.Range(1, 34).Select(n => preyCurrent with { Key = (uint)n }).ToArray();
+            var firstPage = DfoServer.Network.Projection.RaidProjection.SearchSnapshot(directory).Body;
+            var secondPage = DfoServer.Network.Projection.RaidProjection.SearchSnapshot(directory, offset: 33).Body;
+            That(BitConverter.ToUInt32(firstPage) == 34 && BitConverter.ToUInt32(firstPage, 8) == 33 &&
+                BitConverter.ToUInt32(secondPage) == 34 && BitConverter.ToUInt32(secondPage, 4) == 33 &&
+                BitConverter.ToUInt32(secondPage, 8) == 1 && BitConverter.ToUInt32(secondPage, 12) == 34,
+                "756首屏最多33行，第二页保留总数和第34个团");
             That(ReferenceEquals(registry.AssignPrey(preyLeader, preyLeader.Character, 11)?.After, preyCurrent), "重复槽位不推进revision");
             foreach (byte invalid in new byte[] { 1, 10, 15, 30, 35, 41, 255 })
                 That(registry.AssignPrey(preyLeader, preyLeader.Character, invalid) is null && registry.IsCurrent(preyCurrent), "非法普雷槽位不改变聚合");

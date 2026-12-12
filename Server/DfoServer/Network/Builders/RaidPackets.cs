@@ -111,6 +111,13 @@ internal static class RaidPackets
         byte state = 0, byte phase = 0, bool canStart = false, bool guide = false, byte recruitRoles = 7, byte leaderPreyPosition = 0,
         ushort leaderPreyLocation = 0, IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null)
     {
+        WriteRecordHeader(writer, key, title, raidType, state, phase, guide, recruitRoles);
+        WriteMember(writer, leader, leaderName, leaderSquad, preyPosition: leaderPreyPosition, preyLocation: leaderPreyLocation,
+            preyRetryDeadlines: preyRetryDeadlines);
+    }
+
+    static void WriteRecordHeader(BinaryWriter writer, uint key, byte[] title, byte raidType, byte state, byte phase, bool guide, byte recruitRoles)
+    {
         writer.Write(key);
         WriteText(writer, title, TextLimit);
         writer.Write(raidType);
@@ -122,8 +129,6 @@ internal static class RaidPackets
         writer.Write(guide ? (byte)1 : (byte)0);
         writer.Write(new byte[7]);           // +0xDE +0xDF +0xE0 +0xE1 +0xE2 +0xE3 +0xE5
         writer.Write(recruitRoles);         // +0xE4
-        WriteMember(writer, leader, leaderName, leaderSquad, preyPosition: leaderPreyPosition, preyLocation: leaderPreyLocation,
-            preyRetryDeadlines: preyRetryDeadlines);
     }
 
     // NOTI 0x24E RAID_LIST（023CAE20）：u32 n；n × { 记录 ; u8 → 记录+0xC4 }；重复 key 不覆盖旧记录。
@@ -169,16 +174,38 @@ internal static class RaidPackets
         }
     });
 
+    internal readonly record struct RaidCaptain(ushort Character, byte[] Name, byte Squad, byte Job, byte Grow, byte Level,
+        byte PreyPosition, ushort PreyLocation, (uint Slot, uint ItemId)[] Equipment);
+    internal readonly record struct SearchRow(uint Key, byte[] Title, byte Type, byte State, byte Phase, bool Guide,
+        byte RecruitRoles, RaidCaptain Captain, byte Members);
+
+    // 756 队长块的变长区是装备外观，不与原名册的普雷重试期限共用。
+    static void WriteLeader(BinaryWriter writer, RaidCaptain captain)
+    {
+        writer.Write(captain.Character);
+        writer.Write((byte)0);
+        WriteText(writer, captain.Name, TextLimit);
+        writer.Write(captain.Job); writer.Write(captain.Grow); writer.Write(captain.Squad);
+        writer.Write((byte)0); writer.Write(captain.Level);
+        writer.Write(new byte[6]);
+        // 参考 174B 样本固定字段，业务含义未确认。
+        writer.Write(2u); writer.Write((ushort)40); writer.Write(1u);
+        writer.Write((byte)0); writer.Write(0u);
+        writer.Write(captain.PreyPosition); writer.Write(captain.PreyLocation);
+        writer.Write(0u);
+        writer.Write(captain.Equipment.Length);
+        foreach (var item in captain.Equipment) { writer.Write(item.Slot); writer.Write(item.ItemId); }
+        writer.Write(new byte[9]);
+    }
+
     // NOTI756/023CAEF0：三个u32，随后逐条完整记录、u8人数及人数个u8；尾无额外正文。
-    public static byte[] SearchResults(uint total, uint offset,
-        IReadOnlyList<(uint Key, byte[] Title, byte Type, ushort Leader, byte[] Name, byte Squad, bool CanStart, byte Members, byte RecruitRoles)> rows,
-        IReadOnlySet<uint>? guides = null, IReadOnlyDictionary<uint, byte>? leaderPreyPositions = null) => Build(writer =>
+    public static byte[] SearchResults(uint total, uint offset, IReadOnlyList<SearchRow> rows) => Build(writer =>
     {
         writer.Write(total); writer.Write(offset); writer.Write((uint)rows.Count);
         foreach (var row in rows)
         {
-            WriteRecord(writer, row.Key, row.Title, row.Type, row.Leader, row.Name, row.Squad, canStart: row.CanStart, guide: guides?.Contains(row.Key) == true,
-                recruitRoles: row.RecruitRoles, leaderPreyPosition: leaderPreyPositions?.GetValueOrDefault(row.Key) ?? 0);
+            WriteRecordHeader(writer, row.Key, row.Title, row.Type, row.State, row.Phase, row.Guide, row.RecruitRoles);
+            WriteLeader(writer, row.Captain);
             writer.Write(row.Members);
             writer.Write(new byte[row.Members]); // 逐成员附加状态尚未恢复，保持未知零值，不冒充准备或通关资格。
         }

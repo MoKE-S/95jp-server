@@ -1161,6 +1161,8 @@ internal sealed partial class TcpPeer : IDisposable
 
     // 选角就绪后的固定包序：先0x063D装扮预设已应用槽与列表，再720空正文与721五槽。
     // 自定义入城读取器读到124后须调用本方法，避免把这三包留给后续断言。
+    public byte[] RaidSearchSnapshot { get; private set; } = [];
+
     public void ReadWeeklyDungeon()
     {
         AvatarPresetList = Expect(0, 1597).Body;
@@ -1191,6 +1193,8 @@ internal sealed partial class TcpPeer : IDisposable
         Expect(0, 720, []);
         WeeklyDungeonConfig = Expect(0, 721).Body;
         TestCheck.That(WeeklyDungeonConfig.Length == 5, "每周地下城721固定回放5个槽位");
+        RaidSearchSnapshot = LoginEndpoint.Length > 3 && LoginEndpoint[3] is 23 or 25 or 32 or 45 or 50
+            ? Expect(0, 756).Body : [];
         AccountFriendGroups = Expect(0, 1702).Body;
         CharacterFriends = Expect(0, 273).Body;
         TestCheck.That(U32(CharacterFriends, 0) == 0, "登录以273静默恢复好友列表，不能用274伪造上下线事件");

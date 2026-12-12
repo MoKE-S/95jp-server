@@ -51,13 +51,20 @@ internal static class RaidCreateTcpTests
         {
             peer.Create("Raid42");
             var selected = peer.Select();
+            Bytes(peer.RaidSearchSnapshot, new byte[12], "普雷选角主动返回一次空756");
             ushort id = U16(selected.First(packet => packet.Kind == 1 && packet.Opcode == 4).Body, 9);
             using var guest = Open(fixture, "raidpreyguest", gamePort: endpoints[42], channelNumber: 42);
             guest.Create("Raid42Guest"); guest.Select();
-            using var outsider = Open(fixture, "raidchatother", gamePort: endpoints[42], channelNumber: 42);
-            outsider.Create("Raid42Other"); outsider.Select();
+            static void RejectPeer(TcpPeer sender, ushort target, byte code)
+            {
+                sender.Send(10, AntonRaidTcpTests.Peer(target, 63, true));
+                Bytes(AntonRaidTcpTests.Until(sender, 1, 10).Body, [0, code, 0, 10], $"攻坚邀请/申请失败码 {code}");
+            }
             AntonRaidTcpTests.Drain(peer); AntonRaidTcpTests.Drain(guest);
-            string saved = fixture.Snapshot();
+            RejectPeer(peer, ushort.MaxValue, 3);
+            RejectPeer(guest, id, 19);
+            peer.Send(664, Convert.FromHexString("070300000031323300000007"));
+            peer.Expect(1, 664, [0, 19, 0]);
             peer.Send(664, Convert.FromHexString("000300000031323300000007"));
             peer.Expect(1, 664, [0, 0x13, 0]);
             peer.Send(664, Convert.FromHexString("030300000031323300000007"));
@@ -74,6 +81,17 @@ internal static class RaidCreateTcpTests
                 "建团首份完整591直接携带创建者第1队第1格，无需先发送669");
             var ack = peer.Expect(1, 664).Body;
             That(ack.Length == 5 && ack[0] == 1 && U32(ack, 1) == key, "ACK664 成功 = 01 + 同一 key");
+            var search = new byte[17];
+            search[8] = 1; search[9] = 7;
+            peer.Send(833, search);
+            var found = AntonRaidTcpTests.Until(peer, 0, 756).Body;
+            That(U32(found) == 1 && U32(found, 8) == 1 && U32(found, 12) == key && found[23] == 3 &&
+                found[24] == 0 && U16(found, 39) == id && found[39 + 33 + initialName] == 11,
+                "普雷664类型3建团后833类型7返回实际招募团、队长与普雷位置");
+            using var outsider = Open(fixture, "raidchatother", gamePort: endpoints[42], channelNumber: 42);
+            outsider.Create("Raid42Other"); outsider.Select();
+            Bytes(outsider.RaidSearchSnapshot, found, "新进频道的自动快照与主动搜索一致");
+            string saved = fixture.Snapshot();
             byte server = checked((byte)(key >> 24));
             void CheckPeer(TcpPeer requester, TcpPeer target, uint expectedKey, ushort leader, byte members)
             {
@@ -107,6 +125,8 @@ internal static class RaidCreateTcpTests
                 }
                 outsider.Send(664, Convert.FromHexString("030300000031323300000007"));
                 That(AntonRaidTcpTests.Until(outsider, 1, 664).Body[0] == 1, "旁观角色拥有独立攻坚团");
+                RejectPeer(peer, outsider.Id, 18);
+                RejectPeer(outsider, id, 18);
                 AntonRaidTcpTests.Drain(peer); AntonRaidTcpTests.Drain(guest); AntonRaidTcpTests.Drain(outsider);
                 foreach (byte type in new byte[] { 55, 56 })
                 {

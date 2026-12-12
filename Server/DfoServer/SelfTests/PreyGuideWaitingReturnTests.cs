@@ -251,8 +251,6 @@ internal static class PreyGuideWaitingReturnTests
                     await Task.Delay(20);
                 }
             }
-            void SetBattle(AntonRaidBattle battle, string field, object? value) =>
-                typeof(AntonRaidBattle).GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(battle, value);
             RaidRewardOffer GuideOffer()
             {
                 var grant = new InventoryReward(100, 1);
@@ -279,8 +277,9 @@ internal static class PreyGuideWaitingReturnTests
                 That(binding is not null, "终局开战绑定登记原成员");
                 binding!.Install();
                 var fighting = battle.View with { Phase = 1, State = AntonRaidBattleState.Fighting, PhaseExpired = false, ClockFaulted = false };
-                SetBattle(battle, "current", fighting);
-                SetBattle(battle, "pendingTransition", fighting with { State = AntonRaidBattleState.Reward });
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                typeof(AntonRaidBattle).GetProperty("current", flags)!.SetValue(battle, fighting);
+                typeof(AntonRaidBattle).GetField("pendingTransition", flags)!.SetValue(battle, fighting with { State = AntonRaidBattleState.Reward });
                 var settlement = AntonRaidBattle.LukePhaseSettlement.Capture(battle, 1);
                 var committed = new LukePhaseCommit(settlement.Members.Select(member => new RaidPhaseEligibility(settlement.Instance,
                     RaidKind.Prey, settlement.Phase, settlement.Event, settlement.Anchor.ToUnixTimeSeconds(), member.Character, true, true,

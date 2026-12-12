@@ -101,7 +101,9 @@ internal static class LukeRaidTcpTests
             }
             That(Information(observer, key, 1).Members.Length == 8, "真实卢克八人名册，非普通四人Party");
             observer.Send(10, Peer(leader.Id, 456, true));
-            Bytes(Until(observer, 1, 10).Body, [0, 3, 0, 10], "第九人申请不能突破卢克八人上限");
+            Bytes(Until(observer, 1, 10).Body, [0, 4, 0, 10], "第九人申请正确提示卢克八人已满");
+            leader.Send(10, Peer(observer.Id, 456, true));
+            Bytes(Until(leader, 1, 10).Body, [0, 4, 0, 10], "满团主动邀请同样返回4");
             That(Information(observer, key, 1).Members.Length == 8, "超额申请不改原成员名册");
             for (int index = 0; index < 8; index++)
             {

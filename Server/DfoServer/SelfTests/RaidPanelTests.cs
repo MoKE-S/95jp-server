@@ -13,6 +13,7 @@ internal static class RaidPanelTests
     internal static void RunCore()
     {
         RunWaitingWire();
+        SearchWire();
         var other = DfoServer.Network.Parsers.RaidRequests.OtherUser([2, 0x34, 0x12, 1, 39]);
         That(other == new DfoServer.Network.Parsers.RaidOtherUserRequest(2, 0x1234, 1, 39), "821保留完整目标定位与曾用名模式");
         Reject<InvalidDataException>(() => DfoServer.Network.Parsers.RaidRequests.OtherUser([2, 0x34, 0x12, 1]));
@@ -124,7 +125,7 @@ internal static class RaidPanelTests
                 (RaidPackets.UpdateRecord(123, title, modeType, 7, name, canStart: canStart, guide: guide), 8),
                 (RaidPackets.Information(0, 123, title, modeType, 7, name, members, canStart: canStart, guide: guide), 6),
                 (RaidPackets.Information(2, 123, title, modeType, 7, name, members, canStart: canStart, guide: guide), 6),
-                (RaidPackets.SearchResults(1, 0, [(123, title, modeType, 7, name, 0, canStart, 1, 7)], guide ? new HashSet<uint> { 123 } : null), 12),
+                (RaidPackets.SearchResults(1, 0, [new(123, title, modeType, 0, 0, guide, 7, new(7, name, 0, 0, 0, 0, 0, 0, []), 1)]), 12),
                 (RaidPackets.RaidListBatch([(123, title, modeType, 7, name, 0, canStart, 7)], guide ? new HashSet<uint> { 123 } : null), 4)
             };
             foreach (var (body, offset) in records)
@@ -142,7 +143,7 @@ internal static class RaidPanelTests
                 (RaidPackets.Information(2, 123, title, type, 7, name, members, recruitRoles: roles), 6),
                 (RaidPackets.Information(0, 123, title, type, 7, name, members, recruitRoles: roles), 6),
                 (RaidPackets.RaidListBatch([(123, title, type, 7, name, 0, false, roles)]), 4),
-                (RaidPackets.SearchResults(1, 0, [(123, title, type, 7, name, 0, false, 1, roles)]), 12)
+                (RaidPackets.SearchResults(1, 0, [new(123, title, type, 0, 0, false, roles, new(7, name, 0, 0, 0, 0, 0, 0, []), 1)]), 12)
             };
             foreach (var (body, offset) in records)
             {
@@ -151,6 +152,29 @@ internal static class RaidPanelTests
                 That(body.AsSpan(at - 7, 7).IndexOfAnyExcept((byte)0) == -1,
                     "招募位为记录末尾E4，前七个未知字节保持0且不挪动队长块");
             }
+        }
+    }
+
+    static void SearchWire()
+    {
+        var query = new byte[17];
+        query[9] = 7;
+        That(Network.Parsers.RaidRequests.Search(query) is { RaidType: 7, RecruitingOnly: false }, "833 类型与招募开关独立");
+        query[8] = 1;
+        That(Network.Parsers.RaidRequests.Search(query).RecruitingOnly, "833 body[8] 非零只看招募");
+        var captain = new RaidPackets.RaidCaptain(1, "test1"u8.ToArray(), 1, 3, 0, 95, 11, 1,
+            [(0, 0x183B7695), (1, 0x183B9D64), (2, 0x183BC450), (3, 0x183AB329), (4, 0x183ADA1B),
+             (5, 0x183B4F4C), (6, 0x183B011A), (7, 0x183B2820), (9, 0x17EFC703)]);
+        var row = new RaidPackets.SearchRow(0x02280005, "RAIDAB"u8.ToArray(), 3, 0, 0, false, 7, captain, 1);
+        var expected = Convert.FromHexString("0100000000000000010000000500280206000000524149444142030000000000000000000000000000" +
+            "07010000050000007465737431030001005F0000000000000200000028000100000000000000000B0100000000000900" +
+            "00000000000095763B1801000000649D3B180200000050C43B180300000029B33A18040000001BDA3A18050000004C4F" +
+            "3B18060000001A013B180700000020283B180900000003C7EF170000000000000000000100");
+        foreach (byte state in new byte[] { 0, 2, 4 })
+        {
+            expected[27] = state;
+            Bytes(RaidPackets.SearchResults(1, 0, [row with { State = state }]), expected,
+                $"756 参考174B队长外观、位置、人数尾与状态{state}逐字节一致");
         }
     }
 

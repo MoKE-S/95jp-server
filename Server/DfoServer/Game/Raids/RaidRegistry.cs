@@ -60,6 +60,7 @@ internal sealed record RaidChange(RaidParty Before, RaidParty? After, RaidActor?
 }
 internal sealed record RaidWaiting(RaidActor Actor, byte Type);
 internal sealed record RaidInvitation(RaidActor Source, RaidActor Target, uint Raid, uint Peer, DateTimeOffset Expires);
+internal enum RaidPeerReject : ushort { None = 0, TargetMissing = 3, Full = 4, AlreadyInRaid = 18, Unavailable = 19 }
 internal sealed record RaidJoinResult(bool Accepted, RaidInvitation? Invitation = null, RaidChange? Change = null);
 internal sealed record RaidDirectoryChange(RaidParty? Party = null, RaidWaiting? Waiting = null, bool Removed = false);
 internal sealed record RaidRemovalNotices(ImmutableArray<RaidWaiting> Waiting, ImmutableArray<RaidChange> Changes);
@@ -443,19 +444,25 @@ internal sealed partial class RaidRegistry
         foreach (var change in notices.Changes) Publish(change);
     }
 
-    public RaidInvitation? Invite(RaidActor source, RaidActor target, uint peer)
+    public RaidInvitation? Invite(RaidActor source, RaidActor target, uint peer) => Invite(source, target, peer, out _);
+
+    public RaidInvitation? Invite(RaidActor source, RaidActor target, uint peer, out RaidPeerReject reject)
     {
+        reject = RaidPeerReject.Unavailable;
         if (source.Owner.Account == target.Owner.Account || source.Channel != target.Channel) return null;
-        return Pair<RaidInvitation>(source, target, () =>
+        var reason = RaidPeerReject.Unavailable;
+        var result = Pair<RaidInvitation>(source, target, () =>
         {
             lock (gate)
             {
                 if (!source.CanManage || !target.CanManage) return null;
                 var a = FindCore(source); var b = FindCore(target);
                 var party = a ?? b;
-                if (party is null || party.Started is not null || a is not null && b is not null ||
-                    party.Leader != (a is null ? target.Character : source.Character) || party.Members.Length >= party.Capacity ||
+                if (a is not null && b is not null) { reason = RaidPeerReject.AlreadyInRaid; return null; }
+                if (party is null || party.Started is not null ||
+                    party.Leader != (a is null ? target.Character : source.Character) ||
                     source.Session.ChannelEntry is not { } channel || party.Type != RaidTypes.FromChannelType(channel.Type)) return null;
+                if (party.Members.Length >= party.Capacity) { reason = RaidPeerReject.Full; return null; }
                 foreach (var key in invitations.Where(p => p.Value.Expires <= Now || !p.Value.Source.IsCurrent || !p.Value.Target.IsCurrent)
                     .Select(p => p.Key).ToArray()) invitations.Remove(key);
                 // 每个接收者最多保留该团容量个请求；重发同一对只续用原请求，不增加队列。
@@ -467,6 +474,8 @@ internal sealed partial class RaidRegistry
                 return invitation;
             }
         });
+        reject = result is null ? reason : RaidPeerReject.None;
+        return result;
     }
 
     public RaidJoinResult Respond(RaidActor recipient, ushort sourceCharacter, bool accept, uint peer = 0)

@@ -191,7 +191,8 @@ internal sealed partial class RaidRegistry
         {
             PruneEmptyLukeLocked();
             PruneCrossLocked();
-            return parties.Values.Where(party => party.Type == type && party.Started is null).OrderBy(party => party.Key).ToArray();
+            // 全员断线的重返保留团没有可展示的队长，不能参与目录计数和分页。
+            return parties.Values.Where(party => party.Type == type && !party.Members.IsEmpty).OrderBy(party => party.Key).ToArray();
         }
     }
 }

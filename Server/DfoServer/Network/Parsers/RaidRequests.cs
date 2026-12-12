@@ -10,7 +10,7 @@ namespace DfoServer.Network.Parsers;
 // u32 字节数 + 队名（03BDF8E0）；随后依次 u8 窗口[+0x210]、u8 [+0x211]、u8 [+0x214]、u8 标志（局部 bl，0216E0BD 可清 bit2）。
 // 尾标志低三位分别为输出/协同/辅助招募对象，0216E330由记录+E4回填；三个窗口字段独立保留。
 internal readonly record struct CreateRaidRequest(byte RaidType, string Name, byte Field210, byte Field211, byte Field214, byte Flags);
-internal readonly record struct RaidSearchRequest(uint Offset, byte RaidType, string Name, bool Closed = false);
+internal readonly record struct RaidSearchRequest(uint Offset, byte RaidType, string Name, bool Closed = false, bool RecruitingOnly = true);
 
 // C2S670 MODIFY_RAID_INFO（发送点 0216F165..0216F1B7）：u8 团本类型（01DC69B0）、u32 字节数 + 队名（03BDF8E0）、u8 招募对象掩码。
 internal readonly record struct ModifyRaidRequest(byte RaidType, string Name, byte Field);
@@ -89,7 +89,8 @@ internal static partial class RaidRequests
         int length = BinaryPrimitives.ReadInt32LittleEndian(body[13..]);
         if (length < 0 || length > MaxNameBytes || body.Length != 17 + length)
             throw new InvalidDataException("攻坚搜索名称长度无效");
-        try { return new(BinaryPrimitives.ReadUInt32LittleEndian(body[1..]), body[9], CharacterName.Encoding.GetString(body[17..])); }
+        try { return new(BinaryPrimitives.ReadUInt32LittleEndian(body[1..]), body[9], CharacterName.Encoding.GetString(body[17..]),
+            RecruitingOnly: body[8] != 0); }
         catch (DecoderFallbackException error) { throw new InvalidDataException("攻坚搜索名称不是CP936", error); }
     }
 

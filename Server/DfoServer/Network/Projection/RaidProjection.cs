@@ -1,4 +1,5 @@
 using DfoServer.Game.Characters;
+using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Raids;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Protocol;
@@ -60,13 +61,43 @@ internal static class RaidProjection
         return null;
     }
 
-        internal static byte DisplayState(RaidParty party, AntonRaidBattleView? view, GameConnectionContext? recipient = null) =>
+    internal static byte DisplayState(RaidParty party, AntonRaidBattleView? view, GameConnectionContext? recipient = null) =>
         party is { Type: 3, Guide: false } && view is { PhaseExpired: true } ?
             recipient?.LukePhaseExit?.ReturnPending(view.Instance) == true ? (byte)3 : (byte)6 :
         party is { Type: 3 } && view is { State: AntonRaidBattleState.Fighting } &&
             (view.Phase == 0 && view.Symbols.GetValueOrDefault("[prepare raid]") != 1 ||
                 recipient?.PreyBoardingPending(view.Instance) == true) ? (byte)1 :
             view is not null ? (byte)view.State : party.Started is null ? (byte)0 : (byte)2;
+
+    internal static (byte[] Body, int Total, int Returned) SearchSnapshot(RaidParty[] parties,
+        bool recruitingOnly = true, string name = "", uint offset = 0)
+    {
+        var matches = parties.Where(p => (!recruitingOnly || p.Started is null) &&
+            p.Title.Contains(name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        offset = Math.Min(offset, (uint)matches.Length);
+        var page = matches.Skip((int)offset).Take(33).Select(SearchRow).ToArray();
+        return (RaidPackets.SearchResults((uint)matches.Length, offset, page), matches.Length, page.Length);
+    }
+
+    static RaidPackets.SearchRow SearchRow(RaidParty party)
+    {
+        var leader = party.Members.Single(m => m.Actor.Character == party.Leader);
+        var character = leader.Actor.Session.Selected;
+        if (!leader.Actor.IsCurrent || character?.Id != party.Leader) character = null;
+        var equipment = character?.Inventory.Items
+            .Where(item => item.Position.List == InventoryListType.Equipment && item.Position.Index is >= 0 and <= 12)
+            .OrderBy(item => item.Position.Index)
+            .Select(item => (checked((uint)item.Position.Index), checked((uint)item.Core.ItemId))).ToArray() ?? [];
+        // 目录只读团自身视图，不混入查询者的登船、回城状态。
+        var view = CombatSnapshot(party)?.View;
+        ushort location = party.Type != 3 ? (ushort)0 : view is not null
+            ? view.PreyMemberLocations.GetValueOrDefault(party.Leader, (ushort)2)
+            : character?.Position is { Town: 59, Area: 2 } ? (ushort)2 : (ushort)1;
+        var captain = new RaidPackets.RaidCaptain(party.Leader, CharacterName.Encoding.GetBytes(leader.Actor.Name), leader.Squad,
+            character?.Job ?? 0, character?.GrowType ?? 0, character?.Level ?? 0, leader.PreyPosition, location, equipment);
+        return new(party.Key, party.TitleBytes, party.Type, DisplayState(party, view), checked((byte)(view?.Phase ?? party.Started?.Phase ?? 0)),
+            party.Guide, party.RecruitRoles, captain, checked((byte)party.Members.Length));
+    }
 
     public static byte[] Record(RaidParty party, bool enableLuke = false, GameConnectionContext? recipient = null)
     {

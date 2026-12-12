@@ -49,29 +49,39 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
     // 不在这里补建类型 6 的记录，因此也不需要频道例外。
     bool MatchesType(RaidActor actor, byte type) => MatchesChannel(actor, type) && catalog.Find(type) is not null;
 
+    byte? SearchChannel(GameSession session)
+    {
+        if (!session.Ready || session.ChannelEntry is not { } entry) return null;
+        byte type = RaidTypes.FromChannelType(entry.Type);
+        return type != RaidTypes.Default && catalog.Find(type) is not null ? type : null;
+    }
+
+    internal void PushSearchSnapshot(GameConnectionContext context, long epoch, ushort character)
+    {
+        if (SearchChannel(context.Session) is not { } type) return;
+        context.Sender.Post(0, (ushort)NotiPacketType.RAID_OTHER_CHANNEL_LIST,
+            RaidProjection.SearchSnapshot(registry.CrossList(type)).Body, "raid_search_snapshot",
+            () => context.Owner.IsCurrent && context.Session.Ready && context.Session.SelectionEpoch == epoch &&
+                context.Session.Selected?.Id == character);
+    }
+
     async Task<CommandResult> SearchAsync(GameConnectionContext context, Packet request)
     {
         RaidSearchRequest parsed;
         try { parsed = RaidRequests.Search(request.Body); }
         catch (InvalidDataException) { return CommandResult.Unhandled; }
-        if (Actor(context) is not { } actor) return CommandResult.Unhandled;
         // 当前查询只返回一次快照，没有后台订阅；原生mode1关闭也不回造成功包。
         if (parsed.Closed) return CommandResult.Handled;
-        if (!MatchesType(actor, parsed.RaidType)) return CommandResult.Unhandled;
-        var snapshot = registry.CrossList(parsed.RaidType);
-        var matches = snapshot.Where(p => p.Title.Contains(parsed.Name, StringComparison.OrdinalIgnoreCase)).ToArray();
-        uint offset = Math.Min(parsed.Offset, (uint)matches.Length);
-        // 02171960..0217196D按页号乘33发送偏移，保持同一页宽，不创建额外会话或后台查询。
-        var rows = matches.Skip((int)offset).Take(33).ToArray();
-        var body = RaidPackets.SearchResults((uint)matches.Length, offset, rows.Select(p =>
-            (p.Key, p.TitleBytes, p.Type, p.Leader, CharacterName.Encoding.GetBytes(p.LeaderName),
-                p.Members.Single(m => m.Actor.Character == p.Leader).Squad, RaidProjection.CanStart(p, lukeStart is not null),
-                checked((byte)p.Members.Length), p.RecruitRoles)).ToArray(), rows.Where(p => p.Guide).Select(p => p.Key).ToHashSet(),
-                RaidProjection.PreyLeaderPositions(rows));
-        log.Write("raid_search_request", new { Connection = context.Id, parsed.RaidType, parsed.Offset,
-            Total = matches.Length, Returned = rows.Length });
+        long epoch = context.Session.SelectionEpoch;
+        if (SearchChannel(context.Session) is not { } channelType) return CommandResult.Unhandled;
+        // 普雷搜索可发 7 而建团发 3。只读目录不依赖可管理攻坚队的 Actor。
+        byte type = catalog.Find(parsed.RaidType) is null ? channelType : parsed.RaidType;
+        var page = RaidProjection.SearchSnapshot(registry.CrossList(type), parsed.RecruitingOnly, parsed.Name, parsed.Offset);
+        log.Write("raid_search_request", new { Connection = context.Id, parsed.RaidType, ResolvedType = type, parsed.Offset,
+            parsed.RecruitingOnly, page.Total, page.Returned });
         // 查询回复是请求时的只读快照；目录并发变化不能吞掉唯一756、令原生窗口继续等待。
-        await context.Notify(NotiPacketType.RAID_OTHER_CHANNEL_LIST, body, "raid_search_results", () => actor.IsCurrent);
+        await context.Notify(NotiPacketType.RAID_OTHER_CHANNEL_LIST, page.Body, "raid_search_results",
+            () => context.Owner.IsCurrent && context.Session.Ready && context.Session.SelectionEpoch == epoch);
         return CommandResult.Handled;
     }
 
@@ -543,13 +553,17 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
     public async Task<CommandResult> RequestPeerAsync(GameConnectionContext context, Packet request)
     {
         var parsed = RaidRequests.Peer(request.Body, response: false);
+        long epoch = context.Session.SelectionEpoch;
         var actor = Actor(context);
-        var other = online?.FindReadyCharacter(parsed.Character)?.CaptureRaidActor(registry);
-        var invitation = actor is null || other is null ? null : registry.Invite(actor, other, parsed.Peer);
+        var target = online?.FindReadyCharacter(parsed.Character);
+        var other = target?.CaptureRaidActor(registry);
+        var reject = target is null ? RaidPeerReject.TargetMissing : RaidPeerReject.Unavailable;
+        var invitation = actor is null || other is null || other.Character != parsed.Character
+            ? null : registry.Invite(actor, other, parsed.Peer, out reject);
         log.Write("raid_waiting_request", new { Connection = context.Id, Self = actor?.Character, Target = parsed.Character,
-            Accepted = invitation is not null, Reason = invitation is null ? "raid-invitation-unavailable" : null });
-        var replied = context.Reply(CmdPacketType.REQUEST_PEER, invitation is null ? PartyPackets.Failure(3, 10) : [1], "raid_peer_request",
-            () => actor?.IsCurrent == true);
+            Accepted = invitation is not null, Reason = invitation is null ? reject.ToString() : null });
+        var replied = context.Reply(CmdPacketType.REQUEST_PEER, invitation is null ? PartyPackets.Failure((ushort)reject, 10) : [1], "raid_peer_request",
+            () => actor?.IsCurrent ?? (context.Owner.IsCurrent && context.Session.Ready && context.Session.SelectionEpoch == epoch));
         if (invitation is not null)
             invitation.Target.Session.RaidPeerNoticeArrived?.Invoke(invitation.Target, invitation.Source, invitation.Peer, true);
         await replied;

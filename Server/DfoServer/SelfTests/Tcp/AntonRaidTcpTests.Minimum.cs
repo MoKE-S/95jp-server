@@ -40,6 +40,9 @@ internal static partial class AntonRaidTcpTests
         peer.Send(833, Search("Solo"));
         var found = Until(peer, 0, 756).Body;
         int at = 12; uint key = U32(found, at); ReadRecord(found, ref at, key);
+        int worn = checked((int)U32(found, at - 13)); // 队长装备数在9B尾之前，ReadRecord只消费固定段。
+        That(worn <= 13, "756队长仅列外观槽0至12");
+        at += 8 * worn;
         That(U32(found) == 1 && U32(found, 4) == 0 && U32(found, 8) == 1 && found.Length == at + 2 && found[at] == 1 && found[at + 1] == 0,
             "寻找攻坚队按标题列出同频道实际单人攻坚队，完整消费记录与逐成员附加状态");
         peer.Send(833, Search("absent")); Bytes(Until(peer, 0, 756).Body, new byte[12], "标题未命中返回真实空列表");

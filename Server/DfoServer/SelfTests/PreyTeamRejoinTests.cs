@@ -11,6 +11,7 @@ using DfoServer.GameWorld.Towns;
 using DfoServer.Infrastructure;
 using DfoServer.Network;
 using DfoServer.Network.Handlers;
+using DfoServer.Network.Projection;
 using DfoServer.Network.Protocol;
 using DfoServer.Persistence;
 using DfoServer.Testing;
@@ -21,6 +22,12 @@ namespace DfoServer;
 
 internal static class PreyTeamRejoinTests
 {
+    sealed class TownBlocked : IGameConnectionActivity
+    {
+        public bool BlocksTownActions => true;
+        public void Reset() { }
+    }
+
     internal static void Run(string root, TcpTestResources resources)
     {
         int before = Count;
@@ -102,13 +109,26 @@ internal static class PreyTeamRejoinTests
             using var stop = new CancellationTokenSource();
             using var log = new ServerLog(Path.Combine(root, "prey-team-rejoin", "logs"));
             byte[]? acknowledged = null;
+            List<byte[]> searches = [];
             await using var sender = new GameConnectionSender(actor.Owner, stream, stop, 0, (kind, opcode, _, body, _) =>
-            { if (kind == 1 && opcode == 666) acknowledged = body.ToArray(); });
+            {
+                if (kind == 1 && opcode == 666) acknowledged = body.ToArray();
+                if (kind == 0 && opcode == 756) searches.Add(body.ToArray());
+            });
             var context = new GameConnectionContext(new(1, IPAddress.Loopback, stream, stop), actor.Owner, actor.Session, sender);
             var commands = new GameCommandRegistry();
             new RaidHandler(log, new RaidCatalog(ImmutableDictionary<byte, RaidDefinition>.Empty.Add(3, definition)), raids,
                 start: start, parties: parties).Register(commands);
             commands.Seal();
+            var early = new GameConnectionContext(new(1, IPAddress.Loopback, stream, stop), actor.Owner, actor.Session, sender, new TownBlocked());
+            var query = new byte[17];
+            query[9] = 7;
+            That(early.Session.Ready && early.BlocksTownActions &&
+                await commands.DispatchAsync(early, new Packet(1, 833, query)) == CommandResult.Handled &&
+                await commands.DispatchAsync(early, new Packet(1, 833, [1])) == CommandResult.Handled,
+                "会话就绪但无法捕获管理Actor时仍处理833查询和单字节关闭");
+            await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            That(searches.Count == 1 && TcpPeer.U32(searches[0], 12) == raids.Find(actor)!.Key, "早期查询只发一份756，关闭不回包");
             That(await commands.DispatchAsync(context, new Packet(1, 666, [])) == CommandResult.Handled,
                 "缺图普通开团沿原666分派，使用内存传输及真实SQLite，不冒称socket或客户端验收");
             await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
@@ -141,6 +161,11 @@ internal static class PreyTeamRejoinTests
             }
             PreyTeamPhaseReturnTests.RunMembers(script, actors, rewards.CreateTeam(false, false, _ => 0));
             var original = raids.Find(leader)!;
+            Bytes(RaidProjection.SearchSnapshot(raids.CrossList(3)).Body, new byte[12], "默认招募目录排除已开战团");
+            var active = RaidProjection.SearchSnapshot(raids.CrossList(3), recruitingOnly: false).Body;
+            That(TcpPeer.U32(active) == 1 && TcpPeer.U32(active, 8) == 1 && TcpPeer.U32(active, 12) == original.Key &&
+                active[21 + original.TitleBytes.Length] == RaidProjection.DisplayState(original, battle.View) &&
+                active[21 + original.TitleBytes.Length] != 0, "取消勾选后返回原团真实战斗状态");
             That(actors.All(actor => parties.Current(actor.Session) is null), "开团保留全局编队标记，不据此建立实际Party");
             That(battle is { Kind: RaidKind.Prey, PreyGuide: false, SupportsLukeRejoin: true } && battle.LukeRejoinWindow == TimeSpan.FromSeconds(7),
                 "普通重返使用当前资源窗口且战场模式明确");
@@ -194,6 +219,8 @@ internal static class PreyTeamRejoinTests
             actors[11] = fresh;
             foreach (var actor in actors.Reverse()) Disconnect(actor);
             That(raids.Find(original.Key, original.Channel) is { Members.IsEmpty: true }, "全团离线保留原普通团和Battle");
+            Bytes(RaidProjection.SearchSnapshot(raids.CrossList(3), recruitingOnly: false, offset: 33).Body, new byte[12],
+                "保留空团先于计数分页排除，偏移钳制到零且不构造缺队长的行");
             clock.Advance(6);
             var returning = Login(0, false);
             That(Restore(returning, original.Key).Accepted && ReferenceEquals(returning.Session.CurrentRaidBattle(returning), battle),
