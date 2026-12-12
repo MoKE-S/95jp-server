@@ -25,7 +25,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     MarriageProjection? marriage = null, ServerEventService? events = null, MileageShopCatalog? mileageShop = null,
     Func<CashShopPromotionCatalog>? promotionCatalog = null, CashShopPromotionPageService? promotionPages = null, ItemCatalog? items = null,
     DfoServer.Game.Inventory.Services.InventoryKnightShieldService? knightShields = null, bool epicRoadAvailable = false,
-    CashShopCatalog? cashShop = null)
+    CashShopCatalog? cashShop = null, PublicProfileStatBonus? publicProfileStats = null)
 {
     const ushort JonathanVisibleEvent = 2395;
     internal const ushort BattlePassEventId = 2520;
@@ -260,18 +260,23 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         var actor = TownPackets.Actor(character, snapshot.PvpGrade, snapshot.Channel, now.ToUnixTimeSeconds(), snapshot.AdventureName,
             snapshot.Phase == DfoServer.Game.Session.SessionPhase.Town ? ActorSceneState.Town : ActorSceneState.Dungeon,
             snapshot.PremiumPcRoom, returningAdventurerType: snapshot.ReturningAdventurerType, marriage: context.MarriageAppearance);
-        var player = TownPackets.OtherPlayer(character, stats.Compute(character), snapshot.AdventureLevel,
-            snapshot.Channel, now);
+        bool Current() => canSend() && (snapshot.ProfileCurrent?.Invoke() ?? true);
         // 公开属性依赖同一目标的Actor身份，不能复用本人Player或接收者的资产。
-        await context.Notify(NotiPacketType.USERINFO, actor, "other_player_actor", canSend);
+        await context.Notify(NotiPacketType.USERINFO, actor, "other_player_actor", Current);
+        if (!Current()) return;
+        now = timer.GetUtcNow();
+        var attributes = stats.Compute(character);
+        if (publicProfileStats is not null && snapshot.ProfileCurrent is not null && context.Session.Selected?.Id != character.Id)
+            attributes = publicProfileStats.Apply(attributes, character, snapshot.GuildBenefits, snapshot.PcRoomBuffId, now.ToUnixTimeSeconds());
+        var player = TownPackets.OtherPlayer(character, attributes, snapshot.AdventureLevel, snapshot.Channel, now);
         // 757的Actor消费者只查已有对象，必须先沿原USERINFO安装目标频道缓存。
         if (raid)
             await context.Notify(NotiPacketType.RAID_OTHER_CHANNEL_USERINFO,
-                RaidCharacterPackets.Information(snapshot.Channel, character.Id, actor, player), "raid_character_info", canSend);
+                RaidCharacterPackets.Information(snapshot.Channel, character.Id, actor, player), "raid_character_info", Current);
         else
-            await context.Notify(NotiPacketType.USERINFO, player, "other_player_info", canSend);
+            await context.Notify(NotiPacketType.USERINFO, player, "other_player_info", Current);
         foreach (var set in EchonEquipmentPackets.Snapshot(character))
-            await context.Notify(NotiPacketType.CUSTOM_ABILITY_PART_SET_OPTION, set, "other_player_echon_set", canSend);
+            await context.Notify(NotiPacketType.CUSTOM_ABILITY_PART_SET_OPTION, set, "other_player_echon_set", Current);
     }
     public async Task<TownCharacterProjection> EnterAsync(GameConnectionContext context, bool resumeTown = false)
     {

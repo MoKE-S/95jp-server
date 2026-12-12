@@ -47,6 +47,8 @@ internal static class GuildNpcPassiveBuffTests
             That(npcs.GuardianBuff(session.CaptureGuildManagement()!) is { Value: 1276, ExpiresUnix: 0 },
                 "守护石缺省一级按资源授予永久公会属性");
             var first = Plan();
+            var profile = session.PublicCharacter(character.Id)!;
+            That(profile.GuildBenefits is [{ Value: 1276 }] && profile.ProfileCurrent!(), "公开资料捕获当前选角实际投影的守护石");
             That(first.Added is [{ Value: 1276, ExpiresUnix: 0 }] && first.Deadline is null && first.IsCurrent(),
                 "首次投影含守护石永久属性且不误用属性值作为期限");
             var unchanged = Plan();
@@ -58,6 +60,8 @@ internal static class GuildNpcPassiveBuffTests
                 "无关不可变角色快照替换不丢弃已规划增益");
             Sql($"INSERT INTO guild_npc_progress(guild_id,npc_id,level,upgrade_target,upgrade_until,contract_until) VALUES(1,{GuildNpcCatalog.Guardian},2,0,0,0)");
             var upgraded = Plan();
+            That(!profile.ProfileCurrent!() && session.PublicCharacter(character.Id)!.GuildBenefits is [{ Value: 1277 }],
+                "升级后旧公开资料不再发布，新快照只含新档位");
             That(upgraded.Removed.Contains(1276u) && upgraded.Added is [{ Value: 1277 }] && !first.IsCurrent(),
                 "守护石实际升级删除旧档并授予新档，旧回执不得迟到覆盖");
             var forced = Plan(true);
@@ -65,6 +69,7 @@ internal static class GuildNpcPassiveBuffTests
                 forced.Removed.Contains(1277u) && !upgraded.IsCurrent(),
                 "强制恢复覆盖中途未送达的档位变化，清除选角期间旧属性");
             session.ReturnToRoster(); session.Select(character.Slot); session.MarkReady();
+            That(session.PublicCharacter(character.Id)!.GuildBenefits.IsEmpty, "同角色重新选角不沿用上个选角的公会投影");
             var reselected = Plan();
             That(reselected.Added is [{ Value: 1277 }] && !forced.IsCurrent(),
                 "同角色重新选角按新epoch恢复永久属性");

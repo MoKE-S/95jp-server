@@ -41,13 +41,32 @@ internal sealed record PartyResult(ushort Error, PartyNotice[] Notices)
 
 internal sealed partial class PartyService
 {
-    sealed class Invitation(PartyMember source, PartyMember target, uint peer, DateTimeOffset expires)
+    sealed class Invitation(PartyMember source, PartyMember target, uint peer, DateTimeOffset expires, GameSession? leader)
     {
+        const long Unbound = -1;
+        long membership = leader?.PartyMembershipVersion ?? Unbound;
         public readonly PartyMember Source = source, Target = target;
+        public (ushort Source, ushort Target) Key => (Source.Actor.Character.Id, Target.Actor.Character.Id);
         public readonly uint Peer = peer;
+        public bool Application => ReferenceEquals(leader, Target.Actor.Session);
         public readonly DateTimeOffset Expires = expires;
         public volatile bool Active = true;
-        public bool Current(DateTimeOffset now) => Active && now < Expires && Source.IsCurrent() && Target.IsCurrent();
+        // 队伍锁内只绑定一次；慢写泵仍检查原邀请，不随之后的名册刷新改绑。
+        public void BindFirstParty(PartyMember captain)
+        {
+            if (membership == Unbound && Same(Source.Actor, captain.Actor))
+                Volatile.Write(ref membership, captain.Actor.Session.PartyMembershipVersion);
+        }
+        public bool Involves(PartyMember member) => Same(Source.Actor, member.Actor) || Same(Target.Actor, member.Actor);
+        public bool Current(DateTimeOffset now)
+        {
+            long version = Volatile.Read(ref membership);
+            return Active && now < Expires && Source.IsCurrent() && Target.IsCurrent() &&
+                (version == Unbound || (leader ?? Source.Actor.Session).PartyMembershipVersion == version);
+        }
+        public bool Matches(PartyMember a, PartyMember b, uint peerId) => Peer == peerId && Same(Source.Actor, a.Actor) && Same(Target.Actor, b.Actor);
+        static bool Same(SocialActor a, SocialActor b) => ReferenceEquals(a.Session, b.Session) && ReferenceEquals(a.Owner, b.Owner) &&
+            a.Epoch == b.Epoch && a.Character.Id == b.Character.Id;
     }
     readonly ISocialStore social;
     readonly TimeProvider timer;
@@ -68,6 +87,19 @@ internal sealed partial class PartyService
                 if (!value.Members.Any(row => row.Actor == member.Actor) || previous.PreyBattleId != value.PreyBattleId)
                     member.Actor.Session.InvalidateNativeScenePublication();
         parties.Set(value.Id, value);
+        // 只淘汰不再能兑现的请求；未满时保留队长与散人之间的其他邀请、申请。
+        if (invitations.Count != 0)
+        {
+            var captain = value.Members.Single(m => m.Slot == value.Leader);
+            bool Conflict(PartyMember member, bool mustBeSolo) => value.Members.Any(m =>
+                ReferenceEquals(m.Actor.Session, member.Actor.Session) && m.Actor.Epoch == member.Actor.Epoch &&
+                (mustBeSolo || m.Slot != value.Leader || value.Members.Length >= value.Settings.Capacity));
+            foreach (var invite in invitations.SnapshotValues())
+            {
+                if (Conflict(invite.Source, invite.Application) || Conflict(invite.Target, !invite.Application)) Retire(invite);
+                else invite.BindFirstParty(captain);
+            }
+        }
         relayRoster?.Invoke(value.Id, value.Revision, value.Members);
     }
 
@@ -83,7 +115,12 @@ internal sealed partial class PartyService
 
     internal NativePartyPublication? CurrentNative(GameSession session) => Volatile.Read(ref nativeParties).Values
         .FirstOrDefault(p => p.Members.Any(m => ReferenceEquals(m.Actor.Session, session) && m.IsCurrent()));
-    readonly GameCacheIndex<ushort, Invitation> invitations;
+    readonly GameCacheIndex<(ushort Source, ushort Target), Invitation> invitations;
+    void Retire(Invitation invite)
+    {
+        invite.Active = false;
+        invitations.Remove(invite.Key);
+    }
     ushort nextId;
     long revision;
     readonly HashSet<ushort> reservedRaidSquads = [];
@@ -97,7 +134,7 @@ internal sealed partial class PartyService
         this.relayRoster = relayRoster;
         var cache = memory ?? new GameCache();
         parties = cache.CreateIndex<ushort, PartySnapshot>();
-        invitations = cache.CreateIndex<ushort, Invitation>();
+        invitations = cache.CreateIndex<(ushort Source, ushort Target), Invitation>();
     }
     public event Action? Changed;
     internal SemaphoreSlim EvildomWarRecoveryGate { get; } = new(1, 1);
@@ -328,10 +365,8 @@ internal sealed partial class PartyService
             lock (gate)
             {
                 var now = timer.GetUtcNow();
-                foreach (var old in invitations.SnapshotValues().Where(i => !i.Current(now)).ToArray())
-                {
-                    old.Active = false; invitations.Remove(old.Target.Actor.Character.Id);
-                }
+                foreach (var old in invitations.SnapshotValues())
+                    if (!old.Current(now)) Retire(old);
                 if (!a.IsCurrent() || !b.IsCurrent() || !source.CanChangeTownParty || !target.CanChangeTownParty) return Reject();
                 var pa = Find(a); var pb = Find(b);
                 if (pa is not null && pb is not null)
@@ -340,10 +375,10 @@ internal sealed partial class PartyService
                     pb is not null && pb.Members.Length >= pb.Settings.Capacity) return Reject(4);
                 if (pa is not null && pa.Leader != pa.Members.Single(m => ReferenceEquals(m.Actor.Session, source)).Slot ||
                     pb is not null && pb.Leader != pb.Members.Single(m => ReferenceEquals(m.Actor.Session, target)).Slot) return Reject(4);
-                if (invitations.TryGetValue(b.Actor.Character.Id, out var existing))
-                    return existing.Source.Actor == a.Actor && existing.Peer == peer ? new PartyResult(0, []) : Reject(4);
-                var invite = new Invitation(a, b, peer, now.AddSeconds(30));
-                invitations.Add(b.Actor.Character.Id, invite);
+                if (invitations.TryGetValue((a.Actor.Character.Id, b.Actor.Character.Id), out var existing))
+                    return existing.Matches(a, b, peer) ? new PartyResult(0, []) : Reject(4);
+                var invite = new Invitation(a, b, peer, now.AddSeconds(30), pa is not null ? source : pb is not null ? target : null);
+                invitations.Add(invite.Key, invite);
                 return new PartyResult(0, [new(PartyNoticeKind.Invite, b, a, PeerId: peer,
                     Guard: () => invite.Current(timer.GetUtcNow())) { InviteDisplay = display }]);
             }
@@ -355,7 +390,7 @@ internal sealed partial class PartyService
         Invitation? invite;
         lock (gate)
         {
-            invitations.TryGetValue(target.Selected?.Id ?? 0, out invite);
+            invitations.TryGetValue((sourceId, target.Selected?.Id ?? 0), out invite);
             // 客户端可连续发送两次接受；已经同队的当前会话只确认完成，不重发名册。
             if (invite is null && accept && sourceId != target.Selected?.Id && parties.SnapshotValues().Any(p =>
                 p.Members.Any(m => ReferenceEquals(m.Actor.Session, target) && m.IsCurrent()) &&
@@ -371,9 +406,9 @@ internal sealed partial class PartyService
             {
                 if (!invite.Current(timer.GetUtcNow()) || !a.Actor.Session.CanChangeTownParty ||
                     !b.Actor.Session.CanChangeTownParty || a.Actor.Session.StartedRaid is not null || b.Actor.Session.StartedRaid is not null ||
-                    !invitations.TryGetValue(b.Actor.Character.Id, out var current) || !ReferenceEquals(current, invite))
+                    !invitations.TryGetValue(invite.Key, out var current) || !ReferenceEquals(current, invite))
                     return Reject();
-                invite.Active = false; invitations.Remove(b.Actor.Character.Id);
+                Retire(invite);
                 if (!accept) return new PartyResult(0, [new(PartyNoticeKind.Refused, a, b,
                     Guard: () => a.IsCurrent() && !invite.Active)]);
                 var pa = Find(a); var pb = Find(b);
@@ -461,6 +496,9 @@ internal sealed partial class PartyService
             removed = [..removed, ..remaining];
             remaining = [];
         }
+        if (invitations.Count != 0)
+            foreach (var invite in invitations.SnapshotValues())
+                if (removed.Any(invite.Involves)) Retire(invite);
         var notices = removed.Select(m =>
         {
             long membership = m.Actor.Session.AdvancePartyMembership();
@@ -538,11 +576,9 @@ internal sealed partial class PartyService
         List<PartyNotice> notices = [];
         lock (gate)
         {
-            foreach (var invite in invitations.SnapshotValues().Where(i => ReferenceEquals(i.Source.Actor.Session, session) ||
-                ReferenceEquals(i.Target.Actor.Session, session)).ToArray())
-            {
-                invite.Active = false; invitations.Remove(invite.Target.Actor.Character.Id);
-            }
+            foreach (var invite in invitations.SnapshotValues())
+                if (ReferenceEquals(invite.Source.Actor.Session, session) && invite.Source.Actor.Epoch != retainedEpoch ||
+                    ReferenceEquals(invite.Target.Actor.Session, session) && invite.Target.Actor.Epoch != retainedEpoch) Retire(invite);
             foreach (var party in parties.SnapshotValues().ToArray())
             {
                 var removed = party.Members.Where(m => ReferenceEquals(m.Actor.Session, session) && m.Actor.Epoch != retainedEpoch).ToArray();

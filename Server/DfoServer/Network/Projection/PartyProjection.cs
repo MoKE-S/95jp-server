@@ -1,4 +1,5 @@
 using DfoServer.Game.Party;
+using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Session;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Protocol;
@@ -8,6 +9,20 @@ namespace DfoServer.Network.Projection;
 
 internal static class PartyProjection
 {
+    static Func<ushort, byte> Stamina(PartySnapshot party)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return id =>
+        {
+            var actor = party.Members.Single(m => m.Actor.Character.Id == id).Actor;
+            return actor.Session is { Phase: SessionPhase.Town, Selected: { } c } && actor.IsCurrent() && c.Id == id
+                ? StaminaRecoveryService.Percent(c.Inventory, now) : (byte)100;
+        };
+    }
+
+    internal static byte[] Realtime(PartySnapshot? party) => party is null ? PartyPackets.Realtime([]) :
+        PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray(), Stamina(party));
+
     internal static byte[]? EndpointsFor(GameConnectionContext context, PartySnapshot party,
         out Action? written, out Func<bool>? current)
     {
@@ -19,7 +34,7 @@ internal static class PartyProjection
         if (context.PartyRelay is { } relay)
             rows = relay.RewriteParty(party.Id, party.Revision, context.Session, party.Members.Select(m =>
                 new UdpRelayMemberIdentity(m.Actor.Session, m.Actor.Character.Id, m.Actor.Epoch)).ToArray(), rows, out written, out current);
-        return rows is null ? null : PartyPackets.Endpoints(rows);
+        return rows is null ? null : PartyPackets.Endpoints(rows, Stamina(party));
     }
 
     internal static GameConnectionSender.BatchFrame[] RosterFrames(byte[] endpoints, byte[] roster, string before, string middle,
@@ -84,7 +99,6 @@ internal static class PartyProjection
         {
             var channel = party.Members[0].Identity.Channel;
             var members = party.Members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray();
-            byte[] Realtime() => PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray());
             byte[] Information(bool removed = false) => PartyPackets.Information(party.Id, channel.ServerIndex,
                 checked((byte)channel.Number), members, party.Leader, removed, party.Settings);
             void EndpointsWritten(byte[] body, Action? written)
@@ -129,7 +143,7 @@ internal static class PartyProjection
                 // 只恢复切区者的队伍栏；重复Actor会替换客户端成员引用并触发入队音效。
                 Post(NotiPacketType.PARTY_INFO, PartyPackets.Information(party.Id, channel.ServerIndex,
                     checked((byte)channel.Number), members, party.Leader, false, party.Settings), "party_scene_info");
-                Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO, Realtime(), "party_scene_realtime");
+                Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO, Realtime(party), "party_scene_realtime");
                 PostRelayHint(context, party, Guard);
                 return;
             }
@@ -147,7 +161,7 @@ internal static class PartyProjection
                     frames.AddRange(RosterFrames(leaderEndpoints, Information(), "party_endpoints", "party_info",
                         "party_endpoints_after_roster", endpointsWritten, () => context.WrittenPartyRoster = new(party.Members, leaderEndpoints)));
                     frames.Add(new(0, (ushort)NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_host"));
-                    frames.Add(new(0, (ushort)NotiPacketType.PARTY_MEMBER_REALTIME_INFO, Realtime(), "party_leader_realtime"));
+                    frames.Add(new(0, (ushort)NotiPacketType.PARTY_MEMBER_REALTIME_INFO, Realtime(party), "party_leader_realtime"));
                     // 旧批次失效时接管首次发布，队友 Actor 须先于完整名册安装。
                     context.Sender.PostBatch(frames, Guard, () => Guard() && (endpointsCurrent?.Invoke() ?? true), recoverExpiredScope: true);
                     return;
@@ -155,17 +169,17 @@ internal static class PartyProjection
                 if (leaderEndpoints is not null)
                     context.Sender.TryPost(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, leaderEndpoints, "party_leader_endpoints",
                         () => Guard() && (endpointsCurrent?.Invoke() ?? true) && context.WrittenPartyRoster is { } latest &&
-                            ReferenceEquals(latest.Members, party.Members) && !latest.Endpoints.AsSpan().SequenceEqual(leaderEndpoints),
+                            ReferenceEquals(latest.Members, party.Members) && !PartyPackets.SameRoutes(latest.Endpoints, leaderEndpoints),
                         afterWritten: () => EndpointsWritten(leaderEndpoints, endpointsWritten));
                 Post(NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_host");
                 Post(NotiPacketType.PARTY_INFO, PartyPackets.Members(party.Id, channel.ServerIndex,
                     checked((byte)channel.Number), members, party.Leader, party.Settings), "party_leader_info");
-                Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO, Realtime(), "party_leader_realtime");
+                Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO, Realtime(party), "party_leader_realtime");
                 return;
             }
             if (notice.Kind == PartyNoticeKind.Updated && notice.Recipient.Actor.Session.PartyDungeon is not null)
             {
-                // 副本中离队只更新名册，不能重建幸存者Actor或用城镇100%覆盖战斗血蓝。
+                // 副本中离队只更新名册，不能重建幸存者Actor或用城镇虚弱值覆盖战斗血蓝。
                 Post(NotiPacketType.PARTY_INFO, PartyPackets.Members(party.Id, channel.ServerIndex,
                     checked((byte)channel.Number), members, party.Leader, party.Settings), "party_dungeon_members");
                 Post(NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_dungeon_members_host");
@@ -176,7 +190,7 @@ internal static class PartyProjection
                 foreach (var member in party.Members)
                     if (member.Actor.Session.PublicCharacter(member.Actor.Character.Id) is { } current) Actor(current);
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
-                    PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_realtime");
+                    Realtime(party), "party_realtime");
             }
             byte[]? endpoints = null;
             Action? written = null;
@@ -204,7 +218,7 @@ internal static class PartyProjection
             {
                 // 成员增减后的名册可替换成员对象，端点和血条必须安装到最终对象。
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
-                    PartyPackets.Realtime(party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_realtime_after_roster");
+                    Realtime(party), "party_realtime_after_roster");
                 Post(NotiPacketType.UDP_HOST, PartyPackets.Host(party.Leader), "party_host");
             }
         }

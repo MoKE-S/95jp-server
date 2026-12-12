@@ -122,7 +122,7 @@ internal static class SettingsPackets
         if (bank.IsDefault) return 0;
         if (bank.Length != DfoServer.Game.Settings.ClientSettingsService.QuickChatLength)
             throw new InvalidDataException("快捷聊天银行回放长度不匹配");
-        return bank.Length;
+        return bank.AsSpan().IndexOfAnyExcept((byte)0) < 0 ? 0 : bank.Length;
     }
 
     public static byte[] CharacterOptions(ImmutableArray<byte> options)

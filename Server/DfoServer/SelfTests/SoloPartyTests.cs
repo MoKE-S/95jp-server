@@ -6,6 +6,9 @@ using DfoServer.Game.Session;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Parsers;
+using DfoServer.Network;
+using DfoServer.Network.Protocol;
+using DfoServer.Network.Projection;
 using DfoServer.Persistence;
 using static DfoServer.Testing.TestCheck;
 
@@ -141,6 +144,7 @@ internal static class SoloPartyTests
             var leader = sessions[0];
             ushort id = leader.Selected!.Id;
             That(!parties.Invite(leader, sessions[1], 1, blocked: true).Accepted, "交互占用不能邀请");
+            CrossInvites(parties, leader, sessions[1], sessions[2]).GetAwaiter().GetResult();
             var refused = parties.Invite(leader, sessions[1], 1);
             That(refused.Accepted && parties.Respond(sessions[1], id, 2, false).Notices.Single().Kind == PartyNoticeKind.Refused &&
                 !parties.HasMultipleMembers(leader), "拒绝邀请不创建队伍");
@@ -170,6 +174,91 @@ internal static class SoloPartyTests
             That(parties.Snapshot().Length == 0 && memory.Count == 0, "成员全部离开释放共享队伍与邀请索引");
         }
         finally { TestFiles.DeleteDirectory(root, true); }
+    }
+
+    static async Task CrossInvites(PartyService parties, GameSession a, GameSession b, GameSession c)
+    {
+        ushort aid = a.Selected!.Id, bid = b.Selected!.Id;
+        var ac = parties.Invite(a, c, 1);
+        var bc = parties.Invite(b, c, 2);
+        That(ac.Accepted && bc.Accepted && ac.Notices.Single().Guard!() && bc.Notices.Single().Guard!(), "两名邀请者可同时邀请同一角色");
+        That(a.Move(new(12, 10, 0, 0, 0, 0)) && parties.Invite(a, c, 1) is { Accepted: true, Notices.Length: 0 } &&
+            !parties.Invite(a, c, 9).Accepted, "移动后同请求幂等，但不同peer不能覆盖在途邀请");
+        That(parties.Respond(c, bid, 3, false).Accepted && ac.Notices[0].Guard!() && !bc.Notices[0].Guard!(),
+            "拒绝B不影响A");
+        bc = parties.Invite(b, c, 2);
+        using var stop = new CancellationTokenSource();
+        using var stream = new GameSenderBudgetTests.HeldStream();
+        await using var pump = new GameConnectionSender(c.CaptureSocialActor()!.Owner, stream, stop, 0, (_, _, _, _, _) => { });
+        var context = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, stream, stop), c.CaptureSocialActor()!.Owner, c, pump);
+        var held = pump.Send(1, 1278, [1], "held");
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            PartyProjection.Notice(context, bc.Notices.Single());
+            That(parties.Respond(c, aid, 3, true).Accepted && !bc.Notices[0].Guard!() &&
+                !parties.Respond(c, bid, 3, true).Accepted && parties.Current(b) is null, "接受A后B的在途邀请同时失效");
+            That(parties.Invite(c, b, 2).Error == 4, "队员不得绕过队长资格邀请他人");
+            parties.Detach(c); parties.Detach(a);
+            That(!parties.Respond(c, bid, 3, true).Accepted, "离开新队后不能消费旧邀请");
+            var incoming = parties.Invite(b, c, 2).Notices.Single();
+            That(parties.Invite(c, a, 3).Accepted && parties.Respond(a, c.Selected!.Id, 1, true).Accepted &&
+                !incoming.Guard!() && !parties.Respond(c, bid, 3, true).Accepted, "目标另行成为队长后，旧邀请不能反转为入队申请");
+            That(parties.Invite(b, c, 2).Accepted && parties.Respond(c, bid, 3, true).Accepted,
+                "仍允许新的散人申请加入当前队长的队伍");
+            parties.Detach(b);
+            var application = parties.Invite(b, c, 2).Notices.Single();
+            That(parties.Leave(c).Accepted && !application.Guard!() && !parties.Respond(c, bid, 3, true).Accepted,
+                "队长离开后旧入队申请不能反转为建队邀请");
+            parties.Detach(a);
+            var old = parties.Invite(b, c, 2).Notices.Single();
+            PartyProjection.Notice(context, old);
+            c.ReturnToRoster(); c.Select(0); c.MarkReady();
+            That(!old.Guard!() && !parties.Respond(c, bid, 3, true).Accepted && parties.Invite(b, c, 2).Accepted,
+                "同连接重选角色淘汰旧邀请，允许再次邀请");
+            parties.Detach(c, c.SelectionEpoch);
+            That(parties.Respond(c, bid, 3, false).Accepted, "迟到的旧选角清理不移除当前选角邀请");
+            PendingLeaderInvites(parties, a, b, c, context);
+        }
+        finally { stream.Release.TrySetResult(); }
+        await Task.WhenAll(held, pump.DrainAsync()).WaitAsync(TimeSpan.FromSeconds(5));
+        That(stream.Frames.Count == 1 && !stop.IsCancellationRequested, "慢写泵不写失效邀请和关联Actor，连接健康");
+        parties.Detach(a);
+    }
+
+    static void PendingLeaderInvites(PartyService parties, GameSession a, GameSession b, GameSession c, GameConnectionContext context)
+    {
+        ushort aid = a.Selected!.Id;
+        PartyNotice FormWithPendingInvite()
+        {
+            That(parties.Invite(a, b, 1).Accepted, "散人A邀请B");
+            var pending = parties.Invite(a, c, 1).Notices.Single();
+            That(parties.Respond(b, aid, 2, true).Accepted && pending.Guard!() &&
+                parties.Invite(a, c, 1) is { Accepted: true, Notices.Length: 0 }, "B接受后A给C的原邀请仍有效且重邀幂等");
+            return pending;
+        }
+
+        FormWithPendingInvite();
+        var first = parties.Current(a)!;
+        That(parties.Respond(c, aid, 3, true).Accepted && parties.Current(c) is { Members.Length: 3 } joined && joined.Id == first.Id,
+            "C随后接受，正常加入A/B的原队伍");
+        parties.Detach(c); parties.Detach(b); parties.Detach(a);
+
+        foreach (bool recreate in new[] { false, true })
+        {
+            var pending = FormWithPendingInvite();
+            PartyProjection.Notice(context, pending);
+            ushort id = parties.Current(a)!.Id;
+            That(parties.Leave(a).Accepted && parties.Current(b) is { Leader: 1 } inherited && inherited.Id == id,
+                "A主动退队，B继任且原队保留");
+            if (recreate)
+                That(parties.SetInformation(a, 0, PartySettings.Default).Accepted && parties.Current(a)!.Id != id,
+                    "原选角A另建新队");
+            var before = parties.Current(a);
+            That(!pending.Guard!() && !parties.Respond(c, aid, 3, true).Accepted && parties.Current(c) is null &&
+                ReferenceEquals(parties.Current(a), before), recreate ? "旧邀请不能把C拉入新队" : "旧邀请不能与已退队的A建队");
+            parties.Detach(b);
+        }
     }
 
     sealed class PartyClock : TimeProvider

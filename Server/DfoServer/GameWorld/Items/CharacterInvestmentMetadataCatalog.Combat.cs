@@ -32,6 +32,7 @@ internal sealed record CombatSetTier(int Threshold, ImmutableArray<CombatEffectR
 internal sealed partial class CharacterInvestmentMetadataCatalog
 {
     readonly ConcurrentDictionary<int, Lazy<ImmutableArray<CombatEffectRow>>> combatItems = new();
+    readonly ConcurrentDictionary<int, Lazy<ImmutableArray<CombatEffectRow>>> publicItems = new();
     readonly ConcurrentDictionary<int, Lazy<ImmutableArray<CombatSetTier>>> combatSets = new();
     readonly Lazy<ImmutableDictionary<int, ImmutableArray<CombatEffectRow>>> combatCollectBox;
 
@@ -68,11 +69,14 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
     // 仅供资源自测普查；运行时按已穿戴物品逐件查询。
     internal IEnumerable<int> CombatEquipmentIds => equipment.Keys;
 
-    public ImmutableArray<CombatEffectRow> ReadCombatEffects(int itemId)
+    public ImmutableArray<CombatEffectRow> ReadCombatEffects(int itemId) => ReadEffects(itemId, false);
+    internal ImmutableArray<CombatEffectRow> ReadPublicStatEffects(int itemId) => ReadEffects(itemId, true);
+
+    ImmutableArray<CombatEffectRow> ReadEffects(int itemId, bool profile)
     {
         if (!equipment.TryGetValue(itemId, out var path))
             throw new InvalidDataException("战斗力装备模板不存在");
-        return combatItems.GetOrAdd(itemId, _ => new(() =>
+        return (profile ? publicItems : combatItems).GetOrAdd(itemId, _ => new(() =>
         {
             var chain = EquipmentChain(Path("equipment", path));
             var names = chain.SelectMany(document => document.Sections.Select(row => row.Name)).Distinct(StringComparer.Ordinal);
@@ -84,7 +88,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
             {
                 CollectRows(document.Sections, rows, true, false,
                     row => effective.TryGetValue(row.Name, out var section) &&
-                        section.Any(candidate => ReferenceEquals(candidate, row)));
+                        section.Any(candidate => ReferenceEquals(candidate, row)), profile);
             }
             return rows.ToImmutable();
         })).Value;
@@ -136,7 +140,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
     }
 
     void CollectRows(ImmutableArray<PvfTokenSection> sections, ImmutableArray<CombatEffectRow>.Builder output,
-        bool root, bool conditional, Func<PvfTokenSection, bool>? included = null)
+        bool root, bool conditional, Func<PvfTokenSection, bool>? included = null, bool profile = false)
     {
         PvfTokenSection? condition = null;
         foreach (var row in sections)
@@ -149,7 +153,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
             if (row.Name == "then" && condition is { IsBlock: true })
             {
                 var rows = ImmutableArray.CreateBuilder<CombatEffectRow>();
-                Collect(row, rows, root, conditional);
+                Collect(row, rows, root, conditional, profile);
                 bool highestElement = IsHighestElementWhiteCondition(condition, row, out int whiteGroup);
                 bool standing = IsStandingCondition(condition, row, out int? minimum, out int maximum);
                 foreach (var effect in rows)
@@ -165,7 +169,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
                     } : effect);
             }
             else
-                Collect(row, output, root, conditional);
+                Collect(row, output, root, conditional, profile);
             condition = row.Name == "if" && !conditional ? row : null;
         }
     }
@@ -263,8 +267,9 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
         });
     }
 
-    void Collect(PvfTokenSection row, ImmutableArray<CombatEffectRow>.Builder rows, bool root, bool conditional = false)
+    void Collect(PvfTokenSection row, ImmutableArray<CombatEffectRow>.Builder rows, bool root, bool conditional = false, bool profile = false)
     {
+        bool Defense(string name) => profile && name is "physical defense" or "magical defense";
         conditional |= row.Name is "stat by condition" or "if" or "then" or "else" or "condition";
         InvalidDataException Invalid() => new("战斗力词条无效: " + row.Name);
         double Amount(int index)
@@ -280,7 +285,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
                 CollectRows(row.Children, pvp, false, conditional);
                 foreach (var effect in pvp) rows.Add(effect with { ExcludedFromRework = true });
                 return;
-            case var name when root && RootStats.Contains(name):
+            case var name when root && (RootStats.Contains(name) || Defense(name)):
                 if (row.IsBlock || row.Values.IsEmpty) throw Invalid();
                 // 根属性允许资源中的数值向量，但不能越过坏字段寻找后续数值。
                 if (row.Values.Any(t => Number(t) is null)) throw Invalid();
@@ -301,7 +306,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
             case "unique stat by condition":
                 int offset = row.Name == "unique stat by condition" ? 1 : 0;
                 if (row.Values.Length <= offset || Text(row.Values[offset]) is not { } stat) throw Invalid();
-                if (!StatBlockStats.Contains(stat)) break;
+                if (!StatBlockStats.Contains(stat) && !Defense(stat)) break;
                 if (row.Values.Length < offset + 3 || Text(row.Values[offset + 1]) is not ("+" or "%")) throw Invalid();
                 rows.Add(new(stat, Text(row.Values[offset + 1])!, "", Amount(offset + 2), conditional)
                 {
@@ -324,7 +329,7 @@ internal sealed partial class CharacterInvestmentMetadataCatalog
                         { WhiteSelector = row.Values[0].Value });
                 break;
         }
-        CollectRows(row.Children, rows, false, conditional);
+        CollectRows(row.Children, rows, false, conditional, profile: profile);
     }
 
     // 与 Effective 同为子层优先，但允许同名字段同时出现在条件块内（伤害词条常见）。

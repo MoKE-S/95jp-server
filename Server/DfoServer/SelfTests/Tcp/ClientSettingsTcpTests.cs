@@ -416,6 +416,14 @@ internal static partial class ClientSettingsTcpTests
 
     const string QuickChatAccount = "chatowner";
 
+    internal static async Task RunQuickChatAsync(ServerOptions source, string root, TcpTestResources resources)
+    {
+        await using var fixture = new TcpTestFixture(source, Path.Combine(root, "quick-chat"), resources: resources,
+            clock: new SettingsClock(DateTimeOffset.UtcNow));
+        await fixture.StartAsync();
+        QuickChatScope(fixture, new ClientSettingsTimings());
+    }
+
     static void QuickChatScope(TcpTestFixture fixture, ClientSettingsTimings timings)
     {
         byte[] main = Payload(ClientSettingsService.GameOptionLength, 41);
@@ -475,6 +483,22 @@ internal static partial class ClientSettingsTcpTests
             That(fixture.Query("SELECT hex(quick_chat) FROM account_quick_chat WHERE account=$p0 AND bank=0", QuickChatAccount)
                 is [[string text]] && text == Convert.ToHexString(bank0), "368多余尾部断开连接，畸形请求不覆盖银行");
         }
+        using (var peer = Open(fixture, QuickChatAccount))
+        {
+            SelectQuickChat(peer, 0, main, bank0, bank1);
+            byte[] cleared = new byte[ClientSettingsService.QuickChatLength];
+            peer.Send(368, [0, .. Blob(cleared)]);
+            peer.Barrier();
+            ReturnSelection(peer);
+            SelectQuickChat(peer, 1, main, [], bank1);
+            peer.Send(368, [1, .. Blob(cleared)]);
+            peer.Barrier();
+            That(fixture.Query("SELECT length(quick_chat) FROM account_quick_chat WHERE account=$p0 ORDER BY bank", QuickChatAccount)
+                is [[300L], [300L]], "清空仍按368原文保留两份300B");
+            Exit(peer);
+        }
+        using (var peer = Open(fixture, QuickChatAccount))
+            SelectQuickChat(peer, 0, main, [], []);
     }
 
     static void SelectQuickChat(TcpPeer peer, ushort slot, byte[] main, byte[] bank0, byte[] bank1)

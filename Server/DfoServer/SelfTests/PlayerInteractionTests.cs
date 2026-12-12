@@ -55,6 +55,18 @@ internal static class PlayerInteractionTests
         var vitalityCharacter = new Character(4, 0, "PartyVitals", 0, new(0, 0, 0, 0), null);
         byte[] townActor = TownPackets.Actor(vitalityCharacter, 0);
         byte[] dungeonActor = TownPackets.Actor(vitalityCharacter, 0, sceneState: ActorSceneState.Dungeon);
+        var weakened = vitalityCharacter with { Inventory = vitalityCharacter.Inventory with { StaminaUntil = 700 } };
+        That(TownPackets.Actor(weakened, 0, utcSeconds: 100)[^18] == 10 && TownPackets.Actor(weakened, 0, utcSeconds: 700)[^18] == 100 &&
+            TownPackets.Actor(weakened, 0, utcSeconds: 100, sceneState: ActorSceneState.Dungeon)[^18] == 0,
+            "城镇Actor按虚弱期限恢复，副本Actor不覆盖战斗血量");
+        var routes = PartyPackets.Endpoints([new(1, endpoint, 123), new(2, endpoint, 234)]);
+        var changed = routes.ToArray();
+        for (int i = 0; i < routes.Length; i++)
+        {
+            changed[i] ^= 1;
+            That(PartyPackets.SameRoutes(routes, changed) == (i is 22 or 44), $"11路由仅忽略各行虚弱字节，偏移{i}");
+            changed[i] ^= 1;
+        }
         That(townActor[^18] == 100 && dungeonActor[^18] == 0 && townActor.Length == dungeonActor.Length &&
             townActor.Zip(dungeonActor).Count(pair => pair.First != pair.Second) == 2,
             "Actor尾部百分比与153使用同一城镇100%合同，副本保持原值；只改变场景位及百分比，不移动字段");

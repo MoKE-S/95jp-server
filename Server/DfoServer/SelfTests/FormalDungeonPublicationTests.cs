@@ -958,13 +958,21 @@ internal static class FormalDungeonPublicationTests
                     !stop.IsCancellationRequested, $"{mode} 首份端点{(duringWrite ? "写出中" : "开写前")}换队长，补齐 Actor、端点与新队长完整名册");
 
                 int sent = stream.Frames.Count;
+                var weakened = first.Session.PlanAndCommitInventory(c => new(true, 0, new(c.Inventory,
+                    c.Inventory with { StaminaUntil = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 600 }, "test_party_stamina", new(c, null))));
+                Check(weakened.Accepted, "慢写换队长夹具写入真实虚弱期限");
                 PartyProjection.Notice(context, Notice(parties.TransferLeader(second.Session, 0), PartyNoticeKind.LeaderChanged));
                 await sender.DrainAsync().WaitAsync(timeout);
                 var delta = stream.Frames.Skip(sent).ToArray();
                 Check(delta.Select(frame => frame[1]).SequenceEqual(new byte[] { 26, 9, 153 }) &&
                     delta[1].AsSpan(16).SequenceEqual(PartyPackets.Members(party.Id, channel.ServerIndex,
                         checked((byte)channel.Number), members, 0, party.Settings)) &&
-                    !stop.IsCancellationRequested, $"{mode} 完成首次发布后换队长只发原成员增量");
+                    delta[2][19] == 10 && !stop.IsCancellationRequested, $"{mode} 仅虚弱值变化时换队长只发原成员增量，153显示10%");
+                var latestEndpoints = PartyProjection.EndpointsFor(context, parties.Current(first.Session)!, out _, out _)!;
+                Check(latestEndpoints[22] == 10 && PartyPackets.SameRoutes(roster[^2].AsSpan(16), latestEndpoints),
+                    $"{mode} 端点路由不因虚弱变化重配，11当前尾字节为10");
+                Check(first.Session.PlanAndCommitInventory(c => new(true, 0, new(c.Inventory,
+                    c.Inventory with { StaminaUntil = 0 }, "test_party_recover", new(c, null)))).Accepted, "恢复后下一轮沿用同一连接");
                 parties.Leave(first.Session);
                 parties.Leave(second.Session);
             }
@@ -1010,6 +1018,9 @@ internal static class FormalDungeonPublicationTests
             }
 
             Check(parties.Invite(first.Session, second.Session, 1).Accepted, $"{mode}/{timing} 建立真实组队邀请");
+            Check(first.Session.Travel(new(38, 0, 629, 196, 5, 38, 2, 0)) &&
+                parties.Invite(first.Session, second.Session, 1) is { Accepted: true, Notices.Length: 0 } &&
+                first.Session.Travel(new(38, 2, 1085, 249, 5, 38, 0, 0)), "跨区后相同邀请幂等，仍能接受原邀请");
             var joined = parties.Respond(second.Session, first.Created.Id, 2, true);
             PartyProjection.Notice(context, ForFirst(joined.Notices, PartyNoticeKind.Updated));
             await sender.DrainAsync().WaitAsync(timeout);
@@ -1018,6 +1029,9 @@ internal static class FormalDungeonPublicationTests
                 BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(17)) == first.Created.Id),
                 $"{mode}/{timing} 首次完整名册的端点只含 A");
 
+            Check(second.Session.PlanAndCommitInventory(c => new(true, 0, new(c.Inventory,
+                c.Inventory with { StaminaUntil = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 600 }, "test_peer_stamina", new(c, null)))).Accepted,
+                "迟报端点前队友进入虚弱状态");
             bool aba = timing == "aba";
             if (aba)
             {
@@ -1038,6 +1052,8 @@ internal static class FormalDungeonPublicationTests
             stream.Release.TrySetResult();
             await sender.DrainAsync().WaitAsync(timeout);
             var endpointFrames = stream.Frames.Skip(start).Where(frame => frame[1] == 11).ToArray();
+            Check(endpointFrames.Length > 0 && endpointFrames.All(frame => frame[16 + endpointRowSize * 2] == 10),
+                $"{mode}/{timing} 实际写出的第二行端点携带队友虚弱百分比");
             if (aba)
             {
                 // NOTI 11 的第二行端口在 Actor 与两个 IPv4 之后，使用网络字节序。

@@ -146,6 +146,9 @@ internal static partial class SettingsProtocolTests
         foreach (byte[] bad in new[] { Array.Empty<byte>(), valid[..4], valid[..^1], extra })
             Reject<InvalidDataException>(() => SettingsRequests.QuickChat(bad), "368空包、截断或多余尾部拒绝");
         byte[] oneBank = [.. Body(game), .. Body(bank0), 0, 0, 0, 0];
+        That(SettingsPackets.GameOptions([.. game], [.. bank0], [.. new byte[300]]).SequenceEqual(oneBank) &&
+            SettingsPackets.GameOptionsInitialization([.. new byte[300]], [.. new byte[300]]).Length == 216,
+            "173 已清空的整段银行按零长回放，不影响另一银行与初始化主区");
         That(SettingsPackets.GameOptions(game.ToImmutableArray(), [.. bank0]).SequenceEqual(oneBank),
             "173主设置后回放银行0完整原文，缺省银行1保留零长度");
         byte[] twoBanks = [.. Body(game), .. Body(bank0), .. Body(bank1)];

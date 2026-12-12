@@ -30,9 +30,13 @@ internal sealed class SocialProjection(SocialService service, ISocialStore store
         var endpointPeers = peers.Where(peer => peer.Endpoint is not null && EndpointCurrent(peer)).ToArray();
         byte[]? PrepareEndpoints()
         {
-            var rows = endpointPeers.Where(EndpointCurrent).Select(peer =>
-                new PartyEndpointRow(peer.Identity.Character.Id, peer.Endpoint!, peer.PeerAccount)).ToArray();
-            return rows.Length == 0 ? null : PartyPackets.Endpoints(rows);
+            var active = endpointPeers.Where(EndpointCurrent).ToArray();
+            if (active.Length == 0) return null;
+            var now = DateTimeOffset.UtcNow;
+            var stamina = active.ToDictionary(p => p.Identity.Character.Id, p => Game.Inventory.Services.StaminaRecoveryService.Percent(
+                p.Identity.Character.Inventory, now));
+            return PartyPackets.Endpoints(active.Select(p => new PartyEndpointRow(p.Identity.Character.Id, p.Endpoint!, p.PeerAccount)).ToArray(),
+                id => stamina[id]);
         }
         if (endpointPeers.Length != 0)
             context.Sender.PostPrepared(0, (ushort)NotiPacketType.USER_UDP_IP_PORT, 1 + 22 * endpointPeers.Length,

@@ -32,8 +32,7 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
         if (context.Session.CaptureSocialActor() is not { } actor) return CommandResult.Handled;
         long membership = context.Session.PartyMembershipVersion;
         var party = parties.Current(context.Session);
-        var rows = party?.Members.Select(member => (member.Actor.Character.Id, member.Slot)).ToArray() ?? [];
-        await context.Notify(NotiPacketType.PARTY_MEMBER_REALTIME_INFO, PartyPackets.Realtime(rows), "party_realtime_request",
+        await context.Notify(NotiPacketType.PARTY_MEMBER_REALTIME_INFO, PartyProjection.Realtime(party), "party_realtime_request",
             () => actor.IsCurrent() && context.Session.PartyMembershipVersion == membership &&
                 (party is null ? parties.Current(context.Session) is null : parties.IsCurrent(party)));
         return CommandResult.Handled;

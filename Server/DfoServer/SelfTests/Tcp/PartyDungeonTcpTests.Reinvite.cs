@@ -30,7 +30,7 @@ internal static partial class PartyDungeonTcpTests
             group.Join();
             var initial = group.LastPackets;
             ushort originalId = U16(OwnRosters(initial[0]).Single().Body, 4);
-            CheckUpdated(initial, originalId, peers, tokens);
+            CheckUpdated(initial, originalId, peers, tokens, [100, 100]);
             group.Enter(3, 0); group.Load();
 
             peers[1].Send(exit);
@@ -73,7 +73,10 @@ internal static partial class PartyDungeonTcpTests
             ushort nextId = U16(OwnRosters(joined[0]).Single().Body, 4);
             That(exit == 42 ? nextId == originalId : nextId != originalId && nextId != ushort.MaxValue,
                 "CMD42同队补入，CMD13完整解散后分配新队伍；不硬编码首次ID");
-            CheckUpdated(joined, nextId, peers, tokens);
+            var stamina = peers.Select(peer => fixture.Query("SELECT stamina_until FROM characters WHERE id=$p0", peer.Id)
+                is [[long until]] && until > DateTimeOffset.UtcNow.ToUnixTimeSeconds() ? (byte)10 : (byte)100).ToArray();
+            That(stamina.Contains((byte)10), "真实退图后重邀包含虚弱队员");
+            CheckUpdated(joined, nextId, peers, tokens, stamina);
             That(joined.SelectMany(rows => rows).All(packet => packet is not { Kind: 0, Opcode: 9 } ||
                 packet.Body.Length < 11 || packet.Body[9] != 3 || U16(packet.Body, 4) != nextId),
                 "重入后实际队伍不被迟到删除通知清除");
@@ -104,7 +107,7 @@ internal static partial class PartyDungeonTcpTests
             "按实际退出类型核对本人的原队伍删除，而非根据回城猜测解散");
     }
 
-    static void CheckUpdated(WirePacket[][] batches, ushort party, TcpPeer[] peers, uint[] tokens)
+    static void CheckUpdated(WirePacket[][] batches, ushort party, TcpPeer[] peers, uint[] tokens, byte[] stamina)
     {
         foreach (var rows in batches)
         {
@@ -116,6 +119,9 @@ internal static partial class PartyDungeonTcpTests
                 at + 3 < rows.Length && rows[at + 1] is { Kind: 0, Opcode: 11 } &&
                 rows[at + 2] is { Kind: 0, Opcode: 153 } && rows[at + 3] is { Kind: 0, Opcode: 26, Body: [0] },
                 "初次或重入均保留Actor、实时、端点、完整名册、最终端点、实时及真实主机顺序");
+            foreach (var packet in new[] { rows[at - 2], rows[at + 2] })
+                Bytes(packet.Body, [2, (byte)peers[0].Id, (byte)(peers[0].Id >> 8), stamina[0], 0, 0,
+                    (byte)peers[1].Id, (byte)(peers[1].Id >> 8), stamina[1], 0, 1], "名册前后153均携带逐角色真实虚弱百分比");
             foreach (var packet in new[] { rows[at - 1], rows[at + 1] })
             {
                 var body = packet.Body;
@@ -127,7 +133,7 @@ internal static partial class PartyDungeonTcpTests
                         U32(body, row + 6) == 0x0100007fu &&
                         BinaryPrimitives.ReadUInt16BigEndian(body.AsSpan(row + 10)) == 31000 + i &&
                         U32(body, row + 12) == tokens[i] && body[row + 16] == 5 &&
-                        U32(body, row + 17) == 512 && body[row + 21] == 100,
+                        U32(body, row + 17) == 512 && body[row + 21] == stamina[i],
                         "NOTI11逐字段匹配原CMD2的Actor、内外IP、网络序端口、实际登录token、NAT、MTU和百分比");
                 }
             }

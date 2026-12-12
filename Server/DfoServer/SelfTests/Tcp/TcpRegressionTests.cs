@@ -898,6 +898,7 @@ internal static class TcpRegressionTests
         }),
         ("party-peer-connection", PartyDungeonTcpTests.RunPeerConnectionAsync),
         ("settings", ClientSettingsTcpTests.RunAsync),
+        ("settings-quick-chat", ClientSettingsTcpTests.RunQuickChatAsync),
         ("keepalive", KeepaliveTcpTests.RunAsync),
         ("emotion", EmotionTcpTests.RunAsync),
         ("chat", ChatTcpTests.RunAsync),

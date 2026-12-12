@@ -10,7 +10,7 @@ internal static class PartyPackets
     // 023A2237读取一个u8；023A24B3..24B8写入UDP管理器的主机槽位。
     public static byte[] Host(byte slot) => slot < 4 ? [slot] : throw new ArgumentOutOfRangeException(nameof(slot));
 
-    public static byte[] Endpoints(PartyEndpointRow[] rows) => SocialPackets.Build(w =>
+    public static byte[] Endpoints(PartyEndpointRow[] rows, Func<ushort, byte>? stamina = null) => SocialPackets.Build(w =>
     {
         w.Write(checked((byte)rows.Length));
         foreach (var row in rows)
@@ -18,14 +18,24 @@ internal static class PartyPackets
             var e = row.Endpoint;
             w.Write(row.Actor); w.Write(e.InnerAddress); w.Write(e.OuterAddress);
             w.Write((byte)(e.Port >> 8)); w.Write((byte)e.Port);
-            w.Write(row.Account); w.Write(e.Nat); w.Write(e.Mtu); w.Write((byte)100);
+            w.Write(row.Account); w.Write(e.Nat); w.Write(e.Mtu); w.Write(stamina?.Invoke(row.Actor) ?? (byte)100);
         }
     });
-    public static byte[] Realtime((ushort Actor, byte Slot)[] rows) => SocialPackets.Build(w =>
+    // NOTI 11 每行末字节只负责展示，不能参与中继端点的补发判定。
+    internal static bool SameRoutes(ReadOnlySpan<byte> a, ReadOnlySpan<byte> b)
     {
-        // 023CE4B0写Data+35C，025FD5A4将其用于血条及无战斗实体时的蓝条；城镇为100%。
+        const int width = 22;
+        if (a.Length != b.Length || a[0] != b[0]) return false;
+        for (int at = 1; at < a.Length; at += width)
+            if (!a.Slice(at, width - 1).SequenceEqual(b.Slice(at, width - 1))) return false;
+        return true;
+    }
+
+    public static byte[] Realtime((ushort Actor, byte Slot)[] rows, Func<ushort, byte>? stamina = null) => SocialPackets.Build(w =>
+    {
+        // 023CE4B0 写 Data+35C；城镇按成员虚弱值，副本名册沿用原值。
         w.Write(checked((byte)rows.Length));
-        foreach (var row in rows) { w.Write(row.Actor); w.Write((byte)100); w.Write((byte)0); w.Write(row.Slot); }
+        foreach (var row in rows) { w.Write(row.Actor); w.Write(stamina?.Invoke(row.Actor) ?? (byte)100); w.Write((byte)0); w.Write(row.Slot); }
     });
     public static byte[] Peer(ushort actor, byte mode, uint peer, PartyInviteDisplay? invite = null) => SocialPackets.Build(w =>
     {
