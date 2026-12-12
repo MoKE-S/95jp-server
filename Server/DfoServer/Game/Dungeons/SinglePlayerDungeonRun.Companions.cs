@@ -31,8 +31,9 @@ internal sealed partial class SinglePlayerDungeonRun
             actors.Any(actor => !IsDedicatedCompanion(actor) || actor.ObjectKey == 0 ||
                 actor.ObjectKey == entry.CharacterId || actor.ObjectKey >= firstAllocatedKey) ||
             actors.Select(actor => actor.ObjectKey).Distinct().Count() != actors.Length ||
-            actors.Select(actor => actor.AiCharacter!.Id).Distinct().Count() != actors.Length ||
-            actors.Count(actor => actor.AiCharacter!.Id is 20900 or 74990 or 19973) > 1 ||
+            actors.Select(actor => (actor.AccountSupport is not null, actor.AccountSupport?.Character.Id ?? actor.AiCharacter!.Id))
+                .Distinct().Count() != actors.Length ||
+            actors.Count(actor => actor.AccountSupport is null && actor.AiCharacter!.Id is 20900 or 74990 or 19973) > 1 ||
             allRooms.Any(room => room.Plan.Monsters.Any(actor => actors.Any(old => old.ObjectKey == actor.ObjectKey)) ||
                 room.Plan.SpecialObjects.Any(actor => actors.Any(old => old.ObjectKey == actor.ObjectKey)) ||
                 room.Plan.HellWaves.Any(actor => actors.Any(old => old.ObjectKey == actor.ObjectKey)))) return false;

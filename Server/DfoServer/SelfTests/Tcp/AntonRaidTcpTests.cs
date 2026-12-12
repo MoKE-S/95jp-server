@@ -416,6 +416,9 @@ internal static partial class AntonRaidTcpTests
         int name = checked((int)U32(body, at)); at += 4 + name;
         byte squad = body[at + 2]; at += 46;
         That(at - start == 53 + name && at <= body.Length, "成员53B固定字段及CP936名字读宽");
+        int count = checked((int)U32(body, at - 13));
+        That(count <= (body.Length - at) / 8, "成员变长区不得挤占末尾9字节");
+        at += count * 8;
         return (id, squad);
     }
 }

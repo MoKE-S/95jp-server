@@ -5,6 +5,7 @@ using DfoServer.Game.Party;
 using DfoServer.Game.Session;
 using DfoServer.Game.Town;
 using DfoServer.GameWorld.Channels;
+using DfoServer.GameWorld.Raids;
 
 namespace DfoServer.Game.Raids;
 
@@ -57,9 +58,11 @@ internal sealed record RaidChange(RaidParty Before, RaidParty? After, RaidActor?
 {
     internal TownTravelReceipt? TownReturn { get; init; }
     internal ushort? StateMember { get; init; }
+    internal bool CreatedOnAccept { get; init; }
 }
 internal sealed record RaidWaiting(RaidActor Actor, byte Type);
-internal sealed record RaidInvitation(RaidActor Source, RaidActor Target, uint Raid, uint Peer, DateTimeOffset Expires);
+internal sealed record RaidInvitation(RaidActor Source, RaidActor Target, uint Raid, uint Peer, DateTimeOffset Expires,
+    RaidDefinition? Reservation = null);
 internal enum RaidPeerReject : ushort { None = 0, TargetMissing = 3, Full = 4, AlreadyInRaid = 18, Unavailable = 19 }
 internal sealed record RaidJoinResult(bool Accepted, RaidInvitation? Invitation = null, RaidChange? Change = null);
 internal sealed record RaidDirectoryChange(RaidParty? Party = null, RaidWaiting? Waiting = null, bool Removed = false);
@@ -74,6 +77,11 @@ internal sealed partial class RaidRegistry
 
     void StoreNativeRaid(RaidParty value, bool add = false)
     {
+        // 覆盖显式建团、普通/跨频道加入及重返。先入团再退出也不能复活旧预留。
+        if (add || value.Members.Length > parties[value.Key].Members.Length)
+            foreach (var key in invitations.Where(i => i.Value.Reservation is not null && value.Members.Any(m =>
+                Same(m.Actor, i.Value.Source) || Same(m.Actor, i.Value.Target))).Select(i => i.Key).ToArray())
+                invitations.Remove(key);
         if (add)
         {
             parties.Add(value.Key, value);
@@ -278,16 +286,17 @@ internal sealed partial class RaidRegistry
         {
             if (!actor.CanManage || recruitRoles is < 1 or > 7 || capacity is < 1 or > 255 || guide && (type is not (2 or 3) || capacity != 1 || startMinimum != 1) || FindCore(actor) is not null ||
                 parties.Values.Any(p => p.Members.Any(m => m.Actor.Character == actor.Character && m.Actor.IsCurrent))) return null;
-            uint key = Allocate(actor.Channel);
-            var party = new RaidParty(key, type, title, titleBytes, actor.Channel, actor.Character,
-                [new(actor, 0, guide || type == 3 ? (byte)1 : (byte)0)
-                    { PreyPosition = type == 3 ? (byte)11 : (byte)0 }], capacity, ++revision)
-                { StartMinimum = startMinimum, Guide = guide, RecruitRoles = recruitRoles };
+            var party = NewParty(actor, type, title, titleBytes, capacity, startMinimum, guide, recruitRoles);
             StoreNativeRaid(party, add: true);
             waiting.Remove(actor.Character);
             return party;
         }
     });
+
+    RaidParty NewParty(RaidActor actor, byte type, string title, byte[] titleBytes, int capacity, int minimum, bool guide, byte roles) =>
+        new(Allocate(actor.Channel), type, title, titleBytes, actor.Channel, actor.Character,
+            [new(actor, 0, guide || type == 3 ? (byte)1 : (byte)0) { PreyPosition = type == 3 ? (byte)11 : (byte)0 }], capacity, ++revision)
+            { StartMinimum = minimum, Guide = guide, RecruitRoles = roles };
 
     // 返回值对应ACK667已证的两种拒绝；其它非法身份由调用方保持未处理。
     public ushort? AddWaiting(RaidActor actor, byte type) => actor.Owner.Execute<ushort?>(() =>
@@ -446,7 +455,8 @@ internal sealed partial class RaidRegistry
 
     public RaidInvitation? Invite(RaidActor source, RaidActor target, uint peer) => Invite(source, target, peer, out _);
 
-    public RaidInvitation? Invite(RaidActor source, RaidActor target, uint peer, out RaidPeerReject reject)
+    public RaidInvitation? Invite(RaidActor source, RaidActor target, uint peer, out RaidPeerReject reject,
+        RaidDefinition? definition = null)
     {
         reject = RaidPeerReject.Unavailable;
         if (source.Owner.Account == target.Owner.Account || source.Channel != target.Channel) return null;
@@ -459,23 +469,35 @@ internal sealed partial class RaidRegistry
                 var a = FindCore(source); var b = FindCore(target);
                 var party = a ?? b;
                 if (a is not null && b is not null) { reason = RaidPeerReject.AlreadyInRaid; return null; }
-                if (party is null || party.Started is not null ||
-                    party.Leader != (a is null ? target.Character : source.Character) ||
-                    source.Session.ChannelEntry is not { } channel || party.Type != RaidTypes.FromChannelType(channel.Type)) return null;
-                if (party.Members.Length >= party.Capacity) { reason = RaidPeerReject.Full; return null; }
+                if (source.Session.ChannelEntry is not { } channel) return null;
+                byte type = RaidTypes.FromChannelType(channel.Type);
+                if (party is null)
+                {
+                    if (definition is not { MemberMax: >= 2 and <= 255 } || definition.Type != type || type == RaidTypes.Default ||
+                        target.Session.ChannelEntry?.Type != channel.Type) return null;
+                }
+                else if (party.Started is not null || party.Leader != (a is null ? target.Character : source.Character) || party.Type != type) return null;
+                else if (party.Members.Length >= party.Capacity) { reason = RaidPeerReject.Full; return null; }
                 foreach (var key in invitations.Where(p => p.Value.Expires <= Now || !p.Value.Source.IsCurrent || !p.Value.Target.IsCurrent)
                     .Select(p => p.Key).ToArray()) invitations.Remove(key);
                 // 每个接收者最多保留该团容量个请求；重发同一对只续用原请求，不增加队列。
                 var pair = (source.Character, target.Character);
                 if (invitations.TryGetValue(pair, out var existing)) return existing;
-                if (invitations.Count(p => Same(p.Value.Target, target)) >= party.Capacity) return null;
-                var invitation = new RaidInvitation(source, target, party.Key, peer, Now.AddSeconds(30));
+                if (invitations.Count(p => Same(p.Value.Target, target)) >= (party?.Capacity ?? definition!.MemberMax)) return null;
+                // 双方无团只登记邀请，不分配团号、不占名册、不发布目录。
+                var invitation = new RaidInvitation(source, target, party?.Key ?? 0, peer, Now.AddSeconds(30), party is null ? definition : null);
                 invitations[pair] = invitation;
                 return invitation;
             }
         });
         reject = result is null ? reason : RaidPeerReject.None;
         return result;
+    }
+
+    internal bool Pending(RaidInvitation invitation)
+    {
+        lock (gate) return invitation.Expires > Now &&
+            invitations.TryGetValue((invitation.Source.Character, invitation.Target.Character), out var row) && ReferenceEquals(row, invitation);
     }
 
     public RaidJoinResult Respond(RaidActor recipient, ushort sourceCharacter, bool accept, uint peer = 0)
@@ -492,10 +514,30 @@ internal sealed partial class RaidRegistry
                 var key = (sourceCharacter, recipient.Character);
                 // CMD10/CMD11各自携带本方数据，原生接受可直接写0；身份由原邀请/双方actor及owner绑定，
                 // 不把它当作必须回显的请求ID，否则非零邀请无法由自然客户端接受。
-                if (!invitations.TryGetValue(key, out var current) || !ReferenceEquals(current, captured) ||
-                    current.Expires <= Now || !current.Source.CanManage || !recipient.CanManage) return new(false);
+                if (!invitations.TryGetValue(key, out var current) || !ReferenceEquals(current, captured)) return new(false);
+                if (current.Expires <= Now) { invitations.Remove(key); return new(false); }
+                if (!accept && current.Reservation is not null)
+                {
+                    invitations.Remove(key);
+                    return new(true, current);
+                }
+                if (!current.Source.CanManage || !recipient.CanManage) return new(false);
                 invitations.Remove(key);
                 if (!accept) return new(true, current);
+                if (current.Reservation is { } definition)
+                {
+                    var source = current.Source;
+                    if (source.Channel != recipient.Channel || source.Session.ChannelEntry is not { } channel ||
+                        recipient.Session.ChannelEntry?.Type != channel.Type || RaidTypes.FromChannelType(channel.Type) != definition.Type ||
+                        FindCore(source) is not null || FindCore(recipient) is not null) return new(false);
+                    var created = NewParty(source, definition.Type, source.Name, CharacterName.Encoding.GetBytes(source.Name),
+                        definition.MemberMax, definition.StartMinimum, false, 7);
+                    created = created with { Members = created.Members.Add(new(recipient, 1)) };
+                    StoreNativeRaid(created, add: true);
+                    waiting.Remove(source.Character);
+                    waiting.Remove(recipient.Character);
+                    return new(true, current, new(created with { Members = [] }, created) { CreatedOnAccept = true });
+                }
                 if (!parties.TryGetValue(current.Raid, out var old) || old.Started is not null) return new(false);
                 var leader = old.Members.FirstOrDefault(m => m.Actor.Character == old.Leader);
                 if (leader is null || !(Same(leader.Actor, current.Source) || Same(leader.Actor, recipient))) return new(false);

@@ -14,6 +14,17 @@ internal static class RaidPanelTests
     {
         RunWaitingWire();
         SearchWire();
+        var profile = new RaidPackets.RaidCaptain(7, "abc"u8.ToArray(), 1, 4, 33, 95, 11, 2, [(0, 101), (12, 102)]);
+        byte[] Member(IReadOnlyDictionary<(ushort, int), uint>? deadlines) => RaidPackets.OpenWithSquads(1,
+            [(7, profile.Name, 1)], new Dictionary<ushort, byte> { [7] = 6 }, new Dictionary<ushort, byte> { [7] = 11 },
+            deadlines, new Dictionary<ushort, RaidPackets.RaidCaptain> { [7] = profile });
+        var dressed = Member(null);
+        Bytes(dressed[19..24], [4, 33, 1, 0, 95], "职业、转职、分队及等级沿原成员块偏移");
+        That(dressed[29] == 6 && dressed[45] == 11 && dressed[46] == 2, "通关数、普雷座次与地点互不覆盖");
+        Bytes(dressed[52..^9], Convert.FromHexString("0200000000000000650000000C00000066000000"), "外观按槽位与物品两列写出");
+        Bytes(Member(new Dictionary<(ushort, int), uint> { [(7, 321)] = 1234, [(8, 1)] = 2 })[52..^9],
+            Convert.FromHexString("0100000041010000D2040000"), "同一变长区只写本人普雷重试期限");
+        Bytes(Member(new Dictionary<(ushort, int), uint>())[52..^9], new byte[4], "空期限表不回填外观");
         var other = DfoServer.Network.Parsers.RaidRequests.OtherUser([2, 0x34, 0x12, 1, 39]);
         That(other == new DfoServer.Network.Parsers.RaidOtherUserRequest(2, 0x1234, 1, 39), "821保留完整目标定位与曾用名模式");
         Reject<InvalidDataException>(() => DfoServer.Network.Parsers.RaidRequests.OtherUser([2, 0x34, 0x12, 1]));

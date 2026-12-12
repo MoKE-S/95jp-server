@@ -10,6 +10,7 @@ using DfoServer.GameWorld.Raids;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Infrastructure;
 using DfoServer.Network;
+using DfoServer.Network.Builders;
 using DfoServer.Network.Handlers;
 using DfoServer.Network.Projection;
 using DfoServer.Network.Protocol;
@@ -134,8 +135,94 @@ internal static class PreyTeamRejoinTests
             await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Bytes(acknowledged ?? [], [1], "缺图不再被请求层全目录门禁挡住，实际写出成功ACK666");
         }
+        async Task SlowRecruitingAsync(int index, bool revise = false, bool leave = false)
+        {
+            var a = Login(index, true);
+            var b = Login(index + 1, true);
+            using var log = new ServerLog(Path.Combine(root, "prey-team-rejoin", "logs"));
+            var commands = new GameCommandRegistry();
+            var online = new OnlineSessionDirectory();
+            online.Register(a.Owner, a.Session);
+            online.Register(b.Owner, b.Session);
+            var handler = new RaidHandler(log, new RaidCatalog(ImmutableDictionary<byte, RaidDefinition>.Empty.Add(3, definition)), raids, online);
+            handler.Register(commands);
+            commands.Seal();
+            using var stop = new CancellationTokenSource();
+            using var peer = new MemoryStream();
+            await using var healthy = new GameConnectionSender(b.Owner, peer, stop, 0, (_, _, _, _, _) => { });
+            var other = new GameConnectionContext(new(2, IPAddress.Loopback, peer, stop), b.Owner, b.Session, healthy);
+            That(b.Session.LeaveRoom(), "慢写夹具从普雷落地房间走到街区");
+            foreach (byte area in new byte[] { 2, 1 })
+            {
+                using var stream = new GameSenderBudgetTests.HeldStream();
+                using var slowStop = new CancellationTokenSource();
+                await using var pump = new GameConnectionSender(a.Owner, stream, slowStop, 0, (_, _, _, _, _) => { });
+                var context = new GameConnectionContext(new(1, IPAddress.Loopback, stream, slowStop), a.Owner, a.Session, pump);
+                a.Session.RaidNoticeArrived = (change, actor) => RaidProjection.Notice(context, change, actor);
+                a.Session.RaidRecordNoticeArrived = (party, actor) => pump.Post(0, 591, RaidProjection.Record(party),
+                    "raid_record_updated", () => a.Session.CanPublishRaid(actor, party));
+                a.Session.PreyWaitingLocationsArrived = (budget, prepare) => pump.PostPrepared(1, 1361, budget, prepare,
+                    "prey_waiting_locations", () => a.Session.Ready, allowShorter: true);
+                var held = pump.Send(1, 1278, [1], "held");
+                await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                try
+                {
+                    using var queue = pump.QueuePublication(() => a.IsCurrent);
+                    if (area == 2)
+                    {
+                        await handler.RequestPeerAsync(context, new Packet(1, 10, AntonRaidTcpTests.Peer(b.Character, 63, true)));
+                        await handler.ResponsePeerAsync(other, new Packet(1, 11, AntonRaidTcpTests.Peer(a.Character, 0, false)));
+                    }
+                    That(b.Session.Travel(area == 2 ? new(59, 2, 27, 378, 5, 59, 1, 0) : new(59, 1, 1217, 98, 5, 59, 2, 0),
+                        out var receipt), "慢写期间实际进出普雷候战室");
+                    RaidProjection.PublishWaitingLocations(b.Session.WaitingPreyParty(receipt!)!);
+                    if (revise && area == 2)
+                    {
+                        await commands.DispatchAsync(context, new Packet(1, 670, [3, .. TcpPeer.Name("Revised"), 5]));
+                        await commands.DispatchAsync(context, new Packet(1, 669, TcpPeer.Build(w =>
+                            { w.Write(2u); w.Write((uint)b.Character); w.Write(21u); })));
+                    }
+                    That(await commands.DispatchAsync(other, new Packet(1, 825, [(byte)(area == 2 ? 1 : 0)])) == CommandResult.Handled &&
+                        raids.Find(a)!.Members[1].Inactive == (area == 2) && !held.IsCompleted, "825实际推进修订，首帧仍被阻塞");
+                    if (leave) raids.Publish(raids.Leave(a, a.Character)!);
+                }
+                finally { stream.Release.TrySetResult(); }
+                await pump.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+                a.Session.RaidNoticeArrived = null;
+                a.Session.RaidRecordNoticeArrived = null;
+                a.Session.PreyWaitingLocationsArrived = null;
+                var frames = stream.Frames.Where(f => TcpPeer.U16(f, 1) is 590 or 591 or 664 or 1361).ToArray();
+                if (leave)
+                {
+                    That(frames.Length == 0 && !slowStop.IsCancellationRequested, "发起人已退团，旧名册、ACK664和地点一起跳过，不断线");
+                    break;
+                }
+                var latest = raids.Find(a)!;
+                if (area == 2)
+                {
+                    That(frames.Take(4).Select(f => TcpPeer.U16(f, 1)).SequenceEqual(new ushort[] { 590, 591, 591, 664 }) &&
+                        frames.Count(f => TcpPeer.U16(f, 1) == 664) == 1, "首份590、591 op2/op3实写后才有唯一ACK664");
+                    Bytes(frames[0][16..], RaidProjection.List(latest), "首份列表保留最新标题");
+                    Bytes(frames[1][16..], RaidProjection.Record(latest), "首份op2按最新团记录写出");
+                    Bytes(frames[2][16..], RaidPackets.OpenWithSquads(latest.Key, RaidProjection.Members(latest),
+                        preyPositions: RaidProjection.PreyPositions(latest), profiles: RaidProjection.Profiles(latest, null)), "首份op3含最新编队");
+                    Bytes(frames[3][16..], RaidPackets.CreateSuccess(latest.Key), "ACK664对应同一团号");
+                    That(!revise || latest.Title == "Revised" && latest.Members[1].PreyPosition == 21, "670改名、669编队实际生效");
+                }
+                var info = frames.Single(f => TcpPeer.U16(f, 1) == 1361)[16..];
+                var profiles = RaidProjection.Profiles(latest, null);
+                That(profiles[b.Character].PreyLocation == area, "当前成员地点与进出方向一致");
+                Bytes(info, RaidPackets.Information(2, latest.Key, latest.TitleBytes, 3, a.Character, profiles[a.Character].Name,
+                    RaidProjection.Members(latest), recruitRoles: latest.RecruitRoles, preyPositions: RaidProjection.PreyPositions(latest),
+                    profiles: profiles), "825后仍有唯一1361 mode2，地点、标题与编队一致");
+            }
+            a.Session.End(); b.Session.End();
+        }
         try
         {
+            SlowRecruitingAsync(20).GetAwaiter().GetResult();
+            SlowRecruitingAsync(22, revise: true).GetAwaiter().GetResult();
+            SlowRecruitingAsync(24, leave: true).GetAwaiter().GetResult();
             var actors = Enumerable.Range(0, 12).Select(index => Login(index, true)).ToArray();
             var leader = actors[0];
             That(raids.Create(leader, 3, "PreyRejoin", "PreyRejoin"u8.ToArray(), 12, 1) is not null, "真实目录创建十二人普通团");

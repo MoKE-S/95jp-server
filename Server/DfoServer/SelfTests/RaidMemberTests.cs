@@ -68,7 +68,8 @@ internal static class RaidMemberTests
                 point, point, new(0,[],[]), [], new Dictionary<uint,uint[]>());
             var owners = new AccountOwners();
             var repository = new CharacterRepository(Path.Combine(root, "game.db"));
-            var registry = new RaidRegistry();
+            var clock = new LukeRaidClockTests.Clock();
+            var registry = new RaidRegistry(clock);
             RaidActor Make(int index, bool preyChannel = false)
             {
                 var owner = owners.Acquire("raid-member-" + index, () => { }); leases.Add(owner);
@@ -85,6 +86,49 @@ internal static class RaidMemberTests
                     "非法招募对象不建团、不分配key或污染目录");
             var preyLeader = Make(30, true);
             var preyMember = Make(31, true);
+            var definition = new GameWorld.Raids.RaidDefinition(3, "prey", 12, 1, 2);
+            RaidInvitation Reserve(RaidActor a, RaidActor b) => registry.Invite(a, b, 63, out _, definition)!;
+            var pending = Reserve(preyLeader, preyMember);
+            That(registry.Pending(pending) && registry.Count == 0 && registry.CrossList(3).Length == 0 &&
+                registry.Find(preyLeader) is null && registry.Find(preyMember) is null, "静默预留不占团号、名册或目录");
+            That(registry.Respond(preyMember, preyLeader.Character, false).Accepted && !registry.Pending(pending) &&
+                !registry.Respond(preyMember, preyLeader.Character, true).Accepted, "拒绝后迟到同意不建团");
+            pending = Reserve(preyLeader, preyMember);
+            clock.Advance(30);
+            That(!registry.Respond(preyMember, preyLeader.Character, true).Accepted && !registry.Pending(pending) &&
+                registry.Count == 0, "30秒到期后预留失效");
+            foreach (var owner in new[] { preyLeader, preyMember })
+            {
+                pending = Reserve(preyLeader, preyMember);
+                registry.Create(owner, 3, "other", "other"u8.ToArray(), 12);
+                registry.Leave(owner, owner.Character);
+                That(!registry.Pending(pending) && !registry.Respond(preyMember, preyLeader.Character, true).Accepted &&
+                    registry.Count == 0, "任一方另行建团后退出不复活原邀请");
+            }
+            var third = Make(32, true);
+            That(registry.Invite(leader, third, 63, out var mismatch, definition) is null && mismatch == RaidPeerReject.Unavailable,
+                "不同频道不可静默预留");
+            pending = Reserve(preyLeader, third);
+            third.Session.ReturnToRoster();
+            third.Session.Select(0);
+            third.Session.MarkReady();
+            third = third.Session.CaptureRaidActor(registry)!;
+            That(!registry.Pending(pending) && !registry.Respond(third, preyLeader.Character, true).Accepted &&
+                registry.Count == 0, "同连接重选同角色也不继承旧邀请");
+            pending = Reserve(preyLeader, preyMember);
+            var accepted = Reserve(third, preyMember);
+            var formed = registry.Respond(preyMember, third.Character, true).Change!;
+            That(formed is { CreatedOnAccept: true, After.Members.Length: 2 } && !registry.Pending(accepted) &&
+                !registry.Pending(pending), "先接受其他邀请原子建团，淘汰其余预留");
+            registry.Leave(preyMember, preyMember.Character);
+            registry.Leave(third, third.Character);
+            That(!registry.Respond(preyMember, preyLeader.Character, true).Accepted, "退团后迟到确认不能复活旧预留");
+            pending = Reserve(third, preyMember);
+            var incoming = Reserve(preyLeader, third);
+            third.Session.End();
+            That(!registry.Pending(pending) && !registry.Pending(incoming) && registry.Count == 0, "离线回收收发两向预留");
+            That(RaidProjection.LeaderProfile(formed.After!, null) is { Level: 0, PreyLocation: 0, Equipment.Length: 0 },
+                "旧成员快照不得从失效会话取得外观及地点");
             var prey = registry.Create(preyLeader, 3, "prey", "prey"u8.ToArray(), 12)!;
             That(registry.AssignPrey(preyLeader, preyLeader.Character, 11)?.After?.Members[0] is { Squad: 1, PreyPosition: 11 }, "普雷编码11提交红队首槽");
             var preyCurrent = registry.Find(preyLeader)!;

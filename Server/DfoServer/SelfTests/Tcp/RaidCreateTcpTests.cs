@@ -62,7 +62,7 @@ internal static class RaidCreateTcpTests
             }
             AntonRaidTcpTests.Drain(peer); AntonRaidTcpTests.Drain(guest);
             RejectPeer(peer, ushort.MaxValue, 3);
-            RejectPeer(guest, id, 19);
+            RejectPeer(guest, guest.Id, 19);
             peer.Send(664, Convert.FromHexString("070300000031323300000007"));
             peer.Expect(1, 664, [0, 19, 0]);
             peer.Send(664, Convert.FromHexString("000300000031323300000007"));
@@ -77,7 +77,7 @@ internal static class RaidCreateTcpTests
             That(U32(open) == key && U32(open, 4) == 3 && open[8] == 1 && U16(open, 9) == id && U32(open, 12) == (uint)NameWidth("Raid42"),
                 "0x24F op3 M=1：队长成员块（角色号 + 名字）");
             int initialName = checked((int)U32(open, 12));
-            That(open.Length == 62 + initialName && open[18 + initialName] == 1 && open[42 + initialName] == 11,
+            That(open.Length == 62 + initialName + 8 * U32(open, 49 + initialName) && open[18 + initialName] == 1 && open[42 + initialName] == 11,
                 "建团首份完整591直接携带创建者第1队第1格，无需先发送669");
             var ack = peer.Expect(1, 664).Body;
             That(ack.Length == 5 && ack[0] == 1 && U32(ack, 1) == key, "ACK664 成功 = 01 + 同一 key");
@@ -161,7 +161,7 @@ internal static class RaidCreateTcpTests
                 "普雷669重复指定创建者默认位置沿原幂等逻辑确认成功");
             var marked = assigned.Single(packet => packet is { Kind: 0, Opcode: 591 } && U32(packet.Body, 4) == 3).Body;
             int name = checked((int)U32(marked, 12));
-            That(U32(marked) == key && marked[8] == 1 && U16(marked, 9) == id && marked.Length == 62 + name &&
+            That(U32(marked) == key && marked[8] == 1 && U16(marked, 9) == id && marked.Length == 62 + name + 8 * U32(marked, 49 + name) &&
                 marked[18 + name] == 1 && marked[42 + name] == 11 &&
                 assigned.All(packet => packet is not { Kind: 0, Opcode: 9 }),
                 "完整591成员记录保存逻辑组1与座次11，标记操作不建立普通队伍");
@@ -194,6 +194,31 @@ internal static class RaidCreateTcpTests
             peer.Expect(1, 667, [0, 0x12, 0]);
             peer.Barrier();
             That(fixture.Snapshot() == saved, "频道 42 建队/退队不写库，重复退出无回包");
+            AntonRaidTcpTests.Drain(guest);
+            void Reserve()
+            {
+                peer.Send(10, AntonRaidTcpTests.Peer(guest.Id, 63, true));
+                Bytes(AntonRaidTcpTests.Until(peer, 1, 10).Body, [1], "双方无团时右键邀请预留成功");
+                That(U16(AntonRaidTcpTests.Until(guest, 0, 7).Body) == id, "被邀请者收到发起者身份");
+                peer.Send(833, Build(w => { w.Write((byte)0); w.Write(0u); w.Write(0u); w.Write(7u); w.Write(Name("Raid42")); }));
+                Bytes(AntonRaidTcpTests.Until(peer, 0, 756).Body, new byte[12], "同意前全量搜索也找不到静默团");
+                CheckPeer(guest, peer, 0, 0, 0);
+            }
+            Reserve();
+            guest.Send(11, [.. AntonRaidTcpTests.Peer(id, 0, false), 133, 0]);
+            Bytes(AntonRaidTcpTests.Until(peer, 1, 11).Body, [0, 133, 0, 10], "静默邀请允许普通拒绝");
+            Reserve();
+            guest.Send(11, AntonRaidTcpTests.Peer(id, 0, false));
+            That(AntonRaidTcpTests.Until(guest, 1, 11).Body[0] == 1, "被邀请者同意成功");
+            var installed = AntonRaidTcpTests.Until(peer, 1, 664).Body;
+            That(installed is [1, ..] && U32(installed, 1) != key, "同意后发起者才收到新团号");
+            CheckPeer(guest, peer, U32(installed, 1), id, 2);
+            CheckPeer(peer, guest, U32(installed, 1), id, 2);
+            peer.Send(833, Build(w => { w.Write((byte)0); w.Write(0u); w.Write(0u); w.Write(7u); w.Write(Name("Raid42")); }));
+            var published = AntonRaidTcpTests.Until(peer, 0, 756).Body;
+            That(U32(published) == 1 && U32(published, 12) == U32(installed, 1) && published[^3] == 2,
+                "同意后目录仅出现一条对应团号的双人团");
+            That(fixture.Snapshot() == saved, "预留与同意均不写玩家库");
         }
         foreach (var (raidType, channel) in new[] { ((byte)0, (byte)19), ((byte)1, (byte)20), ((byte)2, (byte)39), ((byte)3, (byte)42) })
         {

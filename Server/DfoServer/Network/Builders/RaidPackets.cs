@@ -44,12 +44,12 @@ internal static class RaidPackets
     // NOTI 0x24F RAID_MODIFY op2（023C8937）：u32 key, u32 2, 整条记录（01DD08E0，与 0x24E 记录同形、无尾 u8）；只更新已有记录，不存在即丢弃。
     public static byte[] UpdateRecord(uint key, byte[] title, byte raidType, ushort leader, byte[] leaderName, byte leaderSquad = 0,
         byte state = 0, byte phase = 0, bool canStart = false, bool guide = false, byte recruitRoles = 7, byte leaderPreyPosition = 0,
-        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null) => Build(writer =>
+        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null, RaidCaptain? profile = null) => Build(writer =>
     {
         writer.Write(key);
         writer.Write(2u);
         WriteRecord(writer, key, title, raidType, leader, leaderName, leaderSquad, state, phase, canStart, guide, recruitRoles, leaderPreyPosition,
-            preyRetryDeadlines: preyRetryDeadlines);
+            preyRetryDeadlines: preyRetryDeadlines, profile: profile);
     });
 
     // ACK658 RAID_ENTRY_COST_INFO（0233C3E0，0234A067 注册）：成功直接返回，不读字段；失败才走 01DC6600。
@@ -76,13 +76,16 @@ internal static class RaidPackets
     // u8 +0x80；u32 +0x84；u8 +0x81；u16 +0x88；u8 +0x8A。
     // 02178237读取+0x38并以7AFA格式显示个人当前阶段通关数；其余未证字段保持0。
     public static void WriteMember(BinaryWriter writer, ushort character, byte[] name, byte squad = 0, byte clearCount = 0, byte preyPosition = 0,
-        ushort preyLocation = 0, IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null)
+        ushort preyLocation = 0, IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null,
+        RaidCaptain? profile = null)
     {
         writer.Write(character);
         writer.Write((byte)0);
         WriteText(writer, name, TextLimit);
-        writer.Write(new byte[] { 0, 0, squad, 0 }); // +0x2D由0216CCBD/021747xx按界面分队比较，其余保持未知零值。
-        writer.Write(0u);                    // +0x30
+        writer.Write(profile?.Job ?? (byte)0);
+        writer.Write(profile?.Grow ?? (byte)0);
+        writer.Write(squad); writer.Write((byte)0);
+        writer.Write(profile?.Level ?? (byte)0); writer.Write(new byte[3]);
         writer.Write((ushort)0);             // +0x34 +0x35
         writer.Write(clearCount);            // +0x38，原生u8通关数
         writer.Write(0u);                    // +0x3C
@@ -93,10 +96,14 @@ internal static class RaidPackets
         writer.Write(preyPosition);          // +0x64，普雷分队*10+座次，0表示未编队。
         writer.Write(preyLocation);          // +0x66，原生u16当前地点，与+0x64编队位置独立。
         writer.Write(0u);                    // +0x68
-        var retries = preyRetryDeadlines?.Where(row => row.Key.Character == character).OrderBy(row => row.Key.Dungeon).ToArray();
-        writer.Write(checked((uint)(retries?.Length ?? 0))); // +0x6C，每个副本的绝对服务器秒到期时刻。
-        if (retries is not null)
+        // +0x6C 只有一个变长区；战斗视图的期限表（包括空表）优先，不能拼入外观。
+        if (preyRetryDeadlines is not null)
+        {
+            var retries = preyRetryDeadlines.Where(row => row.Key.Character == character).OrderBy(row => row.Key.Dungeon).ToArray();
+            writer.Write(checked((uint)retries.Length));
             foreach (var retry in retries) { writer.Write(checked((uint)retry.Key.Dungeon)); writer.Write(retry.Value); }
+        }
+        else WriteEquipment(writer, profile?.Equipment ?? []);
         writer.Write((byte)0);               // +0x80
         writer.Write(0u);                    // +0x84
         writer.Write((byte)0);               // +0x81
@@ -109,11 +116,12 @@ internal static class RaidPackets
     // +0xE4低三位为输出/协同/辅助招募掩码，0216E580→0216E330回填勾选；未知字节保持0。
     public static void WriteRecord(BinaryWriter writer, uint key, byte[] title, byte raidType, ushort leader, byte[] leaderName, byte leaderSquad = 0,
         byte state = 0, byte phase = 0, bool canStart = false, bool guide = false, byte recruitRoles = 7, byte leaderPreyPosition = 0,
-        ushort leaderPreyLocation = 0, IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null)
+        ushort leaderPreyLocation = 0, IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null,
+        RaidCaptain? profile = null)
     {
         WriteRecordHeader(writer, key, title, raidType, state, phase, guide, recruitRoles);
-        WriteMember(writer, leader, leaderName, leaderSquad, preyPosition: leaderPreyPosition, preyLocation: leaderPreyLocation,
-            preyRetryDeadlines: preyRetryDeadlines);
+        WriteMember(writer, leader, leaderName, leaderSquad, preyPosition: leaderPreyPosition,
+            preyLocation: profile?.PreyLocation ?? leaderPreyLocation, preyRetryDeadlines: preyRetryDeadlines, profile: profile);
     }
 
     static void WriteRecordHeader(BinaryWriter writer, uint key, byte[] title, byte raidType, byte state, byte phase, bool guide, byte recruitRoles)
@@ -135,11 +143,11 @@ internal static class RaidPackets
     // +0xC4 > 1 时 START_RAID 跳过客户端人数检查，语义未证明，写 0。
     public static byte[] RaidList(uint key, byte[] title, byte raidType, ushort leader, byte[] leaderName, byte leaderSquad = 0,
         byte state = 0, byte phase = 0, bool canStart = false, bool guide = false, byte recruitRoles = 7, byte leaderPreyPosition = 0,
-        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null) => Build(writer =>
+        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null, RaidCaptain? profile = null) => Build(writer =>
     {
         writer.Write(1u);
         WriteRecord(writer, key, title, raidType, leader, leaderName, leaderSquad, state, phase, canStart, guide, recruitRoles, leaderPreyPosition,
-            preyRetryDeadlines: preyRetryDeadlines);
+            preyRetryDeadlines: preyRetryDeadlines, profile: profile);
         writer.Write((byte)0);
     });
 
@@ -156,20 +164,23 @@ internal static class RaidPackets
 
     public static byte[] OpenWithSquads(uint key, IReadOnlyList<(ushort Character, byte[] Name, byte Squad)> members,
         IReadOnlyDictionary<ushort, byte>? clearCounts = null, IReadOnlyDictionary<ushort, byte>? preyPositions = null,
-        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null) => Build(writer =>
+        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null,
+        IReadOnlyDictionary<ushort, RaidCaptain>? profiles = null) => Build(writer =>
     {
         writer.Write(key); writer.Write(3u);
-        WriteMembers(writer, members, clearCounts, preyPositions, preyRetryDeadlines: preyRetryDeadlines);
+        WriteMembers(writer, members, clearCounts, preyPositions, preyRetryDeadlines: preyRetryDeadlines, profiles: profiles);
     });
 
     public static byte[] RaidListBatch(IReadOnlyList<(uint Key, byte[] Title, byte Type, ushort Leader, byte[] Name, byte Squad, bool CanStart, byte RecruitRoles)> rows,
-        IReadOnlySet<uint>? guides = null, IReadOnlyDictionary<uint, byte>? leaderPreyPositions = null) => Build(writer =>
+        IReadOnlySet<uint>? guides = null, IReadOnlyDictionary<uint, byte>? leaderPreyPositions = null,
+        IReadOnlyDictionary<uint, RaidCaptain>? profiles = null) => Build(writer =>
     {
         writer.Write((uint)rows.Count);
         foreach (var row in rows)
         {
             WriteRecord(writer, row.Key, row.Title, row.Type, row.Leader, row.Name, row.Squad, canStart: row.CanStart, guide: guides?.Contains(row.Key) == true,
-                recruitRoles: row.RecruitRoles, leaderPreyPosition: leaderPreyPositions?.GetValueOrDefault(row.Key) ?? 0);
+                recruitRoles: row.RecruitRoles, leaderPreyPosition: leaderPreyPositions?.GetValueOrDefault(row.Key) ?? 0,
+                profile: profiles?.GetValueOrDefault(row.Key));
             writer.Write((byte)0);
         }
     });
@@ -193,9 +204,14 @@ internal static class RaidPackets
         writer.Write((byte)0); writer.Write(0u);
         writer.Write(captain.PreyPosition); writer.Write(captain.PreyLocation);
         writer.Write(0u);
-        writer.Write(captain.Equipment.Length);
-        foreach (var item in captain.Equipment) { writer.Write(item.Slot); writer.Write(item.ItemId); }
+        WriteEquipment(writer, captain.Equipment);
         writer.Write(new byte[9]);
+    }
+
+    static void WriteEquipment(BinaryWriter writer, (uint Slot, uint ItemId)[] equipment)
+    {
+        writer.Write(equipment.Length);
+        foreach (var item in equipment) { writer.Write(item.Slot); writer.Write(item.ItemId); }
     }
 
     // NOTI756/023CAEF0：三个u32，随后逐条完整记录、u8人数及人数个u8；尾无额外正文。
@@ -216,13 +232,15 @@ internal static class RaidPackets
         IReadOnlyList<(ushort Character, byte[] Name, byte Squad)> members, byte state = 0, byte phase = 0, bool canStart = false, bool guide = false,
         IReadOnlyDictionary<ushort, byte>? clearCounts = null, byte recruitRoles = 7, IReadOnlyDictionary<ushort, byte>? preyPositions = null,
         IReadOnlyDictionary<ushort, ushort>? preyLocations = null,
-        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null) => Build(writer =>
+        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null,
+        IReadOnlyDictionary<ushort, RaidCaptain>? profiles = null) => Build(writer =>
     {
         if (mode > 2) throw new InvalidDataException("团本查询mode错误");
         writer.Write((byte)1); writer.Write(mode); writer.Write(key);
         if (mode is 0 or 2) WriteRecord(writer, key, title, type, leader, name, members.Single(m => m.Character == leader).Squad, state, phase, canStart, guide, recruitRoles,
-            preyPositions?.GetValueOrDefault(leader) ?? 0, preyLocations?.GetValueOrDefault(leader) ?? 0, preyRetryDeadlines);
-        if (mode is 1 or 2) WriteMembers(writer, members, clearCounts, preyPositions, preyLocations, preyRetryDeadlines);
+            preyPositions?.GetValueOrDefault(leader) ?? 0, preyLocations?.GetValueOrDefault(leader) ?? 0, preyRetryDeadlines,
+            profiles?.GetValueOrDefault(leader));
+        if (mode is 1 or 2) WriteMembers(writer, members, clearCounts, preyPositions, preyLocations, preyRetryDeadlines, profiles);
     });
 
     public static byte[] InformationFailure(byte mode, uint key) => Build(writer =>
@@ -233,12 +251,14 @@ internal static class RaidPackets
     static void WriteMembers(BinaryWriter writer, IReadOnlyList<(ushort Character, byte[] Name, byte Squad)> members,
         IReadOnlyDictionary<ushort, byte>? clearCounts = null, IReadOnlyDictionary<ushort, byte>? preyPositions = null,
         IReadOnlyDictionary<ushort, ushort>? preyLocations = null,
-        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null)
+        IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? preyRetryDeadlines = null,
+        IReadOnlyDictionary<ushort, RaidCaptain>? profiles = null)
     {
         writer.Write(checked((byte)members.Count));
         foreach (var member in members) WriteMember(writer, member.Character, member.Name, member.Squad,
             clearCounts?.GetValueOrDefault(member.Character) ?? 0, preyPositions?.GetValueOrDefault(member.Character) ?? 0,
-            preyLocations?.GetValueOrDefault(member.Character) ?? 0, preyRetryDeadlines);
+            preyLocations?.GetValueOrDefault(member.Character) ?? profiles?.GetValueOrDefault(member.Character).PreyLocation ?? 0,
+            preyRetryDeadlines, profiles?.GetValueOrDefault(member.Character));
     }
 
     // 023A1070/023A12D0：服务器和频道取本地全局，不在本消息中重复写入。

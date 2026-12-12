@@ -416,7 +416,8 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
             context.Sender.Post(0, (ushort)NotiPacketType.RAID_LIST, RaidPackets.RaidListBatch(rows.Select(p =>
                 (p.Key, p.TitleBytes, p.Type, p.Leader, CharacterName.Encoding.GetBytes(p.LeaderName),
                     p.Members.Single(m => m.Actor.Character == p.Leader).Squad, p.Type == 1 && RaidProjection.CanStart(p, lukeStart is not null), p.RecruitRoles)).ToArray(),
-                    rows.Where(p => p.Guide).Select(p => p.Key).ToHashSet(), RaidProjection.PreyLeaderPositions(rows)), "raid_recruiting_list",
+                    rows.Where(p => p.Guide).Select(p => p.Key).ToHashSet(), RaidProjection.PreyLeaderPositions(rows),
+                    rows.ToDictionary(p => p.Key, p => RaidProjection.LeaderProfile(p, null))), "raid_recruiting_list",
                 () => actor.IsCurrent && registry.IsListSnapshot(actor.Channel, type, rows));
             var waitRows = registry.Waiting(actor.Channel, type);
             context.Sender.Post(0, (ushort)NotiPacketType.RAID_WAITING_LIST, RaidPackets.WaitingList(waitRows
@@ -476,7 +477,8 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
         town?.RefreshRaidScope(context, actor!);
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_LIST, RaidProjection.List(party, lukeStart is not null, context), "raid_created_record", Guard);
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_MODIFY,
-            RaidPackets.OpenWithSquads(party.Key, RaidProjection.Members(party), preyPositions: RaidProjection.PreyPositions(party)), "raid_created_open", Guard);
+            RaidPackets.OpenWithSquads(party.Key, RaidProjection.Members(party), preyPositions: RaidProjection.PreyPositions(party),
+                profiles: RaidProjection.Profiles(party, null)), "raid_created_open", Guard);
         var replied = context.Reply(CmdPacketType.CREATE_RAID, RaidPackets.CreateSuccess(party.Key), "raid_created",
             () => context.Session.HasRaidKey(actor!, party.Key));
         registry.PublishDirectory(new(Party: party));
@@ -544,7 +546,8 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
             clearCounts: combat is { } snapshot ? snapshot.Battle.RosterClears(snapshot.View) : RaidProjection.ClearCounts(party),
             recruitRoles: party.RecruitRoles, preyPositions: RaidProjection.PreyPositions(party),
             preyLocations: RaidProjection.PreyLocations(party, combat?.View),
-            preyRetryDeadlines: RaidProjection.PreyRetryDeadlines(party, combat?.View)) : RaidPackets.InformationFailure(parsed.Mode, parsed.Key);
+            preyRetryDeadlines: RaidProjection.PreyRetryDeadlines(party, combat?.View),
+            profiles: RaidProjection.Profiles(party, combat?.View)) : RaidPackets.InformationFailure(parsed.Mode, parsed.Key);
         await context.Reply(CmdPacketType.REQUEST_RAID_INFO, body, "raid_information", () => actor.IsCurrent && (!accepted || registry.IsCurrent(party!)) &&
             (combat is null || combat.Value.Battle.IsCurrent(combat.Value.View)));
         return CommandResult.Handled;
@@ -559,13 +562,15 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
         var other = target?.CaptureRaidActor(registry);
         var reject = target is null ? RaidPeerReject.TargetMissing : RaidPeerReject.Unavailable;
         var invitation = actor is null || other is null || other.Character != parsed.Character
-            ? null : registry.Invite(actor, other, parsed.Peer, out reject);
+            ? null : registry.Invite(actor, other, parsed.Peer, out reject,
+                context.Session.ChannelEntry is { } entry ? catalog.Find(RaidTypes.FromChannelType(entry.Type)) : null);
         log.Write("raid_waiting_request", new { Connection = context.Id, Self = actor?.Character, Target = parsed.Character,
             Accepted = invitation is not null, Reason = invitation is null ? reject.ToString() : null });
         var replied = context.Reply(CmdPacketType.REQUEST_PEER, invitation is null ? PartyPackets.Failure((ushort)reject, 10) : [1], "raid_peer_request",
             () => actor?.IsCurrent ?? (context.Owner.IsCurrent && context.Session.Ready && context.Session.SelectionEpoch == epoch));
         if (invitation is not null)
-            invitation.Target.Session.RaidPeerNoticeArrived?.Invoke(invitation.Target, invitation.Source, invitation.Peer, true);
+            invitation.Target.Session.RaidPeerNoticeArrived?.Invoke(invitation.Target, invitation.Source, invitation.Peer, true,
+                () => registry.Pending(invitation));
         await replied;
         return CommandResult.Handled;
     }
@@ -589,7 +594,7 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
         if (result.Change is { } change)
         {
             var invitation = result.Invitation!;
-            invitation.Source.Session.RaidPeerNoticeArrived?.Invoke(invitation.Source, invitation.Target, parsed.Peer, false);
+            invitation.Source.Session.RaidPeerNoticeArrived?.Invoke(invitation.Source, invitation.Target, parsed.Peer, false, null);
             registry.Publish(change);
         }
         else if (result.Invitation is { } declined)

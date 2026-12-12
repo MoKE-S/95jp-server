@@ -65,6 +65,9 @@ internal sealed class TownHandler(TownProjection projection, ServerLog log, TagE
                 }
             }
             await projection.TravelAsync(context, receipt!);
+            if ((before is { Town: 59, Area: 2 }) != (receipt!.Character.Position is { Town: 59, Area: 2 }) &&
+                session.WaitingPreyParty(receipt) is { } recruiting)
+                RaidProjection.PublishWaitingLocations(recruiting);
             bool boarded = context.Owner.Execute(() =>
             {
                 if (before is not { Town: 59, Area: 2 } || receipt!.Character.Position is not { Town: 59, Area: 3 } ||

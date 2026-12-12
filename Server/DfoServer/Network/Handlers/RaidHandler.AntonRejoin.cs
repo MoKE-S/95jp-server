@@ -21,7 +21,8 @@ internal sealed partial class RaidHandler
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_LIST, RaidProjection.List(raid), "anton_rejoin_record", Current);
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_MODIFY, RaidProjection.Record(raid), "anton_rejoin_record_updated", Current);
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_MODIFY,
-            RaidPackets.OpenWithSquads(raid.Key, RaidProjection.Members(raid), RaidProjection.ClearCounts(raid)), "anton_rejoin_members", Current);
+            RaidPackets.OpenWithSquads(raid.Key, RaidProjection.Members(raid), RaidProjection.ClearCounts(raid),
+                profiles: RaidProjection.Profiles(raid, null)), "anton_rejoin_members", Current);
         // 幸存者只更新普通队伍成员及主机，不重建其场景或Actor。
         parties.Publish(party.Members.Where(member => recovery.Scene is null || !ReferenceEquals(member.Actor.Session, context.Session))
             .Select(member => new PartyNotice(PartyNoticeKind.Updated, member, Party: party, Guard: Current)));

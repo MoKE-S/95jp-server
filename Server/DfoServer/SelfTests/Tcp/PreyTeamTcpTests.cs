@@ -136,7 +136,20 @@ internal static partial class PreyTeamTcpTests
                 }
             }
             foreach (var peer in peers)
-                Travel(fixture, peer, new(59, 2, 27, 378));
+            {
+                var entered = Travel(fixture, peer, new(59, 2, 27, 378));
+                static ushort LocationOf(List<WirePacket> rows, ushort id) => RosterLocations(rows.Last(row =>
+                    row is { Kind: 1, Opcode: 1361, Body: [1, 2, ..] }).Body)[id];
+                That(LocationOf(entered, peer.Id) == 2, "开战前走进候战室同步地点2");
+                if (peer != leader)
+                    That(LocationOf(Read(leader, "waiting member entered"), peer.Id) == 2, "队长同步异地成员进候战室");
+                if (peer == leader)
+                {
+                    var exited = Travel(fixture, peer, new(59, 1, 1217, 98));
+                    That(LocationOf(exited, peer.Id) == 1, "开战前走出候战室同步地点1");
+                    Travel(fixture, peer, new(59, 2, 27, 378));
+                }
+            }
             RejectTravel(fixture, leader, BoardingRequest, 3, "尚未开战的当前攻坚队不能提前登上鸟背", reply: false);
             if (peers.Count > 1)
             {

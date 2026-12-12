@@ -7,7 +7,8 @@ internal sealed partial class GameSession
     RaidRegistry? raidRegistry;
     public Action<RaidChange, RaidActor>? RaidNoticeArrived { get; set; }
     public Action<RaidParty, RaidActor>? RaidRecordNoticeArrived { get; set; }
-    public Action<RaidActor, RaidActor, uint, bool>? RaidPeerNoticeArrived { get; set; }
+    internal Action<int, Func<byte[]?>>? PreyWaitingLocationsArrived { get; set; }
+    public Action<RaidActor, RaidActor, uint, bool, Func<bool>?>? RaidPeerNoticeArrived { get; set; }
     public Action<RaidDirectoryChange, RaidActor>? RaidDirectoryNoticeArrived { get; set; }
     public Action<RaidActor>? RaidPeerRefused { get; set; }
     public Action<RaidStartReceipt, RaidActor>? RaidStartArrived { get; set; }
@@ -94,6 +95,9 @@ internal sealed partial class GameSession
     public bool HasCurrentRaid(RaidActor actor) => actor.IsCurrent && raidRegistry?.Find(actor) is not null;
     public bool HasRaidKey(RaidActor actor, uint key) => actor.IsCurrent && raidRegistry?.Find(actor)?.Key == key;
     internal RaidParty? ChatRaidParty() => raidRegistry?.FindCurrent(this, SelectionEpoch);
+    internal RaidParty? WaitingPreyParty(Town.TownTravelReceipt receipt) =>
+        receipt.Generation == owner.Generation && MatchesSelection(receipt.SelectionEpoch, receipt.Character.Id) &&
+        raidRegistry?.FindCurrent(this, receipt.SelectionEpoch) is { Type: 3, Started: null } party ? party : null;
     public bool CanPublishRaidDirectory(RaidActor actor, RaidDirectoryChange change) => raidRegistry?.CanPublishDirectory(actor, change) == true;
     public RaidWaiting[] RaidWaitingSnapshot(RaidActor actor, byte type) => raidRegistry?.Waiting(actor.Channel, type) ?? [];
     public bool CanPublishRaidWaiting(RaidActor actor, byte type, RaidWaiting[] rows) => actor.IsCurrent &&

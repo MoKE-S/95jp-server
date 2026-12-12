@@ -131,7 +131,7 @@ internal static partial class RaidCombatProjection
                 DfoServer.Game.Characters.CharacterName.Encoding.GetBytes(party.LeaderName), RaidProjection.Members(party),
                 RaidProjection.DisplayState(party, view, context), checked((byte)view.Phase), guide: party.Guide, clearCounts: clears, recruitRoles: party.RecruitRoles,
                 preyPositions: RaidProjection.PreyPositions(party), preyLocations: RaidProjection.PreyLocations(party, view),
-                preyRetryDeadlines: RaidProjection.PreyRetryDeadlines(party, view));
+                preyRetryDeadlines: RaidProjection.PreyRetryDeadlines(party, view), profiles: RaidProjection.Profiles(party, view));
             bool Guard() => current() && actor.Session.HasRaidKey(actor, party.Key) &&
                 (context.RaidRosterDisplay is not { } displayed || !body.AsSpan().SequenceEqual(displayed));
             context.Sender.Post(1, (ushort)CmdPacketType.REQUEST_RAID_INFO, body, "raid_clear_counts", Guard,

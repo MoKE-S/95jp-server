@@ -99,6 +99,16 @@ internal static partial class SinglePlayerDungeonRunTests
         var nextEntry = entry with { CompanionMapRows = [], HelperRotation = new(0, 0, null, null, 0, 1, null) };
         var nextRoute = route with { Rooms = [
             DungeonMonsterPlan.FromRoom(first.Room, 99, 30, companionRows: []), second, BossPlan(boss, 40)] };
+        var source = new AccountSupportCharacter(new(81, 1, "同职甲", 1, new(1, 0, 0, 0), null)
+            { Job = 4, GrowType = 1, Level = 95 }, Game.Settings.SupportCompanionKind.WangFugui, []);
+        var one = carried.Single(m => m.AiCharacter!.Id == DungeonCompanion.WangFuguiId) with
+            { AccountSupport = source, MonsterId = source.TemplateId, CandidateLevel = 95 };
+        var two = one with { ObjectKey = 19, AccountSupport = source with { Character = source.Character with { Id = 82, Name = "同职乙" } } };
+        That(SinglePlayerDungeonRun.TryCreate(nextEntry, 2, 200, nextRoute, authority, out var sameJob, out _) &&
+            !sameJob!.TryCarryCompanions([one, two with { AccountSupport = source }], 30) &&
+            !sameJob.TryCarryCompanions([carried[0], carried[0] with { ObjectKey = 19 }], 30) &&
+            sameJob.TryCarryCompanions([one, two], 30) && sameJob.PartyCompanions().SequenceEqual([one, two]),
+            "助手轮换按真实角色区分同职业双小号，仍拒绝同角色和普通同模板重复");
         That(SinglePlayerDungeonRun.TryCreate(nextEntry, 2, 200, nextRoute, authority, out var next, out _) &&
             !next!.TryCarryCompanions(carried, 11) && next.TryCarryCompanions(carried, 30) &&
             !next.TryCarryCompanions(carried, 30),

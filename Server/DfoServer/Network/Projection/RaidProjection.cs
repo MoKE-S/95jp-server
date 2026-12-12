@@ -47,9 +47,22 @@ internal static class RaidProjection
         return null;
     }
     internal static IReadOnlyDictionary<ushort, ushort>? PreyLocations(RaidParty party, AntonRaidBattleView? view) =>
-        party is { Type: 3, Started: not null } && view is not null
-            ? party.Members.ToDictionary(member => member.Actor.Character,
-                member => view.PreyMemberLocations.GetValueOrDefault(member.Actor.Character, (ushort)2)) : null;
+        party.Type == 3 ? party.Members.ToDictionary(m => m.Actor.Character,
+            m => PreyLocation(party, m.Actor, view, CurrentCharacter(m.Actor))) : null;
+
+    static Character? CurrentCharacter(RaidActor actor)
+    {
+        var character = actor.Session.Selected;
+        return actor.IsCurrent && character?.Id == actor.Character ? character : null;
+    }
+
+    static ushort PreyLocation(RaidParty party, RaidActor actor, AntonRaidBattleView? view, Character? character)
+    {
+        if (party.Type != 3 || character is null) return 0;
+        if (party.Started is { } started) return view?.Instance == started.InstanceId
+            ? view.PreyMemberLocations.GetValueOrDefault(actor.Character, (ushort)2) : (ushort)0;
+        return character.Position is { Town: 59, Area: 2 } ? (ushort)2 : (ushort)1;
+    }
     internal static IReadOnlyDictionary<(ushort Character, int Dungeon), uint>? PreyRetryDeadlines(RaidParty party, AntonRaidBattleView? view) =>
         party is { Type: 3, Guide: false, Started: { } started } && view is { } current && current.Instance == started.InstanceId
             ? current.PreyMemberRetryDeadlines : null;
@@ -81,22 +94,27 @@ internal static class RaidProjection
 
     static RaidPackets.SearchRow SearchRow(RaidParty party)
     {
-        var leader = party.Members.Single(m => m.Actor.Character == party.Leader);
-        var character = leader.Actor.Session.Selected;
-        if (!leader.Actor.IsCurrent || character?.Id != party.Leader) character = null;
-        var equipment = character?.Inventory.Items
+        var view = CombatSnapshot(party)?.View;
+        return new(party.Key, party.TitleBytes, party.Type, DisplayState(party, view), checked((byte)(view?.Phase ?? party.Started?.Phase ?? 0)),
+            party.Guide, party.RecruitRoles, LeaderProfile(party, view, true), checked((byte)party.Members.Length));
+    }
+
+    internal static RaidPackets.RaidCaptain LeaderProfile(RaidParty party, AntonRaidBattleView? view, bool directory = false) =>
+        Profile(party, party.Members.Single(m => m.Actor.Character == party.Leader), view, directory);
+
+    internal static Dictionary<ushort, RaidPackets.RaidCaptain> Profiles(RaidParty party, AntonRaidBattleView? view) =>
+        party.Members.ToDictionary(m => m.Actor.Character, m => Profile(party, m, view, false));
+
+    static RaidPackets.RaidCaptain Profile(RaidParty party, RaidMember member, AntonRaidBattleView? view, bool directory)
+    {
+        var character = CurrentCharacter(member.Actor);
+        var equipment = !directory && party.Started is not null ? [] : character?.Inventory.Items
             .Where(item => item.Position.List == InventoryListType.Equipment && item.Position.Index is >= 0 and <= 12)
             .OrderBy(item => item.Position.Index)
             .Select(item => (checked((uint)item.Position.Index), checked((uint)item.Core.ItemId))).ToArray() ?? [];
-        // 目录只读团自身视图，不混入查询者的登船、回城状态。
-        var view = CombatSnapshot(party)?.View;
-        ushort location = party.Type != 3 ? (ushort)0 : view is not null
-            ? view.PreyMemberLocations.GetValueOrDefault(party.Leader, (ushort)2)
-            : character?.Position is { Town: 59, Area: 2 } ? (ushort)2 : (ushort)1;
-        var captain = new RaidPackets.RaidCaptain(party.Leader, CharacterName.Encoding.GetBytes(leader.Actor.Name), leader.Squad,
-            character?.Job ?? 0, character?.GrowType ?? 0, character?.Level ?? 0, leader.PreyPosition, location, equipment);
-        return new(party.Key, party.TitleBytes, party.Type, DisplayState(party, view), checked((byte)(view?.Phase ?? party.Started?.Phase ?? 0)),
-            party.Guide, party.RecruitRoles, captain, checked((byte)party.Members.Length));
+        return new(member.Actor.Character, CharacterName.Encoding.GetBytes(member.Actor.Name), member.Squad,
+            character?.Job ?? 0, character?.GrowType ?? 0, character?.Level ?? 0, member.PreyPosition,
+            PreyLocation(party, member.Actor, view, character), equipment);
     }
 
     public static byte[] Record(RaidParty party, bool enableLuke = false, GameConnectionContext? recipient = null)
@@ -106,7 +124,7 @@ internal static class RaidProjection
             CharacterName.Encoding.GetBytes(party.LeaderName), party.Members.Single(m => m.Actor.Character == party.Leader).Squad,
             DisplayState(party, view, recipient),
             checked((byte)(view?.Phase ?? party.Started?.Phase ?? 0)), CanStart(party, enableLuke), party.Guide, party.RecruitRoles,
-            PreyPositions(party)?.GetValueOrDefault(party.Leader) ?? 0, PreyRetryDeadlines(party, view));
+            PreyPositions(party)?.GetValueOrDefault(party.Leader) ?? 0, PreyRetryDeadlines(party, view), LeaderProfile(party, view));
     }
 
     public static byte[] List(RaidParty party, bool enableLuke = false, GameConnectionContext? recipient = null)
@@ -116,7 +134,7 @@ internal static class RaidProjection
             CharacterName.Encoding.GetBytes(party.LeaderName), party.Members.Single(m => m.Actor.Character == party.Leader).Squad,
             DisplayState(party, view, recipient),
             checked((byte)(view?.Phase ?? party.Started?.Phase ?? 0)), CanStart(party, enableLuke), party.Guide, party.RecruitRoles,
-            PreyPositions(party)?.GetValueOrDefault(party.Leader) ?? 0, PreyRetryDeadlines(party, view));
+            PreyPositions(party)?.GetValueOrDefault(party.Leader) ?? 0, PreyRetryDeadlines(party, view), LeaderProfile(party, view));
     }
 
     internal static bool CanStart(RaidParty party, bool enableLuke = false) => (party.Type is 0 or 2 or 3 || party.Type == 1 && enableLuke) && party.Started is null &&
@@ -245,24 +263,78 @@ internal static class RaidProjection
                         () => recipient.Session.HasRaidKey(recipient, after.Key) &&
                             member.Actor.Session.HasRaidKey(member.Actor, after.Key) && identity.IsCurrent());
         }
+        if (change.CreatedOnAccept)
+        {
+            PostCreated(context, after, recipient, enableLuke);
+            States(context, after, recipient);
+            return;
+        }
         // 只入原连接的有界发送队列，慢接收者不阻塞提交者或其它成员。
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_LIST, List(after, enableLuke, context), "raid_member_record", Guard);
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_MODIFY, Record(after, enableLuke, context), "raid_member_record_updated", Guard);
+        var view = CombatSnapshot(after)?.View;
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_MODIFY,
             RaidPackets.OpenWithSquads(after.Key, Members(after), ClearCounts(after), PreyPositions(after),
-                PreyRetryDeadlines(after, CombatSnapshot(after)?.View)), "raid_members_updated", Guard);
+                PreyRetryDeadlines(after, view), Profiles(after, view)), "raid_members_updated", Guard);
         // 每次最新名册变更携带完整状态，避免并发改名/入团淘汰先前状态增量后留下旧显示。
         States(context, after, recipient);
+    }
+
+    // 825 只补活动状态。按原团和本次成员资格取最新招募快照，允许改名、编队，拒绝离团重入和开战。
+    static RaidParty? Recruiting(RaidParty original, RaidActor recipient) =>
+        recipient.Session.CaptureRaidRoster(recipient) is { Started: null } latest &&
+        ReferenceEquals(original.TownIdentity, latest.TownIdentity) && original.TownIdentity.IsCurrent &&
+        original.Members.Single(m => m.Actor == recipient).TownPublication.IsCurrent ? latest : null;
+
+    // 53B 固定段、变长名字、最多 13 件外观。首份名册必须在实际写出后才能确认建团。
+    const int MemberBudget = 53 + RaidPackets.TextLimit + 13 * 8;
+    const int RecordBudget = 8 + 24 + RaidPackets.TextLimit + MemberBudget;
+
+    static void PostCreated(GameConnectionContext context, RaidParty party, RaidActor recipient, bool enableLuke)
+    {
+        int written = 0;
+        void Post(NotiPacketType opcode, int budget, string action, Func<RaidParty, byte[]> build) =>
+            context.Sender.PostPrepared(0, (ushort)opcode, budget,
+                () => Recruiting(party, recipient) is { } latest ? build(latest) : null, action,
+                () => recipient.IsCurrent, allowShorter: true, written: () => written++);
+        Post(NotiPacketType.RAID_LIST, RecordBudget, "raid_member_record", p => List(p, enableLuke, context));
+        Post(NotiPacketType.RAID_MODIFY, RecordBudget, "raid_member_record_updated", p => Record(p, enableLuke, context));
+        Post(NotiPacketType.RAID_MODIFY, 9 + party.Capacity * MemberBudget, "raid_members_updated", p =>
+            RaidPackets.OpenWithSquads(p.Key, Members(p), preyPositions: PreyPositions(p), profiles: Profiles(p, null)));
+        if (party.Leader == recipient.Character)
+            context.Sender.Post(1, (ushort)CmdPacketType.CREATE_RAID, RaidPackets.CreateSuccess(party.Key), "raid_created_on_accept",
+                () => written == 3 && Recruiting(party, recipient) is not null);
+    }
+
+    // 1361 mode2 替换现有成员资料，不像 591/op3 重新开窗。
+    internal static void PublishWaitingLocations(RaidParty party)
+    {
+        var locations = PreyLocations(party, null)!;
+        byte[]? Prepare(RaidActor actor)
+        {
+            if (Recruiting(party, actor) is not { } latest || latest.Members.Length != party.Members.Length ||
+                !party.Members.All(m => m.Actor.IsCurrent && m.TownPublication.IsCurrent)) return null;
+            var profiles = Profiles(latest, null);
+            if (profiles.Any(p => p.Value.PreyLocation != locations[p.Key])) return null;
+            return RaidPackets.Information(2, latest.Key, latest.TitleBytes, latest.Type, latest.Leader, profiles[latest.Leader].Name,
+                Members(latest), guide: latest.Guide, recruitRoles: latest.RecruitRoles, preyPositions: PreyPositions(latest), profiles: profiles);
+        }
+        foreach (var member in party.Members)
+        {
+            var actor = member.Actor;
+            actor.Session.PreyWaitingLocationsArrived?.Invoke(RecordBudget + party.Members.Length * MemberBudget, () => Prepare(actor));
+        }
     }
 
     internal static void States(GameConnectionContext context, RaidParty party, RaidActor recipient) =>
         context.Sender.Post(0, (ushort)NotiPacketType.RAID_MEMBERS_STATE, RaidPackets.MemberStates(party), "raid_member_activity_snapshot",
             () => recipient.Session.CanPublishRaid(recipient, party));
 
-    public static void Peer(GameConnectionContext context, RaidActor recipient, RaidActor peer, uint peerId, bool invite)
+    public static void Peer(GameConnectionContext context, RaidActor recipient, RaidActor peer, uint peerId, bool invite, Func<bool>? pending)
     {
         if (peer.Session.PublicCharacter(peer.Character) is not { } identity) return;
-        bool Guard() => recipient.IsCurrent && peer.IsCurrent && recipient.Session.CanChangeTownParty && peer.Session.CanChangeTownParty;
+        bool Guard() => recipient.IsCurrent && peer.IsCurrent && recipient.Session.CanChangeTownParty && peer.Session.CanChangeTownParty &&
+            (pending?.Invoke() ?? true);
         context.Sender.Post(0, (ushort)NotiPacketType.USERINFO,
             TownPackets.Actor(identity.Character, identity.PvpGrade, identity.Channel, adventureName: identity.AdventureName,
                 premiumPcRoom: identity.PremiumPcRoom, returningAdventurerType: identity.ReturningAdventurerType, marriage: context.MarriageAppearance), "raid_peer_actor", Guard);

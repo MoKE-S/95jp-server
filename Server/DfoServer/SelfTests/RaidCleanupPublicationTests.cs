@@ -285,7 +285,7 @@ internal static class RaidCleanupPublicationTests
             {
                 byte[] name = CharacterName.Encoding.GetBytes(member.Actor.Name);
                 writer.Write(member.Actor.Character); writer.Write((byte)0); writer.Write((uint)name.Length); writer.Write(name);
-                writer.Write(new byte[] { 0, 0, 1, 0 }); writer.Write(0u); writer.Write((ushort)0);
+                writer.Write(new byte[] { 0, 0, 1, 0 }); writer.Write(85u); writer.Write((ushort)0);
                 writer.Write(member.Actor.Character == Actors[0].Character ? (byte)1 : (byte)0);
                 writer.Write(new byte[35]);
             }

@@ -250,6 +250,8 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         ushort socialCharacter = 0;
         session.PartyNoticeArrived = notice => PartyProjection.Notice(context, notice);
         session.RaidNoticeArrived = (change, actor) => RaidProjection.Notice(context, change, actor, enableLukeRaidStart, projection);
+        session.PreyWaitingLocationsArrived = (budget, prepare) => sender.PostPrepared(1, (ushort)CmdPacketType.REQUEST_RAID_INFO,
+            budget, prepare, "prey_waiting_locations", () => session.Ready, allowShorter: true);
         session.RaidBattleNoticeArrived = CreateRaidBattleNotice(context, log,
             (view, actor) =>
             {
@@ -342,7 +344,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         session.RaidCostArrived = (rows, actor) => RaidProjection.Cost(context, rows, actor);
         session.RaidRecordNoticeArrived = (party, actor) => sender.Post(0, (ushort)NotiPacketType.RAID_MODIFY,
             RaidProjection.Record(party, enableLukeRaidStart, context), "raid_record_updated", () => session.CanPublishRaid(actor, party));
-        session.RaidPeerNoticeArrived = (recipient, peer, peerId, invite) => RaidProjection.Peer(context, recipient, peer, peerId, invite);
+        session.RaidPeerNoticeArrived = (recipient, peer, peerId, invite, pending) => RaidProjection.Peer(context, recipient, peer, peerId, invite, pending);
         session.RaidDirectoryNoticeArrived = (change, actor) => RaidProjection.Directory(context, change, actor, enableLukeRaidStart);
         session.RaidPeerRefused = actor => sender.Post(1, (ushort)CmdPacketType.RESPONSE_PEER,
             PartyPackets.Failure(133, 10), "raid_peer_refused", () => actor.IsCurrent);
