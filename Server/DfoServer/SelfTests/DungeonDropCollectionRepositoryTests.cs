@@ -22,10 +22,15 @@ internal static class DungeonDropCollectionRepositoryTests
 {
     public static void Run(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters, ItemResources resources)
     {
-        int checks = Count;
         EquipmentGoldBonusTests.RunResources(resources.Items);
         EquipmentRarityBonusTests.RunResources(resources.Items);
         EpicPieceBonusDropTests.RunResources(resources);
+        RunPickupTransactions(towns, pvf, characters, resources);
+    }
+
+    internal static void RunPickupTransactions(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters, ItemResources resources)
+    {
+        int checks = Count;
         string root = Path.Combine(Path.GetTempPath(), "S5A9-drop-collection-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         string path = Path.Combine(root, "game.db");
@@ -434,13 +439,18 @@ internal static class DungeonDropCollectionRepositoryTests
 
     public static void RunDurableReceipts(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters, ItemResources resources)
     {
+        RunDurableCases(towns, pvf, characters, resources);
+        Run(towns, pvf, characters, resources);
+    }
+
+    internal static void RunDurableCases(TownCatalog towns, PvfArchive pvf, CharacterCatalog characters, ItemResources resources)
+    {
         RunDurableDeathReplay(towns, pvf, characters, resources);
         RunDurablePickupReplay(towns, pvf, characters, resources);
         RunDurableEmptyReplay(towns, pvf, characters, resources);
         RunDurableLateRollback(towns, pvf, characters, resources);
         RunDurableTutorial(towns, pvf, characters, resources);
         RunDurableSchemaUpgrade();
-        Run(towns, pvf, characters, resources);
     }
 
     public static void RunDurableSchemaUpgrade()

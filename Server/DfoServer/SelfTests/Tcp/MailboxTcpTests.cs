@@ -170,6 +170,7 @@ internal static partial class MailboxTcpTests
         using (var malformed = Open(fixture))
         {
             malformed.Select(prepared: true);
+            malformed.Barrier(); // 先核对首次限次刷新，畸形请求后的断线仍不允许额外业务包。
             string unchanged = fixture.Snapshot();
             malformed.Send(315, Build(w => { WriteString(w, "MailRecv"); w.Write(0); w.Write((byte)11); }));
             malformed.Closed();

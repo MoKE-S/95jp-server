@@ -120,7 +120,7 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var write = database.BeginWrite(db, "CharacterRepository.CommitDiscardPickup", deferred: true);
         using var tx = write.Transaction;
-        var current = Require(db, tx, owner.Account, expected.Name, expected.Inventory);
+        var current = ReadPickupCharacter(db, tx, owner.Account, expected);
         string action = InventoryGroundAction("pickup", ground);
         if (current.Revision != expected.Revision && HasInventoryGroundCommit(db, tx, owner, expected.Id, action))
         {
