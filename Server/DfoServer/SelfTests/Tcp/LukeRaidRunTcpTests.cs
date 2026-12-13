@@ -534,6 +534,7 @@ internal static partial class LukeRaidRunTcpTests
         {
             var packet=peer.Read();
             if(packet is {Kind:1,Opcode:1347}){Bytes(packet.Body,[1],"Luke Run连接屏障");return rows;}
+            if(peer.TryReadInitialRaidLimitRefresh(packet)) continue;
             if(peer.ExpectedBattlePassEnd is not null && expectedBattlePassMissions is not null && packet is {Kind:0,Opcode:1801})
             {
                 var expected=expectedBattlePassMissions();

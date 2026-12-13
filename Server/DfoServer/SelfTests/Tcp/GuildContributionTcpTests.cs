@@ -124,7 +124,7 @@ internal static class GuildContributionTcpTests
     {
         peer.Send(8, [255, 255, 2]); peer.Send(4, Build(writer => writer.Write((ushort)0)));
         for (int guard = 0; guard < 256; guard++)
-            if (peer.Read() is { Kind: 0, Opcode: 124 }) { peer.ReadWeeklyDungeon(); return; }
+            if (peer.ReadGuildEntryPacket() is { Kind: 0, Opcode: 124 }) { peer.ReadWeeklyDungeon(); return; }
         throw new InvalidOperationException("Guild contribution TCP did not enter town");
     }
 }

@@ -28,6 +28,7 @@ internal static partial class FiendwarRaidTcpTests
     {
         var peers = new List<TcpPeer>();
         var locations = new Dictionary<ushort, int>();
+        var boards = new Dictionary<TcpPeer, Dictionary<ushort, int>>();
         var symbols = new Dictionary<(ushort Character, uint Symbol), uint>();
         var returned = new HashSet<ushort>();
         var results = new HashSet<ushort>();
@@ -385,15 +386,20 @@ internal static partial class FiendwarRaidTcpTests
             BossReport(first, 0, 20);
             BossReport(first, 0, 100, first.Length - 1);
             That(symbols[(first[0].Id, firstWorld == 30 ? 95u : 96u)] == 20, "自然回血或首帧满血百分比报告不回退已产生伤害");
-            BossReport(first, 0, 0);
-            if (count == 4) { clock.Advance(15); BossReport(first, 2, 0, first.Length - 1); }
-            else
+            CheckWorld(first, firstWorld);
+            FiendwarBattlefieldTests.VerifyWorldWriteAsync(freshBattle, first.Select(p => p.Id).ToArray(), firstWorld, secondWorld, () =>
             {
-                ClearMap(first, blackRoom[0].Single(row => row is { Kind: 0, Opcode: 29 }).Body, true);
-                That(fixture.Query("SELECT phase0_event IS NULL FROM character_raid_runs WHERE character_id=$p0", first[0].Id) is [[1L]],
-                    "黑世界死亡先于1554保存时只记录本侧结果，不生成整团胜利或奖励资格");
-            }
-            WaitReturn(first);
+                BossReport(first, 0, 0);
+                if (count == 4) { clock.Advance(15); BossReport(first, 2, 0, first.Length - 1); }
+                else
+                {
+                    ClearMap(first, blackRoom[0].Single(row => row is { Kind: 0, Opcode: 29 }).Body, true);
+                    That(fixture.Query("SELECT phase0_event IS NULL FROM character_raid_runs WHERE character_id=$p0", first[0].Id) is [[1L]],
+                        "黑世界死亡先于1554保存时只记录本侧结果，不生成整团胜利或奖励资格");
+                }
+                WaitReturn(first);
+            }).GetAwaiter().GetResult();
+            CheckWorld(first, secondWorld);
             That(first.All(peer => locations[peer.Id] == secondWorld &&
                 fixture.Query("SELECT town,area FROM characters WHERE id=$p0", peer.Id) is [[57L, long area]] && area == secondWorld &&
                 !dungeonScenes.Contains(peer.Id)), "先黑或先白完成本侧后自动保存到对侧桥，仅退场不自动创建新Run");
@@ -401,12 +407,14 @@ internal static partial class FiendwarRaidTcpTests
             {
                 uint saved = symbols[(first[0].Id, 95)];
                 first[0] = Reconnect(0);
+                CheckWorld(first, secondWorld);
                 That(symbols[(first[0].Id, 95)] == saved && symbols[(first[0].Id, 92)] == 9,
                     "全团离线重返保留原黑世界完成状态与实际剩余HP，不重抽元素或回血");
             }
             var white = second.Length == 0 ? first : second;
             MoveTeam(white, secondWorld);
             var whiteRoom = Clear(white, secondWorld, Enter(white, secondWorld), terminal: false);
+            CheckWorld(white, secondWorld);
             var whiteSessions = Sessions(white);
             var whiteActors = whiteSessions.Select(session => session.ReadLukeDisconnectActorHint()!).ToArray();
             Guid whiteRun = whiteSessions[0].PartyDungeon!.Id;
@@ -1244,8 +1252,31 @@ internal static partial class FiendwarRaidTcpTests
             foreach (var frame in frames) Observe(peer, frame);
             return frames;
         }
+        void CheckWorld(TcpPeer[] team, int area)
+        {
+            foreach (var viewer in peers)
+            {
+                Drain(viewer);
+                That(boards.TryGetValue(viewer, out var board) && board.Count == count &&
+                    peers.All(p => board.GetValueOrDefault(p.Id) == (team.Contains(p) ? area : locations[p.Id])),
+                    $"逐连接1525只迁移实际分队 viewer={viewer.Id} count={count} area={area}");
+            }
+        }
         void Observe(TcpPeer peer, WirePacket frame)
         {
+                if (frame is { Kind: 0, Opcode: 1525 })
+                {
+                    var body = frame.Body;
+                    That(body.Length == 1 + body[0] * 13, "1525只含完整13字节逐人行");
+                    var active = new Dictionary<ushort, int>();
+                    for (int at = 1; at < body.Length; at += 13)
+                    {
+                        ushort id = checked((ushort)U32(body, at + 5));
+                        uint op = U32(body, at);
+                        That(op == 2 || op == 1 && active.TryAdd(id, body[at + 4]), "1525同一角色只有一个有效占位");
+                    }
+                    boards[peer] = active;
+                }
                 if (frame is { Kind: 0, Opcode: 31 or 24 })
                 {
                     var seen = clearFrames.GetValueOrDefault(peer.Id);

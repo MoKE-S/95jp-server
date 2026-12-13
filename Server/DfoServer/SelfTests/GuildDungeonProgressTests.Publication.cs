@@ -54,12 +54,20 @@ internal static partial class GuildDungeonProgressTests
             try
             {
                 projection.Post(context, new(GuildManagementNoticeKind.Refresh, 1));
-                Sql("UPDATE guild_dungeon_progress SET clear_count=2");
+                projection.Post(context, new(GuildManagementNoticeKind.Progress, 1));
                 projection.Post(context, new(GuildManagementNoticeKind.Refresh, 1));
+                var installed = session.Selected;
+                projection.Post(context, new(GuildManagementNoticeKind.Progress, 1));
+                Sql("UPDATE guild_dungeon_progress SET clear_count=2");
+                projection.Post(context, new(GuildManagementNoticeKind.Progress, 1));
+                projection.Post(context, new(GuildManagementNoticeKind.Progress, 2));
+                That(ReferenceEquals(installed, session.Selected), "连续进度与异会通知都不重装会籍");
             }
             finally { output.Release.TrySetResult(); }
             await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
             var progress = output.Frames.Where(frame => BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(1)) == 744).ToArray();
+            int Count(ushort opcode) => output.Frames.Count(frame => BinaryPrimitives.ReadUInt16LittleEndian(frame.AsSpan(1)) == opcode);
+            That(Count(70) == 1 && Count(140) == 1, "慢写只保留最新进度，真实会籍成员页不被吞掉");
             That(progress.Length == 1 && BinaryPrimitives.ReadUInt32LittleEndian(progress[0].AsSpan(16 + 21)) == 2,
                 "发送泵阻塞期间连续刷新使旧回执失效，最后一次普通贡献刷新仍发布最新真实744计数");
             session.ReturnToRoster();

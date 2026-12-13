@@ -21,6 +21,17 @@ namespace DfoServer;
 // 与真实Runtime网络组互补：原Start/PartyDungeon/死亡SQL产生候选，直接领域调用只为有界故障重试而不关闭连接。
 internal static class LukeRaidLifecycleTransactionTests
 {
+    static T[] Race<T>(Func<int,T> submit)
+    {
+        using var start = new Barrier(2);
+        var attempts = Enumerable.Range(0, 2).Select(index => Task.Factory.StartNew(() =>
+        {
+            if (!start.SignalAndWait(TimeSpan.FromSeconds(10))) throw new TimeoutException("阶段提交竞争未会合");
+            return submit(index);
+        }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default)).ToArray();
+        return Task.WhenAll(attempts).WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+    }
+
     internal static void Run(TcpTestResources resources,RaidDefinition definition,LukeRaidStartPolicy policy,string? restartPvf=null,bool energyObjects=false)
     {
         if(restartPvf is not null) LukeMovieRejoinResponseTests.RunAsync(resources,definition,policy).GetAwaiter().GetResult();
@@ -200,7 +211,21 @@ internal static class LukeRaidLifecycleTransactionTests
                                 "终局和公会贡献使用同一事务，末段失败回滚所有通关、贡献和公会版本");
                             Sql("DROP TRIGGER fail_guild_credit");
                         }
-                        var committed=repository.CommitLukePhase(candidate);battle.AcceptLukeSettlement(candidate,committed);
+                        // 模拟结算时钟与通关线程同时取到同一份密封候选，先停在 SQL 已提交、Battle 尚未接受处。
+                        var receipts = Race(_ => repository.CommitLukePhase(candidate));
+                        var committed = receipts[0];
+                        That(JsonSerializer.Serialize(committed) == JsonSerializer.Serialize(receipts[1]),
+                            "双方读回同一事件、成员资格、牌面和周锚点");
+                        var durable = Snapshot();
+                        That(ReferenceEquals(battle.PendingLukeSettlement(), candidate) && battle.HasPendingTransition &&
+                            battle.View.State == AntonRaidBattleState.Fighting, "SQL完成仍须等待原候选安装和旧Run退出");
+                        var early = sessions[0].ClaimRaidReward(1,1,repository,items.Items,items.GoldLimits,items.EpicPieces,DateTimeOffset.UtcNow);
+                        That((early is null || early.Prepared.Instance == candidate.Instance && early.Prepared.Phase < phase) &&
+                            Snapshot() == durable, "安装前只可重放原实例已领的前一阶段，不能产生当前阶段奖励");
+                        var changes = Race(i => battle.AcceptLukeSettlement(candidate, receipts[i]));
+                        That(changes.Count(change => change is not null) == 1 && battle.PendingLukeSettlement() is null &&
+                            battle.AcceptLukeSettlement(candidate, committed) is null && Snapshot() == durable,
+                            "并发回执只安装一次，迟到回执不二次推进或记账");
                         if(phase==1&&!stageDenied)
                         {
                             using var guildDb=new SqliteConnection("Data Source="+path);guildDb.Open();using var guildQuery=guildDb.CreateCommand();
@@ -296,7 +321,10 @@ internal static class LukeRaidLifecycleTransactionTests
                 Sql("DROP TRIGGER fail_award");
                 foreach(var session in sessions)foreach(byte kind in new byte[]{1,0})
                 {
-                    var receipt=session.ClaimRaidReward(kind,1,repository,items.Items,items.GoldLimits,items.EpicPieces,DateTimeOffset.UtcNow);
+                    var claims = Race(_ => session.ClaimRaidReward(kind,1,repository,items.Items,items.GoldLimits,items.EpicPieces,DateTimeOffset.UtcNow));
+                    var receipt = claims.FirstOrDefault(value => value is not null);
+                    That(claims.All(value => value is null || ReferenceEquals(value.Prepared, receipt!.Prepared)),
+                        "同卡并发请求只能被拒或重放同一份已提交计划");
                     That(receipt is not null,"原Session/库存writer按冻结资格发奖，不直接插入奖励表");
                     var saved=ReadCommitted(battle.Instance,phase,actors.Single(actor=>actor.Session==session));
                     That(saved.Remaining==(kind==1?1:0),"资产SQL已提交但尚未发布ACK也按已领取对账；半领与全领独立");

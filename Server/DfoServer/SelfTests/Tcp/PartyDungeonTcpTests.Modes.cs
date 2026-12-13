@@ -330,7 +330,8 @@ internal static partial class PartyDungeonTcpTests
             int tickets=0,bool withoutHellQuest=false,int stones=0,
             IReadOnlyList<DfoServer.Game.Inventory.Services.InventoryReward>? rewards=null,
             IReadOnlyList<DfoServer.Game.Inventory.Services.InventoryReward>? leaderRewards=null, byte[]? memberJobs=null,
-            ushort? leaderTerrainQuest=null, DateTimeOffset? rewardNow=null, string[]? localAddresses=null)
+            ushort? leaderTerrainQuest=null, DateTimeOffset? rewardNow=null, string[]? localAddresses=null,
+            Action<ushort>? beforeSelect=null)
         {
             this.fixture=fixture;
             Peers=new TcpPeer[count];
@@ -365,6 +366,7 @@ internal static partial class PartyDungeonTcpTests
                     That(grant.Accepted, "组队TCP夹具必须成功发放真实门票及材料");
                     role = DfoServer.Game.Inventory.Services.InventoryService.Commit(repo, owner, role, grant);
                 }
+                beforeSelect?.Invoke(role.Id);
                 Peers[i]=TcpPeer.Open(fixture,account,localAddress: localAddresses?[i]); Peers[i].Select(role.Slot,prepared:true,resumeTown:true,room:false);
             }
             expectedIncompleteHellQuestSlots = blocked.ToArray();

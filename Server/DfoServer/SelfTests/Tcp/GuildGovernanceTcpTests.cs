@@ -123,7 +123,7 @@ internal static class GuildGovernanceTcpTests
         byte? region = null;
         for (int guard = 0; guard < 256; guard++)
         {
-            var packet = peer.Read();
+            var packet = peer.ReadGuildEntryPacket();
             if (packet.Kind == 0 && packet.Opcode == 2 && packet.Body is [1, ..] && packet.Body.Length > 3)
                 region = packet.Body[3];
             if (packet.Kind == 0 && packet.Opcode == 124)

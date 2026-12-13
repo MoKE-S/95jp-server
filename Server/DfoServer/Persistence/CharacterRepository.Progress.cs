@@ -214,7 +214,10 @@ internal sealed partial class CharacterRepository
         tx.Commit();
         return updated;
     });
-    Character Require(DbConnection db, DbTransaction tx, string account, string name, InventorySnapshot? reuseInventory = null)
+    Character Require(DbConnection db, DbTransaction tx, string account, string name, InventorySnapshot? reuseInventory = null) =>
+        ReadProgress(db, RequireRow(db, tx, account, name), tx, reuseInventory: reuseInventory);
+
+    static Character RequireRow(DbConnection db, DbTransaction tx, string account, string name)
     {
         Character character;
         using (var cmd = db.CreateCommand())
@@ -230,6 +233,6 @@ internal sealed partial class CharacterRepository
             character = Read(reader);
         }
 
-        return ReadProgress(db, character, tx, reuseInventory: reuseInventory);
+        return character;
     }
 }

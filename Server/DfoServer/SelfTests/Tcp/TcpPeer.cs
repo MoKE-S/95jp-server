@@ -255,10 +255,37 @@ internal sealed partial class TcpPeer : IDisposable
 
     // 可选通知探针会原样归还读到的下一包，后续Expect仍按严格包序断言，不跳过任何业务包。
     WirePacket? pushedBack;
+    // 手读公会选角序列的夹具没有走Select；保留124之前最后16条通用限次供首次重发逐包比对。
+    readonly Queue<byte[]> guildEntryCounts = new();
+    bool guildEntryRefresh;
+    public WirePacket ReadGuildEntryPacket()
+    {
+        var packet = Read();
+        if (packet is { Kind: 0, Opcode: 550, Body.Length: 6 })
+        {
+            guildEntryCounts.Enqueue(packet.Body);
+            if (guildEntryCounts.Count > 16) guildEntryCounts.Dequeue();
+        }
+        if (packet is { Kind: 0, Opcode: 124 } && guildEntryCounts.Count != 0)
+        {
+            TestCheck.That(guildEntryCounts.Count == 16 && guildEntryCounts.Select(b => U32(b, 0)).Distinct().Count() == 16,
+                "手读公会入城时记录16条不同的本人限次");
+            EnterCounts = guildEntryCounts.ToArray();
+            guildEntryCounts.Clear();
+            initialRaidLimitsRead = false;
+            guildEntryRefresh = true;
+        }
+        return packet;
+    }
     public WirePacket Read()
     {
         if (pushedBack is { } packet) { pushedBack = null; return packet; }
         var current = ReadCore(channelNumber);
+        if (guildEntryRefresh && TryReadInitialRaidLimitRefresh(current))
+        {
+            guildEntryRefresh = false;
+            current = ReadCore(channelNumber);
+        }
         if (fixture?.DefaultSecretShopSuppressed == true && current is { Kind: 0, Opcode: 279 })
         {
             TestCheck.Bytes(current.Body, [232, 3, 0, 0], "无关业务显式零出现目录仍收到完整279无商人1000通知");

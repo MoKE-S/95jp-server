@@ -43,6 +43,28 @@ internal sealed partial class CharacterRepository
             throw new InvalidDataException("本服掉落账本只保存已批准单件永久消耗品");
     }
 
+    Character ReadPickupCharacter(DbConnection db, DbTransaction tx, string account, Character expected)
+    {
+        var row = RequireRow(db, tx, account, expected.Name);
+        // 迟到重放可能需要恢复更新后的整个角色，不能拼入旧版本的展示或进度。
+        if (row.Id != expected.Id || row.Revision != expected.Revision || row.Slot != expected.Slot)
+            return ReadProgress(db, row, tx, reuseInventory: expected.Inventory);
+
+        // GM、账号共享资产和会籍均可能独立变化。实读拾取前提与任务状态，其余沿用本次选角快照。
+        return ReadQuestProgress(db, expected with
+        {
+            Name = row.Name, Position = row.Position, Return = row.Return,
+            Job = row.Job, GrowType = row.GrowType, Level = row.Level, EquipmentSlotFlags = row.EquipmentSlotFlags,
+            AcceptedStoryLevel = row.AcceptedStoryLevel, QuestCycleDay = row.QuestCycleDay,
+            Emotion = row.Emotion, CloneTitleItemId = row.CloneTitleItemId, BlacklistCount = row.BlacklistCount,
+            Skills = ReadCharacterSkills(db, row.Id, tx), Learning = ReadLearning(db, row.Id, tx),
+            Guild = ReadGuildMembership(db, row.Id, tx), Marriage = ReadMarriage(db, tx, row.Id),
+            ActiveMainQuests = ReadActiveMainQuests(db, row.Id, tx), DungeonState = ReadDungeonState(db, row.Id, tx),
+            SkillSwitchInventory = ReadSkillSwitchInventory(db, row.Id, tx),
+            Inventory = ReadInventory(db, row.Id, tx, null, expected.Inventory)
+        }, tx);
+    }
+
     public DungeonPickupCommit CommitDungeonPickup(AccountOwners.Lease owner, Character expected,
         DungeonGroundPickupPreparation prepared, InventoryPlan plan, EpicPieceCatalog? pieces = null, ItemCatalog? items = null) => owner.Execute(() =>
     {
@@ -58,7 +80,7 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var write = database.BeginWrite(db, "CharacterRepository.CommitDungeonPickup", deferred: true);
         using var tx = write.Transaction;
-        var current = Require(db, tx, owner.Account, expected.Name, expected.Inventory);
+        var current = ReadPickupCharacter(db, tx, owner.Account, expected);
         if (current.Id != expected.Id) throw new InvalidOperationException("拾取角色归属变化");
         // 存储的原掉落是资格来源，网络坐标/token不在资产判断中。
         VerifyStoredGround(db, tx, owner, current.Id, ground);

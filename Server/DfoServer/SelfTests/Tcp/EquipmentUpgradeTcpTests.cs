@@ -23,10 +23,10 @@ internal static class EquipmentUpgradeTcpTests
         var inventoryItems = new List<InventoryItem>
         {
             new(0, Bag(26), Core(weaponId) with { Attr = 15, Extension114 = new(0, 0) }),
-            new(0, Bag(27), Core(100070603) with { Attr = 11 }),
+            new(0, Bag(27), Core(100070603) with { Attr = 11, EmblemSocketCount = 2, Emblem1 = -1, Emblem2 = -1 }),
             new(0, Bag(28), Core(100080651) with { Attr = 15, Value = 123456 }),
             new(0, Bag(29), Core(101030827) with { Attr = 11 }),
-            new(0, Bag(30), Core(100070604) with { Attr = 11 }),
+            new(0, Bag(30), Core(100070604) with { Attr = 11, EmblemSocketCount = 2, Emblem1 = -1, Emblem2 = -1 }),
             new(0, Bag(31), Core(100301034) with { Attr = 15, Extension114 = new(2, 0x1234) }),
             new(0, Bag(32), Core(100300946) with { Attr = 11 }),
             new(0, Bag(33), Core(101030803) with { Attr = 11 }),
@@ -82,7 +82,7 @@ internal static class EquipmentUpgradeTcpTests
         }
         using (var peer = Open(fixture))
         {
-            peer.Select();
+            peer.Select(); peer.Barrier();
             string baseline = Snapshot();
             fixture.Sql("CREATE TRIGGER fail_imprint AFTER INSERT ON inventory_audit_log BEGIN SELECT RAISE(ABORT,'imprint rollback'); END");
             peer.Send(1644, Convert.FromHexString("1B00CBF4F6051C000B1CF705")); peer.Closed();
@@ -103,6 +103,8 @@ internal static class EquipmentUpgradeTcpTests
                 "刻印先通知目标打造从十五覆盖为十一");
             peer.Expect(1, 1644, Convert.FromHexString("011C000B1CF705")); peer.Barrier();
             var imprinted = Reload();
+            That(imprinted.Inventory.Find(Bag(28))?.Core is { EmblemSocketCount: 2, Emblem1: -1, Emblem2: -1 },
+                "1644双空孔随打造落库，不计徽章附加费");
             That(imprinted.Inventory.Find(Bag(27)) is null &&
                 imprinted.Inventory.Find(Bag(28)) is { } result && result.Uid == recipient.Uid &&
                 result.Core.Value == recipient.Core.Value && result.Core.Upgrade == 11 &&
@@ -133,9 +135,14 @@ internal static class EquipmentUpgradeTcpTests
                 fused.Inventory.Gold == 14100000 && fused.Inventory.AccountWallet.Get(CurrencyKind.LegendarySoul) == 12,
                 "真实普通夜语与界夜语融合使用独立配方，源打造覆盖目标并原子扣费");
             byte[] upgradeBody = UpgradeRequest(30, 100070604, 100070629, 11);
+            upgradeBody[^1] = 1;
             peer.Send(1564, upgradeBody); peer.Expect(0, 14); peer.Expect(0, 14);
-            peer.Expect(1, 1564, UpgradeAck(30, 100070629)); peer.Barrier();
+            peer.Expect(1, 1564, UpgradeAck(30, 100070629));
             var upgraded = Reload();
+            BoosterTcpTests.ExpectCollectionUpdate(peer, items, fused, upgraded);
+            peer.Barrier();
+            That(upgraded.Inventory.Find(Bag(30))?.Core is { EmblemSocketCount: 2, Emblem1: -1, Emblem2: -1 },
+                "1564继承双空孔，不计徽章附加费");
             That(upgraded.Inventory.Find(Bag(30)) is { Core.ItemId: 100070629, Core.Upgrade: 11 } &&
                 upgraded.Inventory.Gold == 12600000 && upgraded.Inventory.Find(Bag(124)) is null &&
                 upgraded.Inventory.Find(Bag(121))?.Core.Count == 52 && upgraded.Inventory.Find(Bag(123))?.Core.Count == 30,
@@ -146,8 +153,10 @@ internal static class EquipmentUpgradeTcpTests
             var conversionSource = upgraded.Inventory.Find(Bag(31))!;
             peer.Send(1564, UpgradeRequest(31, 100301034, 100301035, 0));
             peer.Expect(0, 14); peer.Expect(0, 14);
-            peer.Expect(1, 1564, UpgradeAck(31, 100301035)); peer.Barrier();
+            peer.Expect(1, 1564, UpgradeAck(31, 100301035));
             var converted = Reload();
+            BoosterTcpTests.ExpectCollectionUpdate(peer, items, upgraded, converted);
+            peer.Barrier();
             That(converted.Inventory.Find(Bag(31)) is { } conversionTarget &&
                 conversionTarget.Uid == conversionSource.Uid &&
                 conversionTarget.Core with { ItemId = 100301034 } == conversionSource.Core &&
@@ -156,10 +165,14 @@ internal static class EquipmentUpgradeTcpTests
             foreach (var (slot, id, target) in new (short, int, int)[]
                 { (32, 100300946, 100301034), (33, 101030803, 101030827) })
             {
+                var beforeUpgrade = Reload();
                 peer.Send(1564, UpgradeRequest(slot, id, target, 11));
                 peer.Expect(0, 14); peer.Expect(0, 14);
-                peer.Expect(1, 1564, UpgradeAck(slot, target)); peer.Barrier();
-                That(Reload().Inventory.Find(Bag(slot))?.Core.ItemId == target,
+                peer.Expect(1, 1564, UpgradeAck(slot, target));
+                var afterUpgrade = Reload();
+                BoosterTcpTests.ExpectCollectionUpdate(peer, items, beforeUpgrade, afterUpgrade);
+                peer.Barrier();
+                That(afterUpgrade.Inventory.Find(Bag(slot))?.Core.ItemId == target,
                     "普雷首饰与武器黑暗低语分别使用对应升级组");
             }
             byte[] preyImprint;

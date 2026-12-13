@@ -217,7 +217,7 @@ internal static partial class GuildAppearanceTcpTests
         int actors = 0, selfAuras = 0, peerAuras = 0;
         for (int guard = 0; guard < 256; guard++)
         {
-            var packet = peer.Read();
+            var packet = peer.ReadGuildEntryPacket();
             if (expectedMark is { } mark && packet is { Kind: 0, Opcode: 2 } && packet.Body[0] == 0)
             {
                 GuildAppearanceTests.AssertActorMark(packet.Body, mark);

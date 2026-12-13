@@ -194,6 +194,27 @@ internal static class EquipmentUpgradeTests
                 new(5, new(InventoryListType.Main, 32), new(101, ItemKind.Material, 10))]
         } };
         var upgradeRequest = new EquipmentUpgradeRequest(26, 200, true, 11, 8, true, 201, true);
+        foreach (var (count, left, right) in new (byte, int, int)[]
+            { (1, -1, 0), (2, -1, -1), (2, -1, 3001), (2, 3000, -1), (2, 3000, 3001), (0, 0, 0) })
+        {
+            var socketed = donor with { Core = donor.Core with { EmblemSocketCount = count, Emblem1 = left, Emblem2 = right } };
+            var input = upgradeCharacter with { Inventory = upgradeCharacter.Inventory with
+                { Items = upgradeCharacter.Inventory.Items.Replace(donor, socketed) } };
+            service.PrepareImprint(socketed, new(26, 200, 26, 201));
+            var kept = service.Upgrade(input, upgradeRequest).Plan!.After.Find(socketed.Position)!;
+            That(kept.Uid == socketed.Uid && kept.Core == socketed.Core with { ItemId = 201, Rune = 0 },
+                "升级按原孔序保留空孔和徽章，不改其他打造");
+            That(service.Upgrade(input, upgradeRequest with { InheritEmblems = false }).Plan!.After.Find(socketed.Position)!.Core is
+                { EmblemSocketCount: 0, Emblem1: 0, Emblem2: 0 }, "不继承时孔数与两槽同时清除");
+            var filled = recipient with { Core = recipient.Core with { EmblemSocketCount = 2, Emblem1 = 3000, Emblem2 = 3001 } };
+            var socketFusion = new EquipmentFusionRequest(26, 200, 27, 203);
+            service.PrepareImprint(socketed, socketFusion);
+            var applied = service.Imprint(imprintCharacter with { Inventory = imprintCharacter.Inventory with
+                { Items = [socketed, filled] } }, socketFusion).Plan!.After;
+            That(applied.Find(socketed.Position) is null && applied.Find(filled.Position) is { } item && item.Uid == filled.Uid &&
+                item.Core == imprinted.Core with { EmblemSocketCount = count, Emblem1 = left, Emblem2 = right },
+                "刻印逐槽覆盖目标，空孔不前移、不留旧徽章或改变耐久与强化");
+        }
         var upgrade = service.Upgrade(upgradeCharacter, upgradeRequest);
         That(upgrade.Accepted && upgrade.Plan!.After.Find(donor.Position)?.Core == donor.Core with { ItemId = 201, Rune = 0 } &&
             upgrade.Plan.After.Items.Length == 1, "升级使用精确目标映射并原子消耗全部材料，选择保留的打造不变");

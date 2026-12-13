@@ -4,7 +4,7 @@ using DfoServer.Game.Guild;
 namespace DfoServer.Game.Session;
 
 internal sealed record GuildManagementReceipt(Character Character, GuildManagementState? State, bool Joined,
-    Func<bool> IsCurrent)
+    Func<bool> IsCurrent, Func<bool> IsProgressCurrent)
 {
     public bool EvacuatedHall { get; init; }
     public bool GradeChanged { get; init; }
@@ -15,6 +15,15 @@ internal sealed record GuildManagementReceipt(Character Character, GuildManageme
 internal sealed partial class GameSession
 {
     long guildManagementVersion;
+    long guildProgressVersion;
+
+    public GuildPanelQuery? CaptureGuildProgress(uint guildId) => owner.Execute(() =>
+    {
+        if (!Ready || Selected is not { } character || character.Guild?.Id != guildId) return null;
+        long epoch = SelectionEpoch, version = ++guildProgressVersion;
+        return new GuildPanelQuery(character.Id, () => owner.IsCurrent && Ready && SelectionEpoch == epoch &&
+            Selected?.Id == character.Id && Selected.Guild?.Id == guildId && guildProgressVersion == version);
+    });
     public Action<GuildManagementNotice>? GuildManagementNoticeArrived { private get; set; }
 
     public GuildManagementIdentity? CaptureGuildManagement(bool requireTown = true)
@@ -75,9 +84,11 @@ internal sealed partial class GameSession
                 var installed = Selected;
                 long epoch = SelectionEpoch;
                 long version = ++guildManagementVersion;
+                long progress = ++guildProgressVersion;
                 bool Current() => owner.IsCurrent && Ready && SelectionEpoch == epoch &&
-                    guildManagementVersion == version && ReferenceEquals(Selected, installed);
-                return new GuildManagementReceipt(installed, state, joined, Current)
+                    guildManagementVersion == version && Selected?.Id == installed.Id && Selected.Guild == installed.Guild &&
+                    (!evacuated || ReferenceEquals(Selected, installed));
+                return new GuildManagementReceipt(installed, state, joined, Current, () => Current() && guildProgressVersion == progress)
                     { EvacuatedHall = evacuated, GradeChanged = gradeChanged, ActorChanged = actorChanged, AuraChanged = auraChanged };
             });
         }

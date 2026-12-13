@@ -14,6 +14,16 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
     public GuildHallWaitService? GuildHallWait { get; set; }
     public void Post(GameConnectionContext context, GuildManagementNotice notice)
     {
+        if (notice.Kind == GuildManagementNoticeKind.Progress)
+        {
+            if (context.Session.CaptureGuildProgress(notice.GuildId) is not { } query ||
+                panels.Read(context.Owner, query.CharacterId, context.Channel.ServerIndex) is not { } progress ||
+                progress.Guild.Id != notice.GuildId) return;
+            context.Sender.Post(0, (ushort)NotiPacketType.GUILD_INFO,
+                GuildPackets.Information(progress.Guild, context.Channel.ServerIndex, progress), "guild_progress_information", query.IsCurrent);
+            Dungeons?.Post(context, progress, query.IsCurrent);
+            return;
+        }
         if (notice.Kind == GuildManagementNoticeKind.AccountRefresh)
         {
             AccountRefresh?.Invoke(context);
@@ -63,19 +73,20 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
             Npcs?.Post(context);
         }
         // 资格立即安装；场景中的人物投影仅在城镇发送，副本成员不会被误判为离线。
-        if (receipt.ActorChanged && context.Session.Phase == SessionPhase.Town)
+        bool ActorCurrent() => Current() && context.Session.Phase == SessionPhase.Town && ReferenceEquals(context.Session.Selected, character);
+        if (receipt.ActorChanged && ActorCurrent())
         {
             context.Sender.Post(0, (ushort)NotiPacketType.USERINFO,
                 TownPackets.Actor(character, context.Session.ReadPvpGrade(character), context.Channel, adventureName: context.Session.ReadAdventureName(),
                     premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "guild_member_actor",
-                () => Current() && context.Session.Phase == SessionPhase.Town);
+                ActorCurrent);
             if (receipt.AuraChanged)
                 context.Sender.Post(0, (ushort)NotiPacketType.USERINFO,
                     TownPackets.GuildAura(character), "guild_member_aura",
-                    () => Current() && context.Session.Phase == SessionPhase.Town);
+                    ActorCurrent);
             context.Owner.Execute(() =>
             {
-                if (Current()) presence?.Refresh(context.Owner, context.Sender, character, pvpGrade: context.Session.ReadPvpGrade(character));
+                if (ActorCurrent()) presence?.Refresh(context.Owner, context.Sender, character, pvpGrade: context.Session.ReadPvpGrade(character));
                 return true;
             });
         }
@@ -88,7 +99,7 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
             return;
         }
         context.Sender.Post(0, (ushort)NotiPacketType.GUILD_INFO,
-            GuildPackets.Information(state.Guild, context.Channel.ServerIndex, panel), "guild_management_information", Current);
+            GuildPackets.Information(state.Guild, context.Channel.ServerIndex, panel), "guild_management_information", receipt.IsProgressCurrent);
         for (int offset = 0; offset < panel.Members.Length || offset == 0; offset += 128)
         {
             int count = Math.Min(128, panel.Members.Length - offset);
@@ -96,7 +107,7 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
                 GuildPackets.Members(panel, offset, count, offset == 0, true), "guild_management_members", Current);
         }
         AccountRefresh?.Invoke(context);
-        // 后续贡献刷新会更换发布回执；每次都携带最新进度，避免队列中的旧744失效后没有替代通知。
-        Dungeons?.Post(context, panel, Current);
+        // 新进度只替换70/744，不淘汰同一会籍的职位与成员页。
+        Dungeons?.Post(context, panel, receipt.IsProgressCurrent);
     }
 }

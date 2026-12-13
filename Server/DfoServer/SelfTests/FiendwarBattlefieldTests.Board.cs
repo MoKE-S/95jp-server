@@ -223,6 +223,38 @@ internal static partial class FiendwarBattlefieldTests
             "迁区、替换和删除在真实完整单位包中删除旧已写Kind，不仅替换本地缓存");
     }
 
+    internal static async Task VerifyWorldWriteAsync(AntonRaidBattle battle, ushort[] crossing, int from, int to, Action migrate)
+    {
+        using var owner = new AccountOwners().Acquire("fiendwar-world-write", () => { });
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(45));
+        using var stream = new BoardHeldStream(1525, false);
+        var frames = new List<byte[]>();
+        await using var sender = new GameConnectionSender(owner, stream, stop, 0,
+            (_, opcode, _, body, _) => { if (opcode == 1525) frames.Add(body.ToArray()); });
+        var context = BoardContext(owner, sender, stream, stop);
+        var before = battle.View;
+        RaidCombatProjection.PostFiendwarSnapshot(context, battle, before, () => true);
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        try
+        {
+            That(context.FiendwarUsers.IsEmpty, "1525 尚未写完不提前安装显示位置");
+            RaidCombatProjection.PostFiendwarSnapshot(context, battle, before, () => true);
+            migrate();
+            RaidCombatProjection.PostFiendwarSnapshot(context, battle, battle.View, () => true);
+        }
+        finally { stream.Release.TrySetResult(); }
+        await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+        That(frames.Count == 2 && sender.PendingBytes == 0, "旧在途帧写完，过期排队帧丢弃，仅余新世界帧");
+        foreach (var id in crossing)
+        {
+            var rows = Enumerable.Range(0, frames[1][0]).Select(i => 1 + i * 13)
+                .Where(at => BinaryPrimitives.ReadUInt32LittleEndian(frames[1].AsSpan(at + 5)) == id)
+                .Select(at => (BinaryPrimitives.ReadUInt32LittleEndian(frames[1].AsSpan(at)), (int)frames[1][at + 4])).ToArray();
+            That(rows.SequenceEqual(new[] { (2u, from), (1u, to) }) && context.FiendwarUsers[id] == to,
+                $"慢写迁桥逐人先删旧再加新 id={id} {from}->{to}");
+        }
+    }
+
     static async Task BoardActiveWriteAsync(FiendwarScript script, ushort opcode, bool fail)
     {
         var battle = BoardBattle(script);

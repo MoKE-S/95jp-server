@@ -615,6 +615,22 @@ internal static class TcpRegressionTests
             await DungeonBestClearTimeTests.RunSoloTcpAsync(options, root, resources);
             await DungeonBestClearTimeTests.RunPartyTcpAsync(options, root, resources);
         }),
+        ("dungeon-pickup-storage", (_, _, resources) =>
+        {
+            DungeonPickupProtocolTests.Run();
+            DungeonPickupPlanningTests.RunCore();
+            DungeonPickupPlanningTests.RunResources(resources.ItemResources.Items, resources.ItemResources.GoldLimits, resources.ItemResources.EpicPieces);
+            DungeonDropCollectionRepositoryTests.RunPickupTransactions(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
+            DungeonDropCollectionRepositoryTests.RunDurableCases(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
+            return Task.CompletedTask;
+        }),
+        ("dungeon-quest-drop-storage", (_, _, resources) =>
+        {
+            QuestDropTests.RunCore();
+            EquipmentQuestDropBonusTests.RunCore();
+            QuestDropTests.Run(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
+            return Task.CompletedTask;
+        }),
         ("dungeon-drop-storage", (_, _, resources) =>
         {
             EquipmentAmplificationDropTests.RunResources(resources.ItemResources);

@@ -14,9 +14,13 @@ internal sealed class InventoryEquipmentUpgradeService(ItemCatalog items, Equipm
         _ = items.Get(request.SourceId);
         _ = items.Get(request.TargetId);
         if (source?.Core.ItemId != request.SourceId) return;
-        foreach (int id in new[] { source.Core.EnchantCardId, source.Core.Emblem1, source.Core.Emblem2 })
-            if (id != 0) _ = items.Get(id);
+        if (source.Core.EnchantCardId != 0) _ = items.Get(source.Core.EnchantCardId);
+        foreach (int id in InstalledEmblems(source.Core)) _ = items.Get(id);
     }
+
+    // 0 是未开孔，-1 是已开空孔。只过滤查表与计费输入，继承仍按原槽位复制。
+    static IEnumerable<int> InstalledEmblems(ItemCore core) =>
+        new[] { core.Emblem1, core.Emblem2 }.Where(id => id is not (0 or -1));
 
     public InventoryResult Upgrade(Character character, EquipmentUpgradeRequest request,
         DateTimeOffset? utcNow = null)
@@ -36,7 +40,7 @@ internal sealed class InventoryEquipmentUpgradeService(ItemCatalog items, Equipm
             return InventoryResult.Reject(1);
         var costs = EquipmentUpgradeCosts.Calculate(group, false, request.Upgrade, request.GenuineUpgrade,
             request.InheritEnchant && source.Core.EnchantCardId != 0 ? items.Get(source.Core.EnchantCardId).Rarity : null,
-            request.InheritEmblems ? new[] { source.Core.Emblem1, source.Core.Emblem2 }.Where(id => id != 0)
+            request.InheritEmblems ? InstalledEmblems(source.Core)
                 .Select(id => items.Get(id).Rarity).ToArray() : []);
         var paid = InventoryMaterialConsumptionService.Plan(before,
             costs.Where(cost => cost.ItemId != 0).ToArray(), pieces, now);
@@ -92,7 +96,7 @@ internal sealed class InventoryEquipmentUpgradeService(ItemCatalog items, Equipm
         var costs = weaponFusion ? upgrades.WeaponImprintMaterials.ToArray() :
             EquipmentUpgradeCosts.Calculate(group!, true, source.Core.Upgrade, source.Core.GenuineUpgrade,
             source.Core.EnchantCardId == 0 ? null : items.Get(source.Core.EnchantCardId).Rarity,
-            new[] { source.Core.Emblem1, source.Core.Emblem2 }.Where(id => id != 0)
+            InstalledEmblems(source.Core)
                 .Select(id => items.Get(id).Rarity).ToArray());
         var paid = InventoryMaterialConsumptionService.Plan(before,
             costs.Where(cost => cost.ItemId != 0).ToArray(), pieces, now);

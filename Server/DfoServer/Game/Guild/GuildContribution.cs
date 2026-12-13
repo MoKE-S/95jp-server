@@ -96,6 +96,6 @@ internal sealed class GuildContributionService(IGuildContributionStore store, It
     public void Publish(GuildContributionCommit result)
     {
         if (result.Success && result.GuildId != 0 && result.Members is { } members)
-            management.Publish(new(0, result.GuildId, result.Revision, Members: members));
+            management.PublishProgress(result.GuildId, members);
     }
 }

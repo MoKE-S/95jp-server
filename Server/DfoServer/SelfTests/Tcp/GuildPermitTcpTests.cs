@@ -119,7 +119,7 @@ internal static class GuildPermitTcpTests
         peer.Send(4, Build(writer => writer.Write(slot)));           // (1,4) SELECT_CHARACTER
         for (int guard = 0; guard < 256; guard++)
         {
-            var packet = peer.Read();
+            var packet = peer.ReadGuildEntryPacket();
             if (packet.Kind == 0 && packet.Opcode == 124)            // (0,124)：EnterAsync 的最后一条
             {
                 // 入城完成后固定跟720空正文与721五槽；本组不校验内容，只消费以免污染后续应答。

@@ -120,7 +120,7 @@ internal static class RecipeCraftTcpTests
         fixture.Sql("CREATE TRIGGER recipe_abort AFTER INSERT ON inventory_audit_log BEGIN SELECT RAISE(ABORT,'recipe late rollback'); END");
         using (var peer = Open(fixture))
         {
-            peer.Select(ordinary.Slot);
+            peer.Select(ordinary.Slot); peer.Barrier();
             string before = Snapshot();
             Send(peer, (uint)ordinary.Inventory.Items.Single(item => item.Core.ItemId == 10087066).Position.Index, 0, 1);
             peer.Closed();
@@ -261,8 +261,10 @@ internal static class RecipeCraftTcpTests
                     "10311665首项材料却声明保留装备属性，原未闭合资格继续拒绝且完整保留，不猜测删除声明");
                 continue;
             }
-            var reply = Decode(client.Expect(1, 25).Body); client.Barrier();
+            var reply = Decode(client.Expect(1, 25).Body);
             var current = Read(entry.Actor.Slot);
+            BoosterTcpTests.ExpectCollectionUpdate(client, items, entry.Actor, current);
+            client.Barrier();
             var output = current.Inventory.Items.Single(item => item.Core.ItemId == items.ItemRecipes.Get(entry.Recipe)!.Outputs[0].ItemId);
             var expected = InventoryRewardGrantService.Create(items.Items.Get(output.Core.ItemId)) with { DisjointForbidden = true };
             That(reply.Success == 1 && reply.Products is [{ }] && reply.Products[0].Id == output.Core.ItemId && output.Uid > 0 &&

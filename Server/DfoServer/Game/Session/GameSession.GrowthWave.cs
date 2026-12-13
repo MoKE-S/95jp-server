@@ -107,7 +107,7 @@ internal sealed partial class GameSession
     {
         var candidate = wave.Candidate;
         var dungeon = RequireCurrentKillWave(candidate);
-        var committed = ((IDungeonGrowthWaveStore)repository).CommitDungeonGrowthWave(owner, candidate.Baseline, dungeon.Run, candidate.Wave, wave.Inputs, growth,
+        var committed = ((IDungeonGrowthWaveStore)repository).CommitDungeonGrowthWave(owner, Selected!, dungeon.Run, candidate.Wave, wave.Inputs, growth,
             dungeon.QuestDrops is not { } resources ? null : (expected, death, index) => QuestDropPlan.Create(expected, dungeon.Entry, resources,
                 death.Death.EventId, death.Death.Identity, death.Result.Snapshot.CurrentMap.Id, death.Monster.MonsterId,
                 death.Monster.EnemyType, false, dungeon.Draw, candidate.Rewards[index].At, consumables?.TreasureHunterPotions));
@@ -150,9 +150,13 @@ internal sealed partial class GameSession
 
     FormalDungeon RequireCurrentKillWave(DungeonDeathWaveCandidate candidate)
     {
-        if (SelectionEpoch != candidate.Epoch || !ReferenceEquals(Selected, candidate.Baseline) ||
+        if (SelectionEpoch != candidate.Epoch || !MatchesKillSnapshot(candidate.Baseline) ||
             formalDungeon is not { } dungeon || !ReferenceEquals(dungeon.Run, candidate.Run) || !dungeon.Run.IsPendingGrowthWave(candidate.Wave))
             throw new InvalidOperationException("成长波次的副本或角色快照已变化");
         return dungeon;
     }
+
+    // 会籍刷新不写角色资产；可计公会经验的击杀在准备阶段已回退到逐怪路径。
+    bool MatchesKillSnapshot(Character baseline) => Selected is { } current &&
+        (ReferenceEquals(current, baseline) || current == baseline with { Guild = current.Guild });
 }

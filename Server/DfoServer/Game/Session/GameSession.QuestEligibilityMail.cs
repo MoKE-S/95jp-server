@@ -7,6 +7,7 @@ internal sealed partial class GameSession
 {
     long questMailCheckedRevision=-1;
     long questMailCheckedSelection=-1;
+    readonly HashSet<int> deliveredQuestInvitations = [];
 
     public MailboxReceipt? EnsureQuestEligibilityMail(bool initializing=false)
     {
@@ -22,7 +23,12 @@ internal sealed partial class GameSession
         {
             if (!ReferenceEquals(Selected,expected) || SelectionEpoch!=epoch ||
                 !initializing && (!Ready || Phase!=SessionPhase.Town || pendingRental is not null || HasPendingTownQuestCommit)) return null;
-            var ids=repository.CommitQuestEligibilityMail(owner,plan);
+            if (questMailCheckedSelection != epoch) deliveredQuestInvitations.Clear();
+            if (deliveredQuestInvitations.Count != 0 && !plan.Mails.IsEmpty)
+                plan = plan with { Mails = [.. plan.Mails.Where(mail => !deliveredQuestInvitations.Contains(mail.QuestId))] };
+            var ids = plan.Mails.IsEmpty ? [] : repository.CommitQuestEligibilityMail(owner, plan);
+            // 正常返回表示逐项读到了已有账本或已提交新邮件；返回的ID只列新投递。
+            foreach (var mail in plan.Mails) deliveredQuestInvitations.Add(mail.QuestId);
             questMailCheckedRevision=expected.Revision;questMailCheckedSelection=epoch;
             return ids.IsEmpty ? null : new MailboxReceipt(expected,owner.Generation,epoch);
         });

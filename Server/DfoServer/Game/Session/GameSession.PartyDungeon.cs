@@ -23,7 +23,7 @@ internal sealed partial class GameSession
         formalDungeon is { Entry.IndividualMapMovement: true } dungeon ? dungeon.Run.Snapshot.Identity : null);
     public Func<PartyDungeonNotice, Task>? PartyDungeonNoticeArrived { get; set; }
     internal Func<DungeonPlayReport, Task<FormalDungeonSettlementResult?>>? PartyResultPreparing { get; set; }
-    internal Func<FormalDungeonSettlementResult, DungeonCardView?[], IReadOnlyDictionary<ushort, DungeonPlayResultMember>?, Task<Action>>? PartyResultPublishing { get; set; }
+    internal Func<FormalDungeonSettlementResult, DungeonCardView?[], IReadOnlyDictionary<ushort, DungeonPlayResultMember>?, Task<Action<HashSet<uint>>>>? PartyResultPublishing { get; set; }
     bool CanMutatePartyDungeon => CanMutatePartyDungeonCore();
     bool CanMutatePartyDungeonCore(bool observingDeath = false) =>
         (PartyDungeon is not { } party || (observingDeath ? party.IsExecutingDeath : party.IsExecuting)) &&

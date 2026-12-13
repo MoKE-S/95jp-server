@@ -61,7 +61,7 @@ internal static class GuildEconomyTcpTests
             peer.Send(8, [255, 255, 2]); peer.Send(4, Build(writer => writer.Write((ushort)0)));
             bool entered = false;
             for (int i = 0; i < 256; i++)
-                if (peer.Read() is { Kind: 0, Opcode: 124 }) { peer.ReadWeeklyDungeon(); entered = true; break; }
+                if (peer.ReadGuildEntryPacket() is { Kind: 0, Opcode: 124 }) { peer.ReadWeeklyDungeon(); entered = true; break; }
             That(entered, "经济TCP完成真实选角与入城");
             Flush(peer);
             string gold = fixture.Snapshot("SELECT id,gold FROM characters ORDER BY id");
@@ -91,7 +91,7 @@ internal static class GuildEconomyTcpTests
             {
                 writer.Write((ushort)68); writer.Write((byte)0); writer.Write(0u); writer.Write(146u); writer.Write(0u); writer.Write(0u);
             }));
-            Expect(peer, 515, [1, 68, 0, 0, 146, 0, 0, 0]); Flush(peer);
+            Expect(peer, 515, [1, 68, 0, 0, 146, 0, 0, 0]); CheckProgress(Flush(peer));
             using var readOwner = owners.Acquire("10000", static () => { });
             That(fixture.Query("SELECT public_funds FROM guilds WHERE guild_id=94") is [[var balance]] &&
                 Convert.ToInt64(balance) == beforeGift + gift!.Amount &&
@@ -102,7 +102,7 @@ internal static class GuildEconomyTcpTests
             {
                 writer.Write((ushort)69); writer.Write((byte)0); writer.Write(0u); writer.Write(145u); writer.Write(0u); writer.Write(0u);
             }));
-            Expect(peer, 515, [1, 69, 0, 0, 145, 0, 0, 0]); Flush(peer);
+            Expect(peer, 515, [1, 69, 0, 0, 145, 0, 0, 0]); CheckProgress(Flush(peer));
             That(fixture.Query("SELECT experience,level,tier FROM guilds WHERE guild_id=94") is [[500L, 1L, 0L]] &&
                 Convert.ToInt64(fixture.Query("SELECT public_funds FROM guilds WHERE guild_id=94")[0][0]) == fundsBeforeBook &&
                 repository.List(readOwner).Single().Inventory.Find(new(InventoryListType.Main, 69))?.Core.Count == 1 &&
@@ -114,11 +114,12 @@ internal static class GuildEconomyTcpTests
             }));
             Expect(peer, 515, [1, 70, 0, 0, 167, 0, 0, 0]);
             var afterScroll = Flush(peer);
+            CheckProgress(afterScroll);
             That(fixture.Query("SELECT dungeon_id,clear_count FROM guild_dungeon_progress WHERE guild_id=94") is [[8500L, 1L]] &&
                 fixture.Query("SELECT effective_clear_units FROM guild_dungeon_effective_progress WHERE guild_id=94 AND dungeon_id=8500") is [[1L]] &&
                 repository.List(readOwner).Single().Inventory.Find(new(InventoryListType.Main, 70))?.Core.Count == 1 &&
                 afterScroll.Any(packet => packet is { Kind: 0, Opcode: 744 }),
-                "真实515动作167扣一张伤城净化卷轴并增加有效通关单位，744随管理刷新");
+                "真实515动作167扣一张伤城净化卷轴并增加有效通关单位，744随进度刷新");
             peer.Send(515, Build(writer =>
             {
                 writer.Write((ushort)71); writer.Write((byte)0); writer.Write(0u); writer.Write(167u); writer.Write(0u); writer.Write(0u);
@@ -169,6 +170,12 @@ internal static class GuildEconomyTcpTests
         }
         throw new InvalidOperationException("公会经济确认超过帧预算");
     }
+    static void CheckProgress(WirePacket[] packets) => That(
+        packets.Count(p => p is { Kind: 0, Opcode: 70 }) == 1 &&
+        packets.Count(p => p is { Kind: 0, Opcode: 744 }) == 1 &&
+        packets.All(p => p is not { Kind: 1, Opcode: 140 or 141 or 744 or 1454 } and
+            not { Kind: 0, Opcode: 127 or 487 or 488 }), "礼袋、经验书及净化卷轴仅更新公会进度");
+
     static bool Refresh(TcpPeer peer, WirePacket packet)
     {
         if (packet.Kind == 0 && packet.Opcode == 744)
@@ -187,7 +194,7 @@ internal static class GuildEconomyTcpTests
         {
             var packet = peer.Read();
             if (packet.Kind == 1 && packet.Opcode == 156) { Bytes(packet.Body, [1], "经济后继请求哨兵"); return rows.ToArray(); }
-            That(Refresh(peer, packet), "经济刷新只包含明确的公会、属性与账号视图"); rows.Add(packet);
+            That(Refresh(peer, packet), $"经济刷新只包含明确的公会、属性与账号视图 {packet.Kind}/{packet.Opcode}"); rows.Add(packet);
         }
         throw new InvalidOperationException("公会经济刷新超过帧预算");
     }

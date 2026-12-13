@@ -208,6 +208,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         session.GuildManagementNoticeArrived = notice =>
         {
             guildManagement?.Post(context, notice);
+            if (notice.Kind == DfoServer.Game.Guild.GuildManagementNoticeKind.Progress) return;
             guildEconomy?.Post(context, force: notice.Kind == DfoServer.Game.Guild.GuildManagementNoticeKind.Refresh);
             if (notice.NpcsChanged) guildNpcs?.Post(context);
         };

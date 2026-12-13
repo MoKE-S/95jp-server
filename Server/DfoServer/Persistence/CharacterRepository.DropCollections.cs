@@ -46,7 +46,7 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var write = database.BeginWrite(db, "CharacterRepository.CommitDropCollectionPickup", deferred: true);
         using var tx = write.Transaction;
-        var current = Require(db, tx, dbOwner.Account, expected.Name, expected.Inventory);
+        var current = ReadPickupCharacter(db, tx, dbOwner.Account, expected);
         if (current.Id != expected.Id) throw new InvalidOperationException("集合拾取的角色归属变化");
         bool passive = ground.PassiveOrigin is not null;
         if (passive)
