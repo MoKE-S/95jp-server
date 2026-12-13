@@ -23,14 +23,31 @@ internal static partial class PreyTeamTcpTests
         That(gardenSymbol == 224, "原普雷资源庭院攻击增益由真实符号224驱动");
         That(firstTargets.Length == 6 && firstTargets.Distinct().Count() == 6,
             "普通两阶段测试使用原资源两个庭院与四圣地");
+        if (phaseOneOnly) firstTargets = firstTargets.OrderBy(id => id == 4997).ToArray();
+        ushort firstParty = ushort.MaxValue;
         for (int index = 0; index < firstTargets.Length; index++)
         {
             int[] clearStarts = packets.Select(rows => rows.Count).ToArray();
             int owner = index % 2;
             bool phaseEnd = index + 1 == firstTargets.Length;
             Board(fixture, peers[owner], towns, 4);
-            AntonTcpProbe.Enter(peers[owner], catalog, firstTargets[index], reports[owner], clear: true,
-                leave: !phaseEnd, allowPhaseReward: phaseEnd);
+            if (phaseOneOnly && phaseEnd)
+            {
+                That(firstTargets[index] == 4997, "双人跨阶段以4997作为最后圣地");
+                Board(fixture, peers[0], towns, 4);
+                peers[1].Send(15, Build(writer => writer.Write(4997u)));
+                Ack(Read(peers[1], "select last sanctuary"), 15, [1], "两人选中最后圣地");
+                peers[1].Send(132);
+                foreach (var peer in peers.Reverse())
+                    That(Read(peer, "return from sanctuary selection").Any(row => row is { Kind: 0, Opcode: 24, Body: [59, 3, ..] }) &&
+                        Position(fixture, peer).Area == 3, "双人取消选图后回甲板并允许重新成队");
+                Board(fixture, peers[1], towns, 4);
+                firstParty = BoardingParty(Board(fixture, peers[0], towns, 4), 0, (0, peers[1].Id), (1, peers[0].Id));
+                AntonTcpProbe.EnterSquad(peers[1], peers[0], catalog, 4997, reports[1], reports[0], leave: false);
+            }
+            else
+                AntonTcpProbe.Enter(peers[owner], catalog, firstTargets[index], reports[owner], clear: true,
+                    leave: !phaseEnd, allowPhaseReward: phaseEnd);
             foreach (var peer in peers.Where(peer => peer != peers[owner]))
                 AntonTcpProbe.Note(reports[Array.IndexOf(peers, peer)], Read(peer, "other raid member sanctuary state"));
             for (int member = 0; member < peers.Length; member++)
@@ -124,6 +141,11 @@ internal static partial class PreyTeamTcpTests
             That(peers.All(member => locations.GetValueOrDefault(member.Id) == 3),
                 "一阶段切至二阶段仍保留各成员真实甲板位置，不回退候战区显示");
         }
+        var second = resources.Script.Phases[1];
+        int speed = second.Rules.SelectMany(rule => rule.Behavior).Single(action =>
+            action.Tag == "[set]" && action.Symbol == "[slenikon speed]").RawIntegers[0];
+        int preparation = second.Rules.SelectMany(rule => rule.Behavior).Single(action =>
+            action.Tag == "[set timer]" && action.Timer == new RaidTimer(2, 1001)).RawIntegers[2];
         if (phaseOneOnly)
         {
             That(fixture.Query("SELECT count(*) FROM character_raid_reward_receipts WHERE raid_type=3 AND phase=0") is [[4L]] &&
@@ -131,15 +153,31 @@ internal static partial class PreyTeamTcpTests
                 "首阶段两人两类奖励各提交一份收据，未产生第二阶段奖励");
             That(fixture.Query("SELECT count(*) FROM character_raid_runs WHERE raid_type=3 AND state=0 AND phase0_event IS NOT NULL AND phase1_event IS NULL") is [[2L]],
                 "领取首阶段奖励后两名成员仍在同一未终局攻坚中，未提前记录二阶段通关");
+            That(peers.All(peer => Position(fixture, peer) is { Town: 59, Area: 3 }), "双人最后圣地自动返甲板");
+            var first = Cross(fixture, peers[0], towns, 5);
+            var last = Cross(fixture, peers[1], towns, 5);
+            clock.Advance(preparation);
+            foreach (var peer in peers) Read(peer, "second phase departure");
+            clock.Advance(speed);
+            foreach (var peer in peers) ReadNaturalRun(peer, Read(peer, "first Isys stop"), 5003);
+            That(first.All(row => row is not { Kind: 0, Opcode: 9 }) &&
+                BoardingParty(last, 0, (0, peers[0].Id), (1, peers[1].Id)) != firstParty,
+                "首人单独等候，后到者按新顺序加入新侧区队伍，不沿用4997旧队");
+            peers[0].Send(37, new byte[8]);
+            Read(peers[0], "first Isys loader");
+            peers[1].Send(37, new byte[8]);
+            foreach (var peer in peers.Reverse()) Ack(Read(peer, "Isys loaded"), 37, [1], "双方进入5003同一Run");
+            peers[1].Send(42);
+            That(Read(peers[1], "first Isys departure").Any(row => row is { Kind: 0, Opcode: 24, Body: [59, 3, ..] }) &&
+                Read(peers[0], "other member still in Isys").All(row => row is not { Kind: 0, Opcode: 24 }),
+                "一人先回甲板不把留场者一起送出");
+            peers[0].Send(42);
+            That(Read(peers[0], "last Isys departure").Any(row => row is { Kind: 0, Opcode: 24, Body: [59, 3, ..] }),
+                "留场者仍可由原Run独立完成返场");
             return;
         }
         int[] phaseOneStarts = packets.Select(rows => rows.Count).ToArray();
-        var second = resources.Script.Phases[1];
         int departure = resources.Script.Symbols["[slenikon from area]"], destination = resources.Script.Symbols["[slenikon to area]"];
-        int speed = second.Rules.SelectMany(rule => rule.Behavior).Single(action =>
-            action.Tag == "[set]" && action.Symbol == "[slenikon speed]").RawIntegers[0];
-        int preparation = second.Rules.SelectMany(rule => rule.Behavior).Single(action =>
-            action.Tag == "[set timer]" && action.Timer == new RaidTimer(2, 1001)).RawIntegers[2];
         int[] route = [317, 320, 318, 320, 319, 320, 317];
         for (int stop = 0; stop < route.Length; stop++)
         {

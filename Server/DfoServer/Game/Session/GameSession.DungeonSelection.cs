@@ -160,6 +160,7 @@ internal sealed partial class GameSession
         pendingQuestReplay = null;
         CancelDungeonContinuation();
         SetState(SessionPhase.Town);
+        if (restorePosition && Selected!.Position is { Town: 59, Area: 3 }) RecordPreyTownLocation();
         return new DungeonSelectionReceipt(Selected!, owner.Generation, SelectionEpoch, dungeonSelectionId);
     });
 

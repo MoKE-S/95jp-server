@@ -30,6 +30,9 @@ internal static partial class PreyTeamTcpTests
     internal static Task RunPhaseOneAsync(ServerOptions source, string root, TcpTestResources resources) =>
         RunFixtureAsync(source, root, resources, false, phases: true, phaseOneOnly: true);
 
+    internal static Task RunSelectionExitAsync(ServerOptions source, string root, TcpTestResources resources) =>
+        RunFixtureAsync(source, root, resources, true, selectionExit: true);
+
     internal static Task RunLobbyAsync(ServerOptions source, string root, TcpTestResources resources) =>
         RunFixtureAsync(source, root, resources, false, lobbyOnly: true);
 
@@ -56,11 +59,12 @@ internal static partial class PreyTeamTcpTests
 
     static async Task RunFixtureAsync(ServerOptions source, string root, TcpTestResources resources, bool team, bool phases = false,
         bool lobbyOnly = false, bool landingOnly = false, bool landingTeam = false, bool phaseOneOnly = false, bool exitOnly = false,
-        bool rejoinParty = false, bool sideCapacity = false, bool defenceLanding = false, bool potionLimit = false)
+        bool rejoinParty = false, bool sideCapacity = false, bool defenceLanding = false, bool potionLimit = false,
+        bool selectionExit = false)
     {
         var clock = new LukeRaidClockTests.Clock();
         string name = potionLimit ? "prey-potion-limit" : defenceLanding ? "prey-team-defence-landing" : sideCapacity ? "prey-team-side-capacity" : rejoinParty ? "prey-team-rejoin-party" : exitOnly ? "prey-team-exit" : landingOnly ? landingTeam ? "prey-team-landing-squads" : "prey-team-landing" : lobbyOnly ? team ? "prey-team-lobby-squads" : "prey-team-lobby" :
-            phases ? phaseOneOnly ? "prey-team-phase1" : "prey-team-phases" : team ? "prey-team-squads" : "prey-team-flow";
+            phases ? phaseOneOnly ? "prey-team-phase1" : "prey-team-phases" : selectionExit ? "prey-team-selection-exit" : team ? "prey-team-squads" : "prey-team-flow";
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, name),
             resources: resources, clock: clock);
         await fixture.StartAsync();
@@ -326,6 +330,11 @@ internal static partial class PreyTeamTcpTests
                 That(peers.All(peer => fixture.Query("SELECT town,area FROM characters WHERE id=$p0", peer.Id) is [[59L, 3L]]) &&
                     fixture.Query("SELECT count(*) FROM character_raid_reward_receipts WHERE raid_type=3") is [[0L]],
                     "前台验收完成真实登船及头尾门往返，全员在鸟背且没有副本或阶段奖励");
+                return;
+            }
+            if (selectionExit)
+            {
+                await SelectionExitAsync(fixture, peers.ToArray(), definition, resources.Towns, clock);
                 return;
             }
             if (phases)

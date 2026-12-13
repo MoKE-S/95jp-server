@@ -42,7 +42,8 @@ internal sealed partial class DungeonHandler
         if (partyDungeons is not null)
         {
             context.Death?.ConfigurePartyDungeons(partyDungeons, parties);
-            context.LukePhaseExit = new(context, partyDungeons, town, log, lukeLifecycle, raidStart, rooms);
+            context.LukePhaseExit = new(context, partyDungeons, town, log, lukeLifecycle, raidStart, rooms,
+                member => UpdatePreyBoardingPartyAsync(context, member));
             if (fiendwarRaid is not null)
                 context.FiendwarResidentEntry = new(context, fiendwarRaid,
                     encounter => PrepareFiendwarResidentAsync(context, encounter), PublishFiendwarKeyOffersAsync,
@@ -208,7 +209,7 @@ internal sealed partial class DungeonHandler
         if (notice.Kind == PartyDungeonNoticeKind.Departure && notice.Travel is { } departure)
         {
             if (context.Death is not null) await context.Death.StopAsync();
-            await UpdatePreyBoardingPartyAsync(context);
+            await UpdatePreyBoardingPartyAsync(context, notice.Recipient);
             await town.ReturnFromFormalDungeonAsync(context, departure, "party_departure_town");
             log.Write("formal_dungeon_return", new { Connection = context.Id, Reason = "party_departure",
                 departure.Character.Id, departure.Character.Position });
@@ -233,13 +234,13 @@ internal sealed partial class DungeonHandler
         }
         if (notice.Kind == PartyDungeonNoticeKind.SelectionReturn && notice.Selection is { } returning)
         {
-            await UpdatePreyBoardingPartyAsync(context);
+            await UpdatePreyBoardingPartyAsync(context, notice.Recipient);
             await town.ReturnFromDungeonSelectionAsync(context, returning);
             return;
         }
         if (notice.Kind == PartyDungeonNoticeKind.ResultReturn && notice.Travel is { } travel)
         {
-            await UpdatePreyBoardingPartyAsync(context);
+            await UpdatePreyBoardingPartyAsync(context, notice.Recipient);
             await context.Reply(CmdPacketType.EPLP_COMMAND, DungeonSettlementPackets.ResultCommand(1, (byte)DungeonResultOption.ReturnTown),
                 "party_result_return", () => context.Session.CanPublishTravel(travel));
             await town.ReturnFromFormalDungeonAsync(context, travel, "party_result_town");

@@ -1,5 +1,6 @@
 using System.Data.Common;
 using DfoServer.Game.Dungeons;
+using DfoServer.Game.Party;
 using DfoServer.Game.Raids;
 using DfoServer.Infrastructure;
 using DfoServer.Network.Protocol;
@@ -9,7 +10,8 @@ namespace DfoServer.Network.Projection;
 
 // 本连接一个退场执行器和一个待办槽；不拥有阶段时钟，不发未知失败状态或伪造死亡。
 internal sealed class LukePhaseExitProjection(GameConnectionContext context, PartyDungeonService dungeons, TownProjection town, ServerLog log, ILukeRaidLifecycleStore? lifecycle,
-    AntonRaidStart? raidStart = null, DungeonRoomCatalog? rooms = null) : IAsyncDisposable
+    AntonRaidStart? raidStart = null, DungeonRoomCatalog? rooms = null,
+    Func<PartyMember, Task>? updatePreyBoarding = null) : IAsyncDisposable
 {
     readonly object gate = new();
     readonly CancellationTokenSource stop = CancellationTokenSource.CreateLinkedTokenSource(context.Stop);
@@ -239,12 +241,19 @@ internal sealed class LukePhaseExitProjection(GameConnectionContext context, Par
                                 view.Phase + 1 == prey.PhaseCount);
                         if (run is null && context.Session.Phase == Game.Session.SessionPhase.MapSelect)
                         {
+                            // 选图者没有 Run 退场通知，先保留原侧区成员，位置提交后再清理。
+                            var returning = !preyFinal && originalBattle is { Kind: RaidKind.Prey, PreyGuide: false } &&
+                                context.Session.CurrentParty?.Invoke() is { } party && party.PreyBattleId == view.Instance
+                                ? party.Members.SingleOrDefault(m => ReferenceEquals(m.Actor.Session, actor.Session) &&
+                                    ReferenceEquals(m.Actor.Owner, actor.Owner) && m.Actor.Epoch == actor.Epoch &&
+                                    m.Actor.Character.Id == actor.Character) : null;
                             // 末阶段选图者只消费原菜单，随后一次保存到备战区，不先中转甲板。
                             var returned = context.Session.ReturnFromDungeonSelection(restorePosition: !preyFinal);
                             if (returned is null) { context.Disconnect(); return; }
                             if (!preyFinal)
                             {
                                 returnCommitted = true;
+                                if (returning is not null && updatePreyBoarding is not null) await updatePreyBoarding(returning);
                                 using var publication = context.Sender.QueuePublication(() => actor.IsCurrent);
                                 await town.ReturnFromFormalDungeonAsync(context,
                                     new(returned.Character, returned.Generation, returned.SelectionEpoch), prefix + "_phase_selection_return");

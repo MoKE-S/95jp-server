@@ -43,7 +43,7 @@ internal sealed partial class GameSession
     });
 
     // 只读取已提交位置和当前攻坚身份；分队标记不参与实际队伍选择。
-    internal PreyBoardingState? CapturePreyBoarding() => owner.Execute(() =>
+    internal PreyBoardingState? CapturePreyBoarding(bool forRemoval = false) => owner.Execute(() =>
     {
         if (!CanChangeTownParty || formalDungeon is not null || PartyDungeon is not null ||
             raidCombat is not { Actor.IsCurrent: true, Battle.Kind: RaidKind.Prey } raid ||
@@ -51,7 +51,8 @@ internal sealed partial class GameSession
             raidRegistry?.FindCurrent(this, SelectionEpoch) is not { Type: 3, Started: { } started } party ||
             party.Guide != raid.Battle.PreyGuide ||
             started.InstanceId != raid.Battle.Instance) return null;
-        if (position.Area >= 3 && !CanUsePreyDeck(allowPreparation: true)) return null;
+        // 阶段结算会关闭新登船，但已提交的甲板位置仍须用于退出原侧区队伍。
+        if (!forRemoval && position.Area >= 3 && !CanUsePreyDeck(allowPreparation: true)) return null;
         long order = preyBoardingInstance == raid.Battle.Instance && preyBoardingEpoch == SelectionEpoch &&
             preyBoardingArea == position.Area ? preyBoardingOrder : 0;
         return new PreyBoardingState(raid.Actor, raid.Battle, position.Area, order);

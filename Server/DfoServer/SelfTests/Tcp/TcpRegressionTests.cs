@@ -153,6 +153,7 @@ internal static class TcpRegressionTests
         ("prey-normal-party", PartyDungeonTcpTests.RunPreyNormalAsync),
         ("prey-team-squads", PreyTeamTcpTests.RunTeamAsync),
         ("prey-team-phase1", PreyTeamTcpTests.RunPhaseOneAsync),
+        ("prey-team-selection-exit", PreyTeamTcpTests.RunSelectionExitAsync),
         ("prey-team-auto-reward", (_, root, resources) => PreyAutomaticRewardTests.RunAsync(root, resources)),
         ("prey-team-phases", PreyTeamTcpTests.RunPhasesAsync),
         ("prey-team-rejoin", (_, root, resources) =>

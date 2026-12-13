@@ -6,27 +6,37 @@ namespace DfoServer.Game.Party;
 internal sealed partial class PartyService
 {
     // 调用者已提交城镇位置且持本人连接门禁；所有异步等待均在owner之外。
-    internal async Task<PartyNotice[]> UpdatePreyBoardingAsync(GameSession session, CancellationToken stop = default)
+    internal async Task<PartyNotice[]> UpdatePreyBoardingAsync(GameSession session, CancellationToken stop = default,
+        PartyMember? returning = null)
     {
+        if (returning is not null && (!ReferenceEquals(returning.Actor.Session, session) || !returning.IsCurrent())) return [];
         session.RecordPreyBoardingArrival();
-        var boarding = session.CapturePreyBoarding();
-        if (boarding is not { Battle.PreyGuide: false } || Capture(session) is not { } member) return [];
-        if (boarding.Area is not (4 or 5))
-            return member.Actor.Execute(() =>
+        var position = session.CapturePreyBoarding(forRemoval: true);
+        if (position is not { Battle.PreyGuide: false } || Capture(session) is not { } member) return [];
+        List<PartyNotice> notices = [];
+        var own = Current(session);
+        if (own is not null)
+        {
+            if (own.PreyBattleId != position.Battle.Instance || own.PreyBoardingArea == position.Area) return [];
+            // 同队换槽保留 Actor 和 TownIdentity，重组后旧退场通知不能拆新队。
+            var original = returning ?? own.Members.Single(m => ReferenceEquals(m.Actor.Session, session));
+            notices.AddRange(member.Actor.Execute<PartyNotice[]>(() =>
             {
-                if (session.CapturePreyBoarding() != boarding) return [];
+                if (session.CapturePreyBoarding(forRemoval: true) != position) return [];
                 lock (gate)
                 {
-                    var own = Find(member);
-                    return own?.PreyBattleId == boarding.Battle.Instance ? Remove(own, own.Members
-                        .Where(current => ReferenceEquals(current.Actor.Session, session) && current.Actor.Epoch == member.Actor.Epoch).ToArray()) : [];
+                    var current = Find(member);
+                    if (current?.TownIdentity != own.TownIdentity || !original.IsCurrent()) return [];
+                    var departing = current.Members.SingleOrDefault(m => ReferenceEquals(m.Actor, original.Actor));
+                    return departing is null ? [] : Remove(current, [departing]);
                 }
-            });
+            }));
+        }
 
-        // 已在实际队伍中的人不等待成队门禁，避免持旧队Commands反向等待新队。
-        lock (gate) if (Find(member) is not null) return [];
+        if (position.Area is not (4 or 5) || session.CapturePreyBoarding() is not { } boarding || boarding != position)
+            return notices.ToArray();
+        lock (gate) if (Find(member) is not null) return notices.ToArray();
         await boarding.Battle.PreyBoardingCommands.WaitAsync(stop);
-        List<PartyNotice> notices = [];
         try
         {
             while (true)

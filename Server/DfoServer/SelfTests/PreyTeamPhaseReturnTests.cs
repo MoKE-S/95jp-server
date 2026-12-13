@@ -5,6 +5,8 @@ using DfoServer.Game.Raids;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Raids;
 using DfoServer.GameWorld.Towns;
+using DfoServer.Network;
+using DfoServer.Network.Builders;
 using DfoServer.Persistence;
 using DfoServer.Testing;
 using Microsoft.Data.Sqlite;
@@ -118,22 +120,69 @@ internal static class PreyTeamPhaseReturnTests
         int before = Count;
         var completedQuests = new HashSet<int> { 8935 };
         Prepare(battle);
+        // 将已提交的回甲板通知留到阶段屏障内处理，覆盖先后退出的四名成员。
+        var crew = actors.Skip(1).Take(4).ToArray();
+        foreach (var actor in crew) { Move(actor, 3); Move(actor, 4); Update(actor); }
+        var original = parties.Current(crew[0].Session)!;
+        That(original is { Members.Length: 4, PreyBoardingArea: 4 }, "首阶段四人共用真实左侧队伍");
+        foreach (var actor in crew) Move(actor, 3);
         foreach (var dungeon in script.Phases[0].Dungeons.Where(row => Type(row) == "sanctuary"))
         {
             var run = Enter(battle, actors[0], dungeon.Id, 1);
             var fact = new DungeonClearFact(run.Identity, checked((uint)dungeon.Id), [Guid.NewGuid()])
                 { ClearMap = new DungeonMap("boss", new(0, 0), 77, "fixture/prey-waiting.map") };
             That(battle.CompletePreyDungeon([(run.Actor, fact)]) is not null, "等待区用例沿原Run登记合成首阶段清图");
+            if (battle.HasPendingTransition)
+            {
+                Update(crew[0], original.Members[0]);
+                That(parties.Current(crew[0].Session) is null && parties.Current(crew[1].Session) is { Members.Length: 3 } &&
+                    crew[0].Session.CapturePreyBoarding() is null, "末图Run仍在场时仅清理返场者，不重开登船资格");
+            }
             battle.ReleaseDungeon(run.Actor, run.Identity.InstanceId);
         }
         var first = battle.PendingLukeSettlement()!;
         CommitDomainOnly(battle, first);
+        That(battle.View.State == AntonRaidBattleState.Reward && parties.Current(crew[1].Session) is { Members.Length: 3 },
+            "进入Reward前已在pendingTransition移除首名返场者");
+        for (int i = 1; i < crew.Length; i++) Update(crew[i], original.Members[i]);
+        That(crew.All(actor => parties.Current(actor.Session) is null), "Reward期间退完旧队，末人不残留");
         foreach (var offer in first.RewardsFor(actors[0].Character).Offers)
             battle.ConfirmReward(actors[0], new(battle.Instance, 0, offer.Kind, offer.Card, actors[0].Character,
                 first.RewardsFor(actors[0].Character).Source, offer.Grants, false, first.Week) { RaidType = RaidKind.Prey });
         That(battle.AdvanceAfterRewards(battle.Instance, battle.View.Revision) is not null && battle.View.Phase == 1,
             "等待区用例沿原阶段屏障进入P1，不改变原PVF或入场门禁");
-        foreach (var actor in actors.Take(5)) Move(actor, 3);
+        Move(actors[0], 3);
+        foreach (var actor in crew) { Move(actor, 4); Update(actor); }
+        foreach (byte side in new byte[] { 5, 4 })
+        {
+            var old = parties.Current(crew[0].Session)!;
+            var delayed = new List<PartyNotice>();
+            for (int i = 0; i < crew.Length; i++)
+            {
+                // 故意漏掉中间区回调；只让抵达对侧的成员自行退出，不整体改旧队侧区。
+                Move(crew[i], 3);
+                Move(crew[i], side);
+                delayed.AddRange(Update(crew[i]));
+                var current = parties.Current(crew[i].Session);
+                That(i == 0 ? current is null : current is { Leader: 0 } && current.Id != old.Id &&
+                    current.PreyBoardingArea == side && current.Members.Select(m => m.Actor.Character.Id)
+                        .SequenceEqual(crew.Take(i + 1).Select(a => a.Character)), "分批换侧严格按到达顺序组队，首人不建队");
+                if (i < 2) That(parties.Current(crew[^1].Session) is { } rest && rest.Id == old.Id &&
+                    rest.PreyBoardingArea == old.PreyBoardingArea && rest.Members.Length == 3 - i, "未移动成员仍属原侧区");
+            }
+            That(delayed.Any(n => n.Kind == PartyNoticeKind.Removed) && delayed.Where(n => n.Kind == PartyNoticeKind.Removed)
+                .All(n => n.Guard?.Invoke() == false), "慢写泵中旧拆队帧不可清掉新队");
+        }
+        var fresh = parties.Current(crew[0].Session)!;
+        Move(crew[0], 3);
+        var captain = fresh.Members[0];
+        var stale = captain with { Actor = captain.Actor with { Epoch = captain.Actor.Epoch - 1 } };
+        That(Update(crew[0], stale).Length == 0 && ReferenceEquals(parties.Current(crew[0].Session), fresh),
+            "旧选角代次的返场者不能移除当前角色");
+        That(Update(crew[0], original.Members[0]).Length == 0 && ReferenceEquals(parties.Current(crew[0].Session), fresh),
+            "同一攻坚同一选角的旧退场回调不能拆新队");
+        SlowRemovalAsync().GetAwaiter().GetResult();
+        foreach (var actor in crew.Skip(1)) { Move(actor, 3); Update(actor); }
         foreach (var (actor, area) in actors.Take(4).Select((actor, index) => (actor, area: index < 2 ? (byte)4 : (byte)5)))
         {
             Move(actor, area);
@@ -181,6 +230,34 @@ internal static class PreyTeamPhaseReturnTests
         That(start.ReturnPreyWaiting(actors[0], battle.Instance, completedPhase: true) is not null &&
             ClientSettingsSnapshots.Capture(database, true) == saved, "同一终局重复等待区提交幂等，不重写位置或资产");
         Console.WriteLine($"PASS {Count - before} 普雷终局无Run全员返回、真实临时Party与位置SQL回滚断言");
+
+        PartyNotice[] Update(RaidActor actor, PartyMember? returning = null) =>
+            parties.UpdatePreyBoardingAsync(actor.Session, returning: returning).GetAwaiter().GetResult();
+
+        async Task SlowRemovalAsync()
+        {
+            var removed = Update(crew[0], captain).Single(n => n.Kind == PartyNoticeKind.Removed);
+            using var stream = new GameSenderBudgetTests.HeldStream();
+            using var stop = new CancellationTokenSource();
+            await using var sender = new GameConnectionSender(crew[0].Owner, stream, stop, 0, (_, _, _, _, _) => { });
+            sender.Post(0, 26, [0], "barrier");
+            await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            try
+            {
+                That(removed.Guard?.Invoke() == true && sender.TryPost(0, 9,
+                    PartyPackets.Information(fresh.Id, 2, 42, [], 0, true), "old_removal", removed.Guard),
+                    "原拆队通知在重新成队前仍有效并已入写泵");
+                Move(crew[0], 4);
+                Update(crew[0]);
+                That(parties.Current(crew[0].Session) is { Members.Length: 4 } joined &&
+                    joined.Members[^1].Actor.Character.Id == crew[0].Character, "重回同侧按新到达顺序追加");
+            }
+            finally { stream.Release.TrySetResult(); }
+            await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            That(stream.Frames.Count == 1 && !stop.IsCancellationRequested, "慢写泵跳过旧拆队帧，不断开连接");
+            Move(crew[0], 3);
+            Update(crew[0]);
+        }
 
         void Move(RaidActor actor, byte area)
         {

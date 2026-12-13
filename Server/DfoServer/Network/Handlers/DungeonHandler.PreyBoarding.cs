@@ -1,4 +1,5 @@
 using DfoServer.Game.Dungeons;
+using DfoServer.Game.Party;
 using DfoServer.Game.Raids;
 using DfoServer.Game.Session;
 using DfoServer.Network.Projection;
@@ -8,10 +9,10 @@ namespace DfoServer.Network.Handlers;
 
 internal sealed partial class DungeonHandler
 {
-    async Task UpdatePreyBoardingPartyAsync(GameConnectionContext context)
+    async Task UpdatePreyBoardingPartyAsync(GameConnectionContext context, PartyMember returning)
     {
         if (parties is null) return;
-        var notices = await parties.UpdatePreyBoardingAsync(context.Session, context.Stop);
+        var notices = await parties.UpdatePreyBoardingAsync(context.Session, context.Stop, returning);
         if (notices.Length != 0) parties.Publish(notices);
     }
 
@@ -65,10 +66,14 @@ internal sealed partial class DungeonHandler
                     .Where(row => row.Receipt is not null)
                     .Select(row => row.Notice with { Kind = PartyDungeonNoticeKind.SelectionReturn, Selection = row.Receipt }).ToArray();
                 await PartyDungeonProjection.PublishAsync(returned);
+                log.Write("prey_landing_entry", new { Connection = context.Id, view.Instance, view.Phase,
+                    landing.Arrival.FromArea, landing.Arrival.Generation, landing.Side, landing.Dungeon,
+                    Accepted = false, Members = 0, Reason = reason, PartyId = party?.Id, PartyRevision = party?.Revision,
+                    scene.PreyBoardingArea, LandingSide = landing.Side });
             }
-            log.Write("prey_landing_entry", new { Connection = context.Id, view.Instance, view.Phase,
+            else log.Write("prey_landing_entry", new { Connection = context.Id, view.Instance, view.Phase,
                 landing.Arrival.FromArea, landing.Arrival.Generation, landing.Side, landing.Dungeon,
-                Accepted = entered.Length != 0, Members = entered.Length == 0 ? 0 : scene.Members.Length, Reason = reason });
+                Accepted = true, Members = scene.Members.Length, Reason = reason });
         }
     }
 }
