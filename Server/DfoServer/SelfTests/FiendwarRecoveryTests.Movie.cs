@@ -152,17 +152,23 @@ internal static partial class FiendwarRecoveryTests
             session.End();
             ended = true;
             owner.Dispose();
-            That((mode == "nonzero-offline" || !battle.FiendwarMovieCardsReady(battle.View)) && !battle.FiendwarRewardExpired,
-                "断线保留此前真实电影状态，不冒充确认或提前到期");
+            bool confirmed = mode == "nonzero-offline";
+            That(battle.FiendwarRewardExpired == confirmed && (confirmed || !battle.FiendwarMovieCardsReady(battle.View)),
+                "单人真实659完成即可调度；未确认的断线不冒充完成");
             var automatic = new LukeAutomaticRewards(repository, owners, new(), (lease, id) =>
             {
                 var role = repository.LoadCharacter(lease, 0);
                 return role.Id == id ? role : null;
             }, items.Items, items.GoldLimits, items.EpicPieces, clock);
-            automatic.SettleAsync(battle).GetAwaiter().GetResult();
-            That(battle.View.State == AntonRaidBattleState.Reward, "截止前无资格或离线成员仍保持有界电影等待");
-            clock.Advance(141);
-            That(battle.FiendwarRewardExpired, "漩涡采用资源20秒演出加原120秒选牌期限");
+            if (!confirmed)
+            {
+                automatic.SettleAsync(battle).GetAwaiter().GetResult();
+                That(battle.View.State == AntonRaidBattleState.Reward, "截止前无资格或离线成员仍保持有界电影等待");
+                clock.Advance(20);
+                That(battle.FiendwarRewardExpired, "未确认时按漩涡资源演出期限自动交付");
+            }
+            // 调度资格与最终收尾分开验证；沿原超时恢复测试推进至完整宽限期之后。
+            clock.Advance(confirmed ? 141 : 121);
             if (mode is "offline" or "nonzero-offline")
             {
                 using var recoveryOwner = owners.Acquire("fw-movie", () => { });
