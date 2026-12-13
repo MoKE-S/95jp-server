@@ -11,6 +11,9 @@ namespace DfoServer.Network.Handlers;
 
 internal sealed partial class DungeonHandler
 {
+    // TCP隔离夹具在死亡可视批与提交之间，或逐怪提交与发布之间插入会籍变更。
+    internal static readonly AsyncLocal<Func<GameSession, Task>?> KillInterleave = new();
+
     async Task<CommandResult?> TryDeathWaveAsync(GameConnectionContext context, IReadOnlyList<Packet> packets)
     {
         var inputs = new NativeDungeonDeathObservation[packets.Count];
@@ -35,6 +38,7 @@ internal sealed partial class DungeonHandler
             try { await PublishWaveVisualsAsync(context, wave); }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { context.Disconnect(); }
             FormalDungeonDeathResult result;
+            if (KillInterleave.Value is { } probe) await probe(context.Session);
             try { result = context.Session.CommitFormalKillWave(wave, growth); }
             catch (Exception error) { return AbortWave(context, error, packets.Count); }
             return await PublishDeathAsync(context, result, candidate.Baseline, result.MonsterKey, new { Wave = packets.Count }, waveGrowthOnly: true);
@@ -52,6 +56,7 @@ internal sealed partial class DungeonHandler
             members = waves.Select(row => row.Member).ToArray();
             await PartyDungeonProjection.PublishAsync(waves.Select(row => new PartyDungeonNotice(PartyDungeonNoticeKind.Death,
                 row.Member, members) { WaveVisual = row.Wave }));
+            if (KillInterleave.Value is { } probe) await probe(context.Session);
             results = instance.CommitMemberDeathWaves(waves, growth);
         }
         catch (Exception error)
@@ -74,7 +79,7 @@ internal sealed partial class DungeonHandler
     static async Task PublishWaveVisualsAsync(GameConnectionContext context, GameSession.DungeonDeathWave wave)
     {
         int dungeon = checked((int)wave.Scene.Entry.DungeonId);
-        bool Guard() => context.Session.CanPublishFormalDungeon(wave.Scene);
+        bool Guard() => context.Session.CanPublishFormalDungeon(wave.Scene, kill: true);
         var frames = new GameConnectionSender.BatchFrame[wave.Inputs.Length];
         for (int i = 0; i < frames.Length; i++)
         {

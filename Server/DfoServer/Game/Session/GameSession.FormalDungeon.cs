@@ -2095,9 +2095,12 @@ internal sealed partial class GameSession
             ConsumableCooldowns = consumableStates.Cooldowns, ConsumableEffects = consumableStates.Effects, EnterCounts = exitCounts };
     });
 
-    public bool CanPublishFormalDungeon(FormalDungeonReceipt receipt) => owner.Execute(() =>
+    public bool CanPublishFormalDungeon(FormalDungeonReceipt receipt) => CanPublishFormalDungeon(receipt, false);
+
+    internal bool CanPublishFormalDungeon(FormalDungeonReceipt receipt, bool kill) => owner.Execute(() =>
         Ready && owner.Generation == receipt.Generation && SelectionEpoch == receipt.SelectionEpoch &&
-        ReferenceEquals(Selected, receipt.Character) && formalDungeon is { } dungeon && dungeon.Run.Snapshot.Identity == receipt.Snapshot.Identity && IsCurrentRaidDungeon(dungeon.Entry) &&
+        (kill ? MatchesKillSnapshot(receipt.Character) : ReferenceEquals(Selected, receipt.Character)) &&
+        formalDungeon is { } dungeon && dungeon.Run.Snapshot.Identity == receipt.Snapshot.Identity && IsCurrentRaidDungeon(dungeon.Entry) &&
         (receipt.ScriptedReturnId == Guid.Empty || CanUseScriptedReturn(dungeon) && dungeon.Run.MatchesScriptedReturn(receipt.ScriptedReturnId)));
 
     public (ImmutableArray<BossRushRoomInfo> Rooms, BossRushHud Hud)? FormalBossRushView() =>

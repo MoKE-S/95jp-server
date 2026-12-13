@@ -173,7 +173,7 @@ internal static class GuildApplicationTcpTests
         peer.Send(4, Build(writer => writer.Write((ushort)0)));
         for (int guard = 0; guard < 256; guard++)
         {
-            if (peer.Read() is not { Kind: 0, Opcode: 124 }) continue;
+            if (peer.ReadGuildEntryPacket() is not { Kind: 0, Opcode: 124 }) continue;
             peer.ReadWeeklyDungeon();
             // 公会成员入城尾部固定补发被动属性（守护石1276），按真实账本核验而不是丢弃。
             if (guildMember) peer.CheckGuildPassiveBuffs(peer.Expect(0, 487));

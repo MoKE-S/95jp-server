@@ -171,7 +171,7 @@ internal static class GuildManagementTcpTests
         peer.Send(8, [255, 255, 2]);
         peer.Send(4, Build(writer => writer.Write((ushort)0)));
         for (int guard = 0; guard < 256; guard++)
-            if (peer.Read() is { Kind: 0, Opcode: 124 }) { peer.ReadWeeklyDungeon(); Barrier(peer); return; }
+            if (peer.ReadGuildEntryPacket() is { Kind: 0, Opcode: 124 }) { peer.ReadWeeklyDungeon(); Barrier(peer); return; }
         throw new InvalidOperationException("公会管理TCP未完成入城序列");
     }
     static string Text(BinaryReader reader) => CharacterName.Encoding.GetString(reader.ReadBytes(reader.ReadInt32()));

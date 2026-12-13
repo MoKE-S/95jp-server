@@ -123,7 +123,7 @@ internal static class PartyDungeonProjection
             var presentation = work.Result.Presentation!;
             partyRecords[receipt.Character.Id] = new(receipt.Character.Id, presentation.BestClearTimeMilliseconds, presentation.IsNewRecord);
         }
-        var followUps = new List<Action>(ready.Length);
+        var followUps = new List<Action<HashSet<uint>>>(ready.Length);
         foreach (var work in ready)
         {
             if (!work.Member.IsCurrent()) continue;
@@ -135,8 +135,9 @@ internal static class PartyDungeonProjection
                 work.Member.Actor.Session.Disconnect();
             }
         }
-        // 公会刷新可能替换队友的角色快照，必须在全员的原回执入队后再发布。
-        foreach (var followUp in followUps) followUp();
+        // 仅本轮全员提交后的通知去重；逐人结算、通关日志及下一轮不共享此集合。
+        var published = new HashSet<uint>();
+        foreach (var followUp in followUps) followUp(published);
     }
 
     static void PrepareEvildomWarRewards(PartyDungeonNotice[] batch)

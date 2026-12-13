@@ -52,6 +52,6 @@ internal sealed class GuildDungeonScrollService(IGuildDungeonScrollStore store, 
     public void Publish(GuildDungeonScrollCommit result)
     {
         if (result.Success && result.State is { } state)
-            management.Publish(new(0, state.Guild.Id, state.Revision, Members: state.Members));
+            management.PublishProgress(state.Guild.Id, state.Members);
     }
 }

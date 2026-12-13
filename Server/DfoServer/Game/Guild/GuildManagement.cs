@@ -56,7 +56,7 @@ internal interface IGuildManagementStore
         uint expectedGuild, long deadline, int capacity, Func<long> now);
 }
 
-internal enum GuildManagementNoticeKind { Refresh, Invite, InvitationResult, AccountRefresh }
+internal enum GuildManagementNoticeKind { Refresh, Invite, InvitationResult, AccountRefresh, Progress }
 internal sealed record GuildManagementNotice(GuildManagementNoticeKind Kind, uint GuildId = 0,
     GuildInvitation? Invitation = null, byte Result = 0, string Name = "")
 {
@@ -133,6 +133,13 @@ internal sealed class GuildManagementService(IGuildManagementStore store, Online
 
     public void RefreshAccount(GuildManagementTarget target) =>
         online.Find(target.Account)?.TryDeliverGuildManagement(target.Id, new(GuildManagementNoticeKind.AccountRefresh));
+
+    internal void PublishProgress(uint guildId, GuildManagementTarget[] members)
+    {
+        foreach (var member in members)
+            online.Find(member.Account)?.TryDeliverGuildManagement(member.Id,
+                new(GuildManagementNoticeKind.Progress, guildId));
+    }
 
     public void Publish(GuildManagementCommit commit)
     {

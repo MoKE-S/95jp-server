@@ -103,11 +103,21 @@ internal static partial class PartyDungeonTcpTests
             "公会地下城同样等待真实队友报告");
         second.Send(46, report);
         var committed = All(second, settling: true);
+        foreach (var rows in committed)
+        {
+            int Frames(byte kind, ushort opcode) => rows.Count(p => p.Kind == kind && p.Opcode == opcode);
+            That(Frames(0, 70) == 1 && Frames(0, 744) == 1 &&
+                rows.All(p => p is not { Kind: 1, Opcode: 140 or 141 or 744 or 1454 } and
+                    not { Kind: 0, Opcode: 127 or 487 or 488 or 1771 or 1773 or 1774 }),
+                "同会结算每人仅一轮70/744，不重建成员、账号、福利或NPC");
+        }
         That(committed[0].Any(p => p is { Kind: 0, Opcode: 34 }) && committed.All(rows =>
             rows.Any(p => p is { Kind: 0, Opcode: 744 } && U32(p.Body, 17) == 8500 && U32(p.Body, 21) == 1)),
             "8500真实击杀及结算后本人和同会队友均收到一次净化进度，不必重登");
-        second.Send(46, report); All(second);
-        first.Send(46, report); All();
+        second.Send(46, report); var replay = All(second);
+        first.Send(46, report);
+        That(replay.Concat(All()).All(rows => rows.All(p => p is not { Kind: 0, Opcode: 70 or 744 })),
+            "重复报告不重复广播公会进度");
         That(fixture.Query("SELECT clear_count FROM guild_dungeon_progress WHERE guild_id=71 AND dungeon_id=8500") is [[1L]] &&
             fixture.Query("SELECT count(*) FROM guild_dungeon_clear_receipts WHERE guild_id=71") is [[1L]],
             "同会队友结算及重复报告不重复增加净化，真实回执与进度一致");

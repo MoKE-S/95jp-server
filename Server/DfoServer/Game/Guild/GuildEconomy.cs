@@ -99,12 +99,17 @@ internal sealed class GuildEconomyService(IGuildEconomyStore store, GuildContent
             if (commit.CargoChanged) cargoChanged?.Invoke(state);
         }
     }
-    public void PublishDungeonMileage(GameSession session, uint guildId)
+    public void PublishGift(GuildEconomyCommit commit)
+    {
+        if (commit.Success && commit.State is { } state) management.PublishProgress(state.GuildId, state.Members);
+    }
+    public bool PublishDungeonMileage(GameSession session, uint guildId)
     {
         if (guildId == 0 || session.CaptureGuildManagement(requireTown: false) is not { } actor ||
             !actor.IsCurrent() || store.ReadGuildEconomy(actor.Owner, actor.CharacterId, Now) is not { } state ||
-            state.GuildId != guildId) return;
-        management.Publish(new(0, state.GuildId, state.Revision, Members: state.Members));
+            state.GuildId != guildId) return false;
+        management.PublishProgress(state.GuildId, state.Members);
+        return true;
     }
     internal static bool ValidRequestId(string value) => value.Length == 64 &&
         value.All(character => character is >= '0' and <= '9' or >= 'a' and <= 'f');

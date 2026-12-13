@@ -192,7 +192,7 @@ internal static class GuildPanelTcpTests
         bool ownGrade = false, information = false;
         for (int guard = 0; guard < 256; guard++)
         {
-            var packet = peer.Read();
+            var packet = peer.ReadGuildEntryPacket();
             if (packet.Kind == 1 && packet.Opcode == 4)
                 peer.Id = U16(packet.Body, 9);
             if (packet.Kind == 0 && packet.Opcode == 2 && packet.Body is [0, ..])

@@ -67,7 +67,7 @@ internal sealed class GuildEconomyHandler(GuildEconomyService service, GuildEcon
             // 515原生消费者自行扣一件，源槽不重复播放“获得剩余量”。
             await inventory.RefreshAsync(context, result, new HashSet<InventorySlot> { new(InventoryListType.Main, (short)request.Slot) },
                 refreshEquipment: false);
-            service.Publish(use.Commit);
+            service.PublishGift(use.Commit);
         }
         log.Write("guild_mileage_gift", new { Connection = context.Id, use.Commit.Error, use.Commit.Replayed,
             Guild = use.Commit.State?.GuildId, Balance = use.Commit.State?.PublicFunds });

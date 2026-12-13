@@ -50,6 +50,6 @@ internal sealed class GuildExperienceService(IGuildExperienceStore store, ItemCa
     public void Publish(GuildExperienceCommit result)
     {
         if (result.Success && result.State is { } state)
-            management.Publish(new(0, state.Guild.Id, state.Revision, Members: state.Members));
+            management.PublishProgress(state.Guild.Id, state.Members);
     }
 }

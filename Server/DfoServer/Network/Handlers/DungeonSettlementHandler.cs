@@ -46,7 +46,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
             using var publication = context.Sender.QueuePublication(() =>
                 context.Owner.IsCurrent && !context.Stop.IsCancellationRequested && context.Session.SelectionEpoch == receipt.SelectionEpoch);
             await PublishResultAsync(context, result, initialCards, partyRecords);
-            return () => PublishGuildSettlement(context, result, receipt);
+            return published => PublishGuildSettlement(context, result, receipt, published);
         };
     }
 
@@ -369,21 +369,24 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         if (result.MailId is not null) context.Session.NotifyMailbox(receipt.Character.Id);
         if (context.MonsterMockBattle is { } mockBattle) await mockBattle.BattleInfoAsync(receipt, spawn: false);
         if (cosmo) await DungeonSettlementProjection.RefreshCosmoRetryAsync(context);
-        if (initialCards is null) PublishGuildSettlement(context, result, receipt);
+        if (initialCards is null) PublishGuildSettlement(context, result, receipt, []);
         if (result.BattlePassMissionClock is { } battlePassClock)
             await BattlePassMissionProjection.RefreshAsync(context, battlePassClock.GetUtcNow());
     }
 
-    void PublishGuildSettlement(GameConnectionContext context, FormalDungeonSettlementResult result, FormalDungeonReceipt receipt)
+    void PublishGuildSettlement(GameConnectionContext context, FormalDungeonSettlementResult result, FormalDungeonReceipt receipt,
+        HashSet<uint> published)
     {
-        guildEconomy?.PublishDungeonMileage(context.Session, result.GuildMileageGuildId != 0
-            ? result.GuildMileageGuildId : result.GuildDungeon?.GuildId ?? 0);
+        uint guild = result.GuildMileageGuildId != 0 ? result.GuildMileageGuildId : result.GuildDungeon?.GuildId ?? 0;
+        if (guild != 0 && !published.Contains(guild) && guildEconomy?.PublishDungeonMileage(context.Session, guild) == true)
+            published.Add(guild);
         if (result.GuildDungeon is { } guildDungeon)
         {
             log.Write("guild_dungeon_clear_committed", new { Connection = context.Id, Guild = guildDungeon.GuildId,
                 receipt.Entry.DungeonId, receipt.Snapshot.Identity.InstanceId, Counts = guildDungeon.Counts });
         }
-        if (result.GuildContribution is { } contribution) guildContribution?.Publish(contribution);
+        if (guildContribution is not null && result.GuildContribution is { Success: true, GuildId: > 0, Members: not null } contribution &&
+            published.Add(contribution.GuildId)) guildContribution.Publish(contribution);
     }
 
     async Task<CommandResult> TournamentStateAsync(GameConnectionContext context, Packet request)

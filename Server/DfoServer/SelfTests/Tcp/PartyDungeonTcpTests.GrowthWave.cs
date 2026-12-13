@@ -3,6 +3,9 @@ using System.Buffers.Binary;
 using DfoServer.GameWorld.Towns;
 using DfoServer.GameWorld.Dungeons;
 using Microsoft.Data.Sqlite;
+using DfoServer.Game.Guild;
+using DfoServer.Game.Session;
+using DfoServer.Network.Handlers;
 using static DfoServer.Testing.TcpPeer;
 using static DfoServer.Testing.TestCheck;
 
@@ -26,7 +29,101 @@ internal static partial class PartyDungeonTcpTests
         const int kills = 16;
         var serial = await MeasureAsync(false);
         var wave = await MeasureAsync(true);
+        foreach (int size in new[] { 1, 2 })
+        {
+            await GuildWaveAsync(size, true);
+            await GuildWaveAsync(size, false);
+        }
         Console.WriteLine($"DEATH_WAVE_WIRE deaths={kills} members=2 baseline_first_ms={serial.First:F3} baseline_last_ms={serial.Last:F3} wave_first_ms={wave.First:F3} wave_last_ms={wave.Last:F3}");
+
+        async Task GuildWaveAsync(int size, bool batch)
+        {
+            int expected = batch ? kills : 1;
+            await using var fixture = new TcpTestFixture(source with { DungeonKillWaveEnabled = batch },
+                Path.Combine(root, (batch ? "guild-wave-" : "guild-serial-") + size), resources: resources) { DungeonRooms = rooms };
+            var frozen = new TaskCompletionSource<GameSession>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            DungeonHandler.KillInterleave.Value = session =>
+            {
+                frozen.TrySetResult(session);
+                return resume.Task.WaitAsync(timeout.Token);
+            };
+            try { await fixture.StartAsync(); }
+            finally { DungeonHandler.KillInterleave.Value = null; }
+            using var master = Open(fixture, "gwmaster");
+            master.Create("WaveMaster");
+            fixture.Sql("""
+                INSERT INTO guilds(guild_id,name,address,master_character_id,created_at_unix) VALUES(71,'波次','wave-guild',$p0,1000);
+                INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix) VALUES(71,$p0,1,1000);
+                """, master.Id);
+            using var party = new Coop(fixture, resources, "gw" + size, new Location(38, 2, 1085, 249), [3145], 94, size,
+                beforeSelect: id => fixture.Sql("INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix,contribution) VALUES(71,$p0,4,1000,50)", id));
+            if (size > 1) party.Join();
+            if (size == 1)
+            {
+                party.Peers[0].Send(15, new byte[4]); party.All();
+                party.Peers[0].Send(16, Coop.Selection(3,0)); party.ReadEntry(party.All());
+            }
+            else party.Enter(3, 0);
+            party.Load();
+            var leader = party.Peers[0];
+            var map = party.Map;
+            var offsets = Enumerable.Range(0, map[18]).Select(i => 19 + i * 22)
+                .Where(i => map[i + 13] <= 1 && map[i + 14] == 0).Take(expected).ToArray();
+            var keys = offsets.Select(i => U16(map, i + 6)).ToArray();
+            var contribution = party.Peers.ToDictionary(p => p.Id, p => Convert.ToInt64(fixture.Query(
+                "SELECT contribution FROM guild_members WHERE character_id=$p0", p.Id)[0][0]));
+            leader.SendDeathBurst(offsets.Select(i => FormalDungeonTcpTests.Death(U16(map, i + 6), leader.Id, map[i + 12])));
+            GameSession[] members;
+            try
+            {
+                var owner = await frozen.Task.WaitAsync(timeout.Token);
+                if (batch) foreach (var peer in party.Peers)
+                {
+                    ReadVisuals(peer, keys, Stopwatch.GetTimestamp(), out int growth);
+                    That(growth == 0, "波尾前先发全部死亡，尚未发布经验");
+                }
+                members = owner.PartyDungeon?.Members.Select(m => m.Actor.Session).ToArray() ?? [owner];
+                That(members.Length == size, "原单人或双人实例");
+                That(members.All(m => m.Selected?.Guild is { Id: 71, Grade: 4 }), "进图前全员属于原公会");
+                fixture.Sql("UPDATE guild_members SET grade=3,contribution=contribution+10 WHERE guild_id=71 AND grade=4");
+                foreach (var member in members)
+                {
+                    var prior = member.Selected!;
+                    That(member.TryDeliverGuildManagement(prior.Id, new(GuildManagementNoticeKind.Progress, 71)) &&
+                        ReferenceEquals(member.Selected, prior), "波次冻结后进度刷新不替换角色");
+                    That(member.TryDeliverGuildManagement(prior.Id, new(GuildManagementNoticeKind.Refresh, 71)) &&
+                        member.Selected?.Guild?.Grade == 3 && member.Selected == prior with { Guild = member.Selected.Guild },
+                        "波次冻结后仅会籍投影变化");
+                }
+                if (batch) That(fixture.Query("SELECT count(*) FROM character_dungeon_growth_receipts") is [[0L]], "公会刷新完成后才放行成长提交");
+            }
+            finally { resume.TrySetResult(); }
+            foreach (var peer in party.Peers)
+            {
+                peer.SendBarrier();
+                int growth = 0, grades = 0, visuals = 0;
+                bool barrier = false;
+                for (int n = 0; n < 100; n++)
+                {
+                    var frame = peer.Read();
+                    if (frame is { Kind: 1, Opcode: 1347 }) { barrier = true; break; }
+                    if (frame is { Kind: 0, Opcode: 127 } && frame.Body is [3]) grades++;
+                    if (frame is { Kind: 0, Opcode: 37 }) growth++;
+                    if (frame is { Kind: 0, Opcode: 38 })
+                        That(!batch && growth == 0 && ++visuals == 1, "逐怪死亡先于经验，合批不重放死亡");
+                }
+                That(barrier && grades == 1 && members.Single(m => m.Selected?.Id == peer.Id).Selected?.Guild?.Grade == 3 &&
+                    fixture.Query("SELECT grade,contribution FROM guild_members WHERE character_id=$p0", peer.Id) is [[3L, long after]] && after == contribution[peer.Id] + 10,
+                    $"成长不回滚会籍，职位通知恰一次且屏障可达 size={size} batch={batch} grades={grades} barrier={barrier}");
+                That(growth == 1 && fixture.Query("""
+                    SELECT count(*),sum(amount),max(after_experience)-min(before_experience)
+                    FROM character_dungeon_growth_receipts WHERE character_id=$p0
+                    """, peer.Id) is [[long count, long amount, long delta]] && count == expected && amount > 0 && amount == delta && visuals == (batch ? 0 : 1),
+                    $"交错后每人一次经验且逐怪回执完整 size={size} batch={batch} growth={growth} visuals={visuals}");
+            }
+        }
 
         async Task<(double First, double Last)> MeasureAsync(bool coalesce)
         {
