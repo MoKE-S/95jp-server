@@ -145,6 +145,7 @@ internal static class SoloPartyTests
             ushort id = leader.Selected!.Id;
             That(!parties.Invite(leader, sessions[1], 1, blocked: true).Accepted, "交互占用不能邀请");
             CrossInvites(parties, leader, sessions[1], sessions[2]).GetAwaiter().GetResult();
+            MemberApplications(parties, sessions);
             var refused = parties.Invite(leader, sessions[1], 1);
             That(refused.Accepted && parties.Respond(sessions[1], id, 2, false).Notices.Single().Kind == PartyNoticeKind.Refused &&
                 !parties.HasMultipleMembers(leader), "拒绝邀请不创建队伍");
@@ -174,6 +175,56 @@ internal static class SoloPartyTests
             That(parties.Snapshot().Length == 0 && memory.Count == 0, "成员全部离开释放共享队伍与邀请索引");
         }
         finally { TestFiles.DeleteDirectory(root, true); }
+    }
+
+    static void MemberApplications(PartyService parties, GameSession[] sessions)
+    {
+        var leader = sessions[0]; var member = sessions[1]; var guest = sessions[2];
+        var d = sessions[3]; var e = sessions[4];
+        ushort aid = leader.Selected!.Id, cid = guest.Selected!.Id;
+        void Form() => That(parties.Invite(leader, member, 1).Accepted && parties.Respond(member, aid, 2, true).Accepted,
+            "普通申请夹具建立双人队");
+        void Reset() { foreach (var s in sessions) parties.Detach(s); }
+        PartyResult[] Race(Func<PartyResult> first, Func<PartyResult> second)
+        {
+            using var barrier = new Barrier(2);
+            var tasks = new[] { first, second }.Select(run => Task.Run(() =>
+            {
+                if (!barrier.SignalAndWait(TimeSpan.FromSeconds(5))) throw new TimeoutException("审批屏障超时");
+                return run();
+            })).ToArray();
+            return Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+        }
+        Form();
+        var request = parties.Invite(guest, member, 3).Notices.Single();
+        That(request.Guard!() && !parties.Respond(leader, cid, 1, true).Accepted &&
+            parties.Respond(member, cid, 2, false).Notices.Single().Kind == PartyNoticeKind.Refused && !request.Guard!(),
+            "队长不能代收，普通队员拒绝后原请求退休");
+        var pending = parties.Invite(guest, member, 3).Notices.Single();
+        That(parties.Invite(d, leader, 4).Accepted && parties.Respond(leader, d.Selected!.Id, 1, true).Accepted &&
+            pending.Guard!() && parties.Invite(guest, member, 3) is { Accepted: true, Notices.Length: 0 },
+            "未满员时名册增员不吞普通队员待批申请");
+        That(parties.Invite(e, leader, 5).Accepted, "队长同时收到另一名申请者");
+        var last = Race(() => parties.Respond(member, cid, 2, true), () => parties.Respond(leader, e.Selected!.Id, 1, true));
+        var full = parties.Current(leader)!;
+        That(last.Count(x => x.Accepted) == 1 && full.Members.Length == 4 && full.Leader == 0 && !pending.Guard!() &&
+            parties.Invite(last[0].Accepted ? e : guest, member, 6).Error == 4, "并发争最后一席只入一人，满员后新申请报4");
+        Reset(); Form();
+        That(parties.Invite(guest, leader, 1).Accepted && parties.Invite(guest, member, 2).Accepted, "同一申请人可分别向队长和队员申请");
+        var both = Race(() => parties.Respond(member, cid, 2, true), () => parties.Respond(leader, cid, 1, true));
+        That(both.Count(x => x.Notices.Length != 0) == 1 && parties.Current(guest) is { Members.Length: 3, Leader: 0 } joined &&
+            joined.Members.Count(m => m.Actor.Character.Id == cid) == 1, "同人并发审批仅一次变更名册");
+        Reset(); Form();
+        var stale = parties.Invite(guest, member, 3).Notices.Single();
+        That(parties.Leave(member).Accepted && !stale.Guard!(), "审批人退队时原申请失效");
+        Form();
+        That(!parties.Respond(member, cid, 2, true).Accepted && parties.Current(guest) is null, "重返原队不接续旧申请");
+        var next = parties.Invite(guest, member, 4).Notices.Single();
+        var leave = Race(() => parties.Respond(member, cid, 2, true), () => parties.Leave(member));
+        That(leave[1].Accepted && !next.Guard!() && parties.Current(member) is null &&
+            (leave[0].Accepted ? ReferenceEquals(parties.Current(guest), parties.Current(leader)) : parties.Current(guest) is null),
+            "审批与退队按提交顺序生效，无幽灵成员");
+        Reset();
     }
 
     static async Task CrossInvites(PartyService parties, GameSession a, GameSession b, GameSession c)

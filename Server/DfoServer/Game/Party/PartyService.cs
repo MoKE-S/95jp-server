@@ -89,16 +89,17 @@ internal sealed partial class PartyService
                 if (!value.Members.Any(row => row.Actor == member.Actor) || previous.PreyBattleId != value.PreyBattleId)
                     member.Actor.Session.InvalidateNativeScenePublication();
         parties.Set(value.Id, value);
-        // 只淘汰不再能兑现的请求；未满时保留队长与散人之间的其他邀请、申请。
+        // 申请人和受邀者必须仍是散人；主动邀请要求队长，申请则由被点名的在队成员审批。
         if (invitations.Count != 0)
         {
             var captain = value.Members.Single(m => m.Slot == value.Leader);
-            bool Conflict(PartyMember member, bool mustBeSolo) => value.Members.Any(m =>
+            bool Conflict(PartyMember member, bool mustBeSolo, bool mustLead = false) => value.Members.Any(m =>
                 ReferenceEquals(m.Actor.Session, member.Actor.Session) && m.Actor.Epoch == member.Actor.Epoch &&
-                (mustBeSolo || m.Slot != value.Leader || value.Members.Length >= value.Settings.Capacity));
+                (mustBeSolo || mustLead && m.Slot != value.Leader || value.Members.Length >= value.Settings.Capacity));
             foreach (var invite in invitations.SnapshotValues())
             {
-                if (Conflict(invite.Source, invite.Application) || Conflict(invite.Target, !invite.Application)) Retire(invite);
+                if (Conflict(invite.Source, invite.Application, mustLead: !invite.Application) ||
+                    Conflict(invite.Target, !invite.Application)) Retire(invite);
                 else invite.BindFirstParty(captain);
             }
         }
@@ -382,8 +383,7 @@ internal sealed partial class PartyService
                     return pa.Id == pb.Id ? new(0, []) : Reject(18);
                 if (pa is not null && pa.Members.Length >= pa.Settings.Capacity ||
                     pb is not null && pb.Members.Length >= pb.Settings.Capacity) return Reject(4);
-                if (pa is not null && pa.Leader != pa.Members.Single(m => ReferenceEquals(m.Actor.Session, source)).Slot ||
-                    pb is not null && pb.Leader != pb.Members.Single(m => ReferenceEquals(m.Actor.Session, target)).Slot) return Reject(4);
+                if (pa is not null && pa.Leader != pa.Members.Single(m => ReferenceEquals(m.Actor.Session, source)).Slot) return Reject(4);
                 if (invitations.TryGetValue((a.Actor.Character.Id, b.Actor.Character.Id), out var existing))
                     return existing.Matches(a, b, peer) ? new PartyResult(0, []) : Reject(4);
                 var invite = new Invitation(a, b, peer, now.AddSeconds(30), pa is not null ? source : pb is not null ? target : null);
@@ -423,13 +423,14 @@ internal sealed partial class PartyService
                 var pa = Find(a); var pb = Find(b);
                 if (pa is not null && pb is not null)
                     return pa.Id == pb.Id ? new(0, []) : Reject(18);
+                if (invite.Application != (pb is not null)) return Reject();
                 var party = pa ?? pb;
                 if (party is not null && party.Members.Any(m => m.Actor.Session.Phase != SessionPhase.Town)) return Reject(4);
                 if (party is not null && party.Members.Length >= party.Settings.Capacity) return Reject(4);
                 if (party is not null)
                 {
-                    var leader = party.Members.Single(m => m.Slot == party.Leader);
-                    if (!ReferenceEquals(leader.Actor.Session, pa is null ? target : a.Actor.Session)) return Reject(4);
+                    if (!invite.Application && !party.Members.Any(m => m.Slot == party.Leader &&
+                        ReferenceEquals(m.Actor.Session, a.Actor.Session))) return Reject(4);
                     var newcomer = pa is null ? a : b;
                     newcomer.Actor.Session.AdvancePartyMembership();
                     byte slot = Enumerable.Range(0, 4).Select(i => (byte)i).First(i => party.Members.All(m => m.Slot != i));

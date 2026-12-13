@@ -74,6 +74,7 @@ internal static partial class UpgradeChronicleTcpTests
             That(Snapshot() == before, "重放旧目标请求不能消费剩余书或复制产物");
         }
         // 补第二把原武器和材料，晚期SQL失败必须整单恢复，不能发虚假成功。
+        await BoosterSelectionTcpTests.WaitForInitialDisconnectAsync(fixture, actor.Id);
         using (var owner = new AccountOwners().Acquire(fixture.Options.DevelopmentAccount, () => { }))
         {
             actor = repository.LoadCharacter(owner, actor.Slot);
@@ -86,7 +87,7 @@ internal static partial class UpgradeChronicleTcpTests
         fixture.Sql("CREATE TRIGGER victory_abort AFTER INSERT ON inventory_audit_log BEGIN SELECT RAISE(ABORT,'victory late rollback'); END");
         using (var peer = Open(fixture))
         {
-            peer.Select(actor.Slot);
+            peer.Select(actor.Slot); peer.Barrier();
             string before = Snapshot();
             Send(peer, 2);
             peer.Closed();
@@ -180,7 +181,7 @@ internal static partial class UpgradeChronicleTcpTests
         fixture.Sql("CREATE TRIGGER level_energy_abort AFTER INSERT ON inventory_audit_log BEGIN SELECT RAISE(ABORT,'level energy rollback'); END");
         using (var peer = Open(fixture))
         {
-            peer.Select(actor.Slot);
+            peer.Select(actor.Slot); peer.Barrier();
             Send(peer, 3311);
             peer.Closed();
         }

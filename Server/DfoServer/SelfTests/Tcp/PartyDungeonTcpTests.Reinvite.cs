@@ -10,6 +10,38 @@ internal static partial class PartyDungeonTcpTests
     {
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "party-reinvite"), resources: resources);
         await fixture.StartAsync();
+        using (var group = new Coop(fixture, resources, "apply4b", new(38, 2, 1085, 249), [3145], 95, 3))
+        {
+            var peers = group.Peers;
+            var leader = peers[0]; var member = peers[1]; var guest = peers[2];
+            byte[] Request(ushort id) => Build(w => { w.Write(id); w.Write(new byte[11]); });
+            byte[] Reply(ushort id) => Build(w => { w.Write(id); w.Write(new byte[5]); });
+            leader.Send(10, Request(member.Id));
+            group.All();
+            member.Send(11, Reply(leader.Id));
+            var formed = group.All(member);
+            ushort id = U16(OwnRosters(formed[0]).Single().Body, 4);
+            foreach (bool accept in new[] { false, true })
+            {
+                guest.Send(10, Request(member.Id));
+                var pending = group.All(guest);
+                That(pending[2].Any(p => p is { Kind: 1, Opcode: 10, Body: [1] }) &&
+                    pending[0].All(p => p is not { Kind: 0, Opcode: 7 }) &&
+                    pending[1].Count(p => p is { Kind: 0, Opcode: 7, Body.Length: 17 } && U16(p.Body) == guest.Id) == 1,
+                    "散人申请只发给指定普通队员，不转给队长");
+                member.Send(11, accept ? Reply(guest.Id) : [..Reply(guest.Id), 0x85, 0]);
+                var rows = group.All(member);
+                if (!accept)
+                {
+                    That(rows[2].Any(p => p is { Kind: 1, Opcode: 11, Body: [0, 133, 0, 0] }) &&
+                        rows.All(p => !OwnRosters(p).Any()), "普通队员拒绝只通知申请人，不改名册");
+                    continue;
+                }
+                That(rows[1].Any(p => p is { Kind: 1, Opcode: 11, Body.Length: 4 } && p.Body[0] == 1 && U16(p.Body, 1) == guest.Id) &&
+                    rows[2].Any(p => p is { Kind: 0, Opcode: 8 } && U16(p.Body) == member.Id), "同意回执保留实际审批人");
+                foreach (var received in rows) CheckRoster(OwnRosters(received).Single().Body, id, peers.Select(p => p.Id).ToArray(), false);
+            }
+        }
         int associated = 0;
         foreach (ushort exit in new ushort[] { 42, 13 })
         {

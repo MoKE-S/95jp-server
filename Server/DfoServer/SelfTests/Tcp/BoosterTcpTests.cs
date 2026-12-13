@@ -911,7 +911,7 @@ internal static class BoosterTcpTests
             fixture.Snapshot("SELECT * FROM sqlite_sequence ORDER BY name");
     }
 
-    static void ExpectCollectionUpdate(TcpPeer peer, DfoServer.Infrastructure.ItemResources items, Character before, Character after)
+    internal static void ExpectCollectionUpdate(TcpPeer peer, DfoServer.Infrastructure.ItemResources items, Character before, Character after)
     {
         if (!before.Inventory.EpicCollection.SetEquals(after.Inventory.EpicCollection) &&
             items.EpicCollection is { } epic)
