@@ -52,7 +52,7 @@ internal sealed partial class AntonRaidBattle
 
     bool CanConfirmMovieLocked(RaidActor actor, AntonRaidBattleView view) => HasAntonRewards
         ? CanConfirmAntonMovie(actor, view) : Kind == RaidKind.Fiendwar ? CanConfirmFiendwarMovie(actor, view)
-        : Kind == RaidKind.Prey ? CanConfirmPreyMovie(actor, view) : CanConfirmLukeMovie(actor, view);
+        : Kind == RaidKind.Prey ? CanConfirmPreyMovie(actor, view, allowFirstPhaseSkip: true) : CanConfirmLukeMovie(actor, view);
 
     // 调用方持本人owner；锁内只提交电影事实及ACK入队，不发布、不等待网络或SQL。
     internal RaidMovieConfirmation? ConfirmMovie(RaidActor actor, AntonRaidBattleView expected, Guid movieEvent,

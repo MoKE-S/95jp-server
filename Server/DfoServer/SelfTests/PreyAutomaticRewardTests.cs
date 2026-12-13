@@ -16,6 +16,8 @@ using DfoServer.GameWorld.Raids;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Persistence;
 using DfoServer.Network;
+using DfoServer.Network.Handlers;
+using DfoServer.Infrastructure;
 using DfoServer.Network.Projection;
 using DfoServer.Network.Protocol;
 using DfoServer.Testing;
@@ -83,6 +85,7 @@ internal static class PreyAutomaticRewardTests
             That(started.Receipt is not null && started.Error == 0, "自动奖励夹具按原资源门票真实开战：" + started.Reason);
             var party = raids.Find(actors[0])!;
             var battle = sessions[0].CurrentRaidBattle(actors[0])!;
+            That(sessions[0].RaidMovieSnapshot() is null, "准备期没有普通一阶段成功演出");
             That(battle.HasPreyTeamAutomaticRewards && battle.LukeRejoinWindow > TimeSpan.Zero,
                 "普通TeamSource实例有自动交付义务及原PVF重返窗口");
             That(battle.ExpireLukeTimer(battle.Instance, new(9000, 0), battle.View.TimerGenerations[new(9000, 0)]) is not null,
@@ -116,6 +119,10 @@ internal static class PreyAutomaticRewardTests
                     eligibility.Offers.Select(offer => offer.Kind).SequenceEqual(new byte[] { 1, 0 }) && eligibility.Offers.All(offer => offer.Card == 0)),
                 "真实SQLite冻结每人原TeamSource两类Card0产物，原Run退出后才开放Reward");
             string frozen = JsonSerializer.Serialize(committed);
+            string assets = ClientSettingsSnapshots.Capture(path, true);
+            await FirstMovieAsync(actors[1], battle, root, finishFirst: true);
+            await FirstMovieAsync(actors[0], battle, root, finishFirst: false);
+            That(ClientSettingsSnapshots.Capture(path, true) == assets, "ESC确认不修改库存、收据或阶段资格");
 
             var first = sessions[0].ClaimRaidReward(1, 0, repository, itemResources.Items,
                 itemResources.GoldLimits, itemResources.EpicPieces, clock.GetUtcNow());
@@ -230,6 +237,53 @@ internal static class PreyAutomaticRewardTests
     }
 
     // 复用上方已加载目录，不再启动Runtime；明确区分真实SQL/发送泵故障与TCP、实机验收。
+    static async Task FirstMovieAsync(RaidActor actor, AntonRaidBattle battle, string root, bool finishFirst)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stream = new MemoryStream();
+        using var log = new ServerLog(root);
+        var frames = new List<(byte Kind, ushort Opcode, byte[] Body)>();
+        await using var sender = new GameConnectionSender(actor.Owner, stream, stop, 0,
+            (kind, opcode, _, body, _) => frames.Add((kind, opcode, body.ToArray())));
+        var context = new GameConnectionContext(new(1, IPAddress.Loopback, stream, stop), actor.Owner, actor.Session, sender);
+        var commands = new GameCommandRegistry();
+        new RaidCombatHandler(null!, null!, null!, null!, null!, log).Register(commands);
+        commands.Seal();
+        var view = battle.View;
+        var identity = RaidCombatDisplayIdentity.Capture(actor, view);
+        Task<CommandResult> Send(byte value) => commands.DispatchAsync(context, new Packet(1, 659, [value]));
+        await Send(0);
+        context.RaidDisplay = identity with { Instance = Guid.NewGuid() };
+        await Send(0);
+        context.RaidDisplay = identity with { Phase = 1 };
+        await Send(0);
+        await sender.DrainAsync();
+        That(frames.Count == 0 && battle.CaptureMovie(actor with { Epoch = actor.Epoch - 1 }) is null,
+            "未写演出、错实例、错阶段、旧选角均不允许跳过");
+        context.RaidDisplay = null;
+        RaidCombatProjection.Notice(context, view, actor);
+        await sender.DrainAsync();
+        That(context.RaidDisplay == identity && frames.Any(f => f.Opcode == 601), "真实601/587安装普通首阶段成功演出");
+        frames.Clear();
+        That(await Send(2) == CommandResult.Unhandled, "非法659值不确认");
+        if (finishFirst)
+        {
+            await Send(1);
+            await Send(0);
+            await sender.DrainAsync();
+            That(frames is [{ Kind: 1, Opcode: 659, Body: [1] }, { Kind: 1, Opcode: 659, Body: [1] }] &&
+                battle.IsCurrent(view) && !battle.PreyMovieCardsReady(actor, view), "自然结束后迟到ESC只确认，不重发599或开牌");
+            return;
+        }
+        await Send(0);
+        await Send(0);
+        await Send(1);
+        await sender.DrainAsync();
+        That(frames is [{ Kind: 1, Opcode: 659, Body: [1] }, { Kind: 0, Opcode: 599, Body.Length: 0 },
+            { Kind: 1, Opcode: 659, Body: [1] }, { Kind: 1, Opcode: 659, Body: [1] }] &&
+            battle.IsCurrent(view) && !battle.PreyMovieCardsReady(actor, view), "首阶段ESC仅回一次空正文599，重复和完成仅ACK，不推进阶段或开牌");
+    }
+
     static async Task GuideAutomaticAsync(string root, TcpTestResources resources, RaidDefinition definition)
     {
         int before = Count;

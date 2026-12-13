@@ -384,6 +384,7 @@ internal sealed partial class AntonRaidBattle
             return;
         }
         current = candidate with { Revision = before.Revision + 1 };
+        CapturePreyBoardingCutoffLocked(before);
         if (Kind == RaidKind.Fiendwar) ReconcileFiendwarPendingLocked();
         ScheduleLukeClockLocked();
     }

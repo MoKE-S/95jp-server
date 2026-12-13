@@ -17,6 +17,7 @@ internal static class PreyTeamLandingTests
         var script = source with { Phases = source.Phases.SetItem(0, first) };
         var battle = new AntonRaidBattle(script, kind: RaidKind.Prey, preyRandom: new Random(7), preyGuide: false);
         That(battle.CapturePreyLandingArrival(battle.View) is null, "普雷准备期不签发到达候选");
+        long early = battle.NextPreyBoardingOrder();
         Expire(new(9000, 0));
         var view = battle.View;
         var firstLanding = battle.CapturePreyLanding(view, 4);
@@ -25,10 +26,17 @@ internal static class PreyTeamLandingTests
                 row.Id == firstLanding.Dungeon && row.Declarations.Any(field => field.Tag == "[type]" && field.Values is [{ Text: "sanctuary" }])) &&
             battle.CapturePreyLanding(view, 5) is null && battle.CapturePreyLanding(view, 3) is null,
             "当前到达圣地只安排左侧，中央及防御侧不授权");
+        long late = battle.NextPreyBoardingOrder();
+        That(battle.WasOnBoard(firstLanding!.Arrival, early) && !battle.WasOnBoard(firstLanding.Arrival, late),
+            "即使首站尚未广播，只允许到站提交前已经走入侧区的成员");
         Expire(new(9001, 0));
+        That(!battle.WasOnBoard(firstLanding.Arrival, late), "船体更新不重开首站登船窗口");
         That(battle.IsPreyLandingCurrent(firstLanding!) && battle.CapturePreyLanding(view, 4) == firstLanding,
             "无关船体HP更新不使同次到达身份失效");
         Expire(new(1, 1000));
+        var second = battle.CapturePreyLandingArrival(battle.View)!;
+        That(!battle.WasOnBoard(firstLanding.Arrival, early) && battle.WasOnBoard(second, late) &&
+            !battle.WasOnBoard(second, battle.NextPreyBoardingOrder()), "迟到者仅等到下一站，旧代或新迟到者均不能补降");
         That(!battle.IsPreyLandingCurrent(firstLanding!) && battle.CapturePreyLanding(view, 4) is null,
             "离站后旧generation及from候选均不能用于入图");
         That(battle.AllowsPreyTeamEntry(10), "初始阻击不等待魔塔计时即可从右侧进入");

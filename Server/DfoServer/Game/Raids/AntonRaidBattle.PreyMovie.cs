@@ -16,9 +16,10 @@ internal sealed partial class AntonRaidBattle
             settlement.Members.Where(member => member.Present).All(member =>
                 lukeMovieCompleted.Contains((current.Phase, member.Character)) || lukeMovieDeparted.Contains((current.Phase, member.Character))));
 
-    internal bool CanConfirmPreyMovie(RaidActor actor, AntonRaidBattleView view)
+    internal bool CanConfirmPreyMovie(RaidActor actor, AntonRaidBattleView view, bool allowFirstPhaseSkip = false)
     {
-        lock (gate) return HasPreyMovieBarrierLocked() && actor.IsCurrent && members.ContainsKey(actor) &&
+        lock (gate) return (HasPreyMovieBarrierLocked() || allowFirstPhaseSkip && HasPreyTeamAutomaticRewards &&
+            current.Phase == 0 && lukePhaseCommits.ContainsKey(0)) && actor.IsCurrent && members.ContainsKey(actor) &&
             ReferenceEquals(current, view) && view.State == AntonRaidBattleState.Reward &&
             !view.ClockFaulted && !view.PhaseExpired && lukeSettlements.TryGetValue(view.Phase, out var settlement) &&
             settlement.Members.Any(member => member.Character == actor.Character && member.Present) &&

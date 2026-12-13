@@ -7,6 +7,8 @@ using DfoServer.GameWorld.Raids;
 using DfoServer.GameWorld.Towns;
 using DfoServer.Network;
 using DfoServer.Network.Builders;
+using DfoServer.Network.Projection;
+using DfoServer.Network.Protocol;
 using DfoServer.Persistence;
 using DfoServer.Testing;
 using Microsoft.Data.Sqlite;
@@ -119,10 +121,16 @@ internal static class PreyTeamPhaseReturnTests
     {
         int before = Count;
         var completedQuests = new HashSet<int> { 8935 };
-        Prepare(battle);
-        // 将已提交的回甲板通知留到阶段屏障内处理，覆盖先后退出的四名成员。
         var crew = actors.Skip(1).Take(4).ToArray();
-        foreach (var actor in crew) { Move(actor, 3); Move(actor, 4); Update(actor); }
+        foreach (var actor in crew) Move(actor, 3);
+        foreach (var actor in crew.Take(2)) { Move(actor, 4); Update(actor); }
+        Prepare(battle);
+        LateBoardingAsync().GetAwaiter().GetResult();
+        int extended = BoardingAcrossArrivalAsync(3).GetAwaiter().GetResult();
+        int formed = BoardingAcrossArrivalAsync(2).GetAwaiter().GetResult();
+        That(extended == 1 && formed == 1, $"准时并队跨到站只派发一次：双人增员 calls={extended}，单人首次成队 calls={formed}");
+        // 将已提交的回甲板通知留到阶段屏障内处理，覆盖先后退出的四名成员。
+        foreach (var actor in crew) { Move(actor, 4); Update(actor); }
         var original = parties.Current(crew[0].Session)!;
         That(original is { Members.Length: 4, PreyBoardingArea: 4 }, "首阶段四人共用真实左侧队伍");
         foreach (var actor in crew) Move(actor, 3);
@@ -233,6 +241,148 @@ internal static class PreyTeamPhaseReturnTests
 
         PartyNotice[] Update(RaidActor actor, PartyMember? returning = null) =>
             parties.UpdatePreyBoardingAsync(actor.Session, returning: returning).GetAwaiter().GetResult();
+
+        async Task LateBoardingAsync()
+        {
+            var first = parties.Current(crew[0].Session)!;
+            var station = battle.View;
+            That(first is { Members.Length: 2 } && battle.CapturePreyLanding(station, 4)?.Arrival.FromArea == 301,
+                "首站换代时原两人已在左侧成队");
+            Move(crew[2], 4);
+            Update(crew[2]);
+            That(ReferenceEquals(parties.Current(crew[0].Session), first) && parties.Current(crew[2].Session) is null,
+                "换代后广播前的迟到者不能挤入原队");
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            using var stream = new MemoryStream();
+            await using var sender = new GameConnectionSender(crew[0].Owner, stream, stop, 0, (_, _, _, _, _) => { });
+            var context = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, stream, stop), crew[0].Owner, crew[0].Session, sender);
+            var landed = new List<PartySnapshot>();
+            Task<PreyLandingDispatch> Land(AntonRaidBattleView view, RaidActor actor)
+            {
+                var party = parties.Current(actor.Session)!;
+                var members = party.Members.Select(m => crew.Single(a => a.Session == m.Actor.Session)).ToArray();
+                var landing = battle.CapturePreyLanding(view, 4)!;
+                var run = Guid.NewGuid();
+                using var reservation = battle.ReserveDungeon(new(battle.Instance, 0, 0, RaidKind.Prey)
+                    { PreyGuide = false, PreyPartyId = party.Id }, (uint)landing.Dungeon,
+                    members.Select(a => (a, new DungeonRunIdentity(a.Character, 0, 1, run, 1))).ToArray(), landing: landing);
+                reservation!.Install();
+                foreach (var a in members) battle.ReleaseDungeon(a, run);
+                landed.Add(party);
+                return Task.FromResult(PreyLandingDispatch.Done);
+            }
+            await using var projection = new PreyBoardingProjection(context, Land);
+            await first.Commands.WaitAsync(stop.Token);
+            try
+            {
+                projection.Notice(station, crew[0]);
+                That(!projection.Completion.IsCompleted, "首站已签发，原队门禁尚未放行");
+                Move(crew[3], 4);
+                await parties.UpdatePreyBoardingAsync(crew[3].Session, stop.Token);
+                That(ReferenceEquals(parties.Current(crew[0].Session), first) &&
+                    parties.Current(crew[2].Session) is { Members.Length: 2 } late && late.Id != first.Id,
+                    "门禁前迟到者只和迟到同伴成队，不换原队快照");
+            }
+            finally { first.Commands.Release(); }
+            await projection.Completion.WaitAsync(stop.Token);
+            using var otherStream = new MemoryStream();
+            await using var otherSender = new GameConnectionSender(crew[2].Owner, otherStream, stop, 0, (_, _, _, _, _) => { });
+            var other = new GameConnectionContext(new(2, System.Net.IPAddress.Loopback, otherStream, stop), crew[2].Owner, crew[2].Session, otherSender);
+            await using var delayed = new PreyBoardingProjection(other, Land);
+            delayed.Notice(station, crew[2]);
+            await delayed.Completion.WaitAsync(stop.Token);
+            That(landed.Count == 1 && ReferenceEquals(landed[0], first) && crew.Skip(2).All(a => a.Session.Selected!.Position.Area == 4 &&
+                !battle.WasOnBoard(battle.CapturePreyLandingArrival(station)!, a.Session.PreyBoardingOrder)),
+                "原双人队仅降落一次，迟到两人留在左侧");
+            var timer = new RaidTimer(1, 1000);
+            battle.ExpireLukeTimer(battle.Instance, timer, battle.View.TimerGenerations[timer]);
+            var next = battle.CapturePreyLandingArrival(battle.View)!;
+            That(next.FromArea == 302 && crew.Skip(2).All(a => battle.WasOnBoard(next, a.Session.PreyBoardingOrder)),
+                "下一站按新代次接纳迟到者，不必走回甲板");
+            for (int step = 0; step < 3 && battle.CapturePreyLanding(battle.View, 4) is null; step++)
+                battle.ExpireLukeTimer(battle.Instance, timer, battle.View.TimerGenerations[timer]);
+            delayed.Notice(battle.View, crew[2]);
+            await delayed.Completion.WaitAsync(stop.Token);
+            That(landed.Count == 2 && ReferenceEquals(landed[1], parties.Current(crew[2].Session)),
+                "下一处可降落左侧据点由迟到两人按原先后顺序安装Run");
+            foreach (var a in crew) { Move(a, 3); Update(a); }
+        }
+
+        async Task<int> BoardingAcrossArrivalAsync(int count)
+        {
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var group = crew.Take(count).ToArray();
+            var leader = group[0];
+            var joining = group[^1];
+            foreach (var a in group[..^1]) { Move(a, 4); Update(a); }
+            var original = parties.Current(leader.Session);
+            That(count == 3 ? original is { Members.Length: 2 } : original is null, "增员前为双人队或单人待机");
+            using var firstStream = new MemoryStream();
+            using var lastStream = new MemoryStream();
+            await using var firstSender = new GameConnectionSender(leader.Owner, firstStream, stop, 0, (_, _, _, _, _) => { });
+            await using var lastSender = new GameConnectionSender(joining.Owner, lastStream, stop, 0, (_, _, _, _, _) => { });
+            var first = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, firstStream, stop), leader.Owner, leader.Session, firstSender);
+            var last = new GameConnectionContext(new(2, System.Net.IPAddress.Loopback, lastStream, stop), joining.Owner, joining.Session, lastSender);
+            int calls = 0, installed = 0;
+            Task<PreyLandingDispatch> Land(AntonRaidBattleView view, RaidActor actor)
+            {
+                Interlocked.Increment(ref calls);
+                var party = parties.Current(actor.Session)!;
+                var landing = battle.CapturePreyLanding(view, 4)!;
+                if (actor != leader || first.DispatchGates?.Holds(first, party.Commands) != true ||
+                    group.Any(a => a.Session.CommandGate.CurrentCount != 0) ||
+                    !party.Members.Select(m => m.Actor.Session).SequenceEqual(group.Select(a => a.Session))) return Task.FromResult(PreyLandingDispatch.Done);
+                var run = Guid.NewGuid();
+                using var reservation = battle.ReserveDungeon(new(battle.Instance, 0, 0, RaidKind.Prey)
+                    { PreyGuide = false, PreyPartyId = party.Id }, (uint)landing.Dungeon,
+                    group.Select(a => (a, new DungeonRunIdentity(a.Character, 0, 1, run, 1))).ToArray(), landing: landing);
+                reservation!.Install();
+                installed++;
+                foreach (var a in group) battle.ReleaseDungeon(a, run);
+                return Task.FromResult(PreyLandingDispatch.Done);
+            }
+            await using var captain = new PreyBoardingProjection(first, Land);
+            await using var solo = new PreyBoardingProjection(last, Land);
+            // 已有队等原队门禁，首次成队等实例并队门禁；两份降落请求都等位置命令退出。
+            var mergeGate = original?.Commands ?? battle.PreyBoardingCommands;
+            await first.CommandGate.WaitAsync(stop.Token);
+            await last.CommandGate.WaitAsync(stop.Token);
+            try
+            {
+                await mergeGate.WaitAsync(stop.Token);
+                Task<PartyNotice[]> merge;
+                try
+                {
+                    Move(joining, 4);
+                    merge = parties.UpdatePreyBoardingAsync(joining.Session, stop.Token);
+                    That(!merge.IsCompleted, "位置已提交，准时并队尚未安装名册");
+                    var timer = new RaidTimer(1, 1000);
+                    for (int step = 0; step < 4; step++)
+                    {
+                        battle.ExpireLukeTimer(battle.Instance, timer, battle.View.TimerGenerations[timer]);
+                        if (battle.CapturePreyLanding(battle.View, 4) is not null) break;
+                    }
+                    var station = battle.View;
+                    var arrival = battle.CapturePreyLandingArrival(station)!;
+                    That(group.All(a => battle.WasOnBoard(arrival, a.Session.PreyBoardingOrder)), "换代时全员均已准时落位");
+                    captain.Notice(station, leader);
+                    solo.Notice(station, joining);
+                    That(!captain.Completion.IsCompleted && !solo.Completion.IsCompleted, "原队长及原单人都已签发请求");
+                }
+                finally { mergeGate.Release(); }
+                await merge.WaitAsync(stop.Token);
+                That(parties.Current(leader.Session)?.Members.Length == count, "降落取得连接门禁前合并名册已生效");
+            }
+            finally { last.CommandGate.Release(); first.CommandGate.Release(); }
+            await Task.WhenAll(captain.Completion, solo.Completion).WaitAsync(stop.Token);
+            captain.Notice(battle.View, leader);
+            solo.Notice(battle.View, joining);
+            await Task.WhenAll(captain.Completion, solo.Completion).WaitAsync(stop.Token);
+            Console.WriteLine($"Prey boarding across arrival: members={count} calls={calls} installed={installed}");
+            That(calls == installed, "只有实际队长持当前队伍和全员门禁安装Run");
+            foreach (var a in group) { Move(a, 3); Update(a); }
+            return calls;
+        }
 
         async Task SlowRemovalAsync()
         {

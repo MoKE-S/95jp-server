@@ -43,13 +43,17 @@ internal sealed partial class PartyService
             {
                 stop.ThrowIfCancellationRequested();
                 if (!member.IsCurrent() || session.CapturePreyBoarding() != boarding) return notices.ToArray();
+                // 先取候选再读到站上界，不能把扫描期间刚入侧的迟到者并入待降落队伍。
+                var candidates = PreyBoardingWaiters(boarding);
+                long cutoff = boarding.Battle.PreyPartyCutoff(boarding.Area);
+                var waiting = cutoff == 0 ? candidates : candidates.Where(row =>
+                    (row.State.Order <= cutoff) == (boarding.Order <= cutoff)).ToArray();
                 PartySnapshot? target;
                 lock (gate)
                 {
                     if (Find(member) is not null) return notices.ToArray();
-                    target = FindPreyBoardingParty(boarding);
+                    target = FindPreyBoardingParty(boarding, cutoff);
                 }
-                var waiting = PreyBoardingWaiters(boarding);
                 if (waiting.Length < (target is null ? 2 : 1)) return notices.ToArray();
                 var additions = waiting.Take(target is null ? 4 : 4 - target.Members.Length).ToArray();
                 if (target is not null) await target.Commands.WaitAsync(stop);
@@ -69,7 +73,7 @@ internal sealed partial class PartyService
                             PartySnapshot party;
                             if (target is null)
                             {
-                                if (FindPreyBoardingParty(boarding) is not null) return null;
+                                if (FindPreyBoardingParty(boarding, cutoff) is not null) return null;
                                 if (AllocateId() == ushort.MaxValue) return [];
                                 party = new PartySnapshot(nextId, all.Select((current, slot) =>
                                     current with { Slot = checked((byte)slot) }).ToArray(), 0, ++revision)
@@ -81,7 +85,7 @@ internal sealed partial class PartyService
                             }
                             else
                             {
-                                if (!IsCurrent(target) || !PreyBoardingPartyReady(target, boarding)) return null;
+                                if (!IsCurrent(target) || !PreyBoardingPartyReady(target, boarding, cutoff)) return null;
                                 party = target with { Members = all.Select((current, slot) =>
                                     current with { Slot = checked((byte)slot) }).ToArray(), Revision = ++revision };
                             }
@@ -124,12 +128,13 @@ internal sealed partial class PartyService
         return waiting.OrderBy(row => row.State.Order).ToArray();
     }
 
-    PartySnapshot? FindPreyBoardingParty(PreyBoardingState boarding) => parties.SnapshotValues()
-        .Where(party => PreyBoardingPartyReady(party, boarding)).OrderBy(party => party.PreyBoardingOrder).FirstOrDefault();
+    PartySnapshot? FindPreyBoardingParty(PreyBoardingState boarding, long cutoff) => parties.SnapshotValues()
+        .Where(party => PreyBoardingPartyReady(party, boarding, cutoff)).OrderBy(party => party.PreyBoardingOrder).FirstOrDefault();
 
-    static bool PreyBoardingPartyReady(PartySnapshot party, PreyBoardingState boarding) =>
+    static bool PreyBoardingPartyReady(PartySnapshot party, PreyBoardingState boarding, long cutoff) =>
         party.PreyBattleId == boarding.Battle.Instance && party.PreyBoardingArea == boarding.Area && party.Members.Length is >= 2 and < 4 &&
         party.Members.All(member => member.IsCurrent() && member.Identity.Channel == boarding.Actor.Channel &&
             member.Actor.Session.CanChangeTownParty && member.Actor.Session.PartyDungeon is null &&
+            (cutoff == 0 || (member.Actor.Session.PreyBoardingOrder <= cutoff) == (boarding.Order <= cutoff)) &&
             member.Actor.Session.Selected?.Position is { Town: 59 } position && position.Area == boarding.Area);
 }

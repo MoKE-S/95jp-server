@@ -8,7 +8,7 @@ namespace DfoServer.Game.Session;
 internal sealed partial class GameSession
 {
     long dungeonSelectionId;
-    public DungeonSelectionContext? CurrentDungeonSelection { get; private set; }
+    public DungeonSelectionContext? CurrentDungeonSelection { get => Volatile.Read(ref field); private set => Volatile.Write(ref field, value); }
 
     public ushort[] IncompleteHellQuestMemberSlots()
     {

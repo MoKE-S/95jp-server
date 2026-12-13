@@ -30,6 +30,37 @@ internal static partial class PreyTeamTcpTests
         Ack(Read(a, "select last sanctuary only"), 15, [1], "队长选中4997，不发送16");
         That(Read(b, "member selection").Any(row => row is { Kind: 0, Opcode: 27 }), "队员也在选图界面");
         Cross(fixture, c, towns, 4);
+        var invalid = (byte[])AntonTcpProbe.LiveSelect210.Clone();
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(invalid, 4997);
+        invalid[4] = 1;
+        b.Send(16, invalid);
+        Read(b, "non-leader failed entry");
+        c.Send(15, Build(writer => writer.Write(4997u)));
+        var busy = Read(c, "occupied sanctuary");
+        Ack(busy, 15, [0, 1, 0], "同一圣地已被另一支队伍选中，明确拒绝");
+        That(busy.All(row => row.Opcode is not (27 or 28 or 29)), "争抢者未进入选图或Run");
+        a.Send(16, invalid);
+        That(Read(a, "leader failed entry").Any(row => row is { Kind: 1, Opcode: 16, Body: [0, ..] }),
+            "队长入场参数被拒绝后释放原选择");
+        c.Send(15, Build(writer => writer.Write(4997u)));
+        Ack(Read(c, "released after rejected entry"), 15, [1], "队长16失败后另一队立即可选");
+        c.Send(132);
+        That(Read(c, "return solo selection").Any(row => row is { Kind: 0, Opcode: 24, Body: [59, 3, ..] }),
+            "单人132释放圣地并回甲板");
+        a.Send(15, Build(writer => writer.Write(4997u)));
+        Ack(Read(a, "reselect after solo cancellation"), 15, [1], "单人取消后原队再次选中");
+        a.Send(132);
+        foreach (var peer in new[] { a, b })
+            That(Read(peer, "release sanctuary").Any(row => row is { Kind: 0, Opcode: 24, Body: [59, 3, ..] }),
+                "取消选图后立即释放圣地并退出旧队");
+        Cross(fixture, a, towns, 4);
+        party = BoardingParty(Cross(fixture, b, towns, 4), 0, (0, a.Id), (1, b.Id));
+        int tower = resources.Script.Phases[0].Dungeons.First(row => row.Declarations.Any(field =>
+            field.Tag == "[type]" && field.Values is [{ Text: "magic tower" }])).Id;
+        a.Send(15, Build(writer => writer.Write(tower)));
+        Ack(Read(a, "other selection"), 15, [1], "改选魔塔保留无Run跨阶段自动返场场景");
+        Read(b, "other selection member");
+        Cross(fixture, c, towns, 4);
         AntonTcpProbe.Enter(c, catalog, 4997, new(), clear: true, leave: false, allowPhaseReward: true);
 
         var frames = peers.Select(_ => new List<WirePacket>()).ToArray();

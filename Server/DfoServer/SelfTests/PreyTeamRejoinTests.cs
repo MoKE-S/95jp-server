@@ -64,7 +64,7 @@ internal static class PreyTeamRejoinTests
             clock, preyTeamRewards: rewards);
         var leases = new List<AccountOwners.Lease>();
         var sessions = new List<GameSession>();
-        RaidActor Login(int index, bool create)
+        RaidActor Login(int index, bool create, bool formal = false)
         {
             var owner = owners.Acquire("prey-team-rejoin-" + index, static () => { });
             leases.Add(owner);
@@ -74,6 +74,7 @@ internal static class PreyTeamRejoinTests
                 var character = repository.Create(owner, new("PreyRej" + index, point, point)
                 {
                     Level = 95, AcceptedStoryLevel = 95, CompletedQuests = [8935],
+                    DungeonState = formal ? DfoServer.Game.Characters.CharacterDungeonState.NewOrdinary : null,
                     Inventory = InventoryRewardGrantService.CreateStarter(resources.Characters.Get(0))
                 });
                 var itemResources = resources.ItemResources;
@@ -134,6 +135,96 @@ internal static class PreyTeamRejoinTests
                 "缺图普通开团沿原666分派，使用内存传输及真实SQLite，不冒称socket或客户端验收");
             await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Bytes(acknowledged ?? [], [1], "缺图不再被请求层全目录门禁挡住，实际写出成功ACK666");
+        }
+        async Task MergeBeforeHandlerAsync(AntonRaidDungeonService entry, bool afterRead = false, bool legacy = false)
+        {
+            int index = legacy ? 34 : afterRead ? 32 : 30;
+            var pair = new[] { Login(index, true, formal: true), Login(index + 1, true, formal: true) };
+            var a = pair[0];
+            var b = pair[1];
+            That(raids.Create(a, 3, "PreyGate", "PreyGate"u8.ToArray(), 12, 1) is not null, "门禁交接独立开团");
+            raids.Invite(a, b, 0);
+            That(raids.Respond(b, a.Character, true).Accepted && raids.AssignPrey(a, a.Character, 11) is not null &&
+                raids.AssignPrey(a, b.Character, 12) is not null, "两名当前成员完成编队");
+            using var log = new ServerLog(Path.Combine(root, "prey-team-rejoin", "gate-logs"));
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var stream = new MemoryStream();
+            await using var sender = new GameConnectionSender(a.Owner, stream, stop, 0, (_, _, _, _, _) => { });
+            var context = new GameConnectionContext(new(1, IPAddress.Loopback, stream, stop), a.Owner, a.Session, sender);
+            var commands = new GameCommandRegistry();
+            new RaidHandler(log, new RaidCatalog(ImmutableDictionary<byte, RaidDefinition>.Empty.Add(3, definition)), raids,
+                start: start, parties: parties).Register(commands);
+            commands.Seal();
+            That(await commands.DispatchAsync(context, new Packet(1, 666, [])) == CommandResult.Handled &&
+                a.Session.CurrentRaidBattle(a) is not null, "门禁回归实际开战");
+            var battle = a.Session.CurrentRaidBattle(a)!;
+            foreach (var actor in pair)
+                foreach (byte area in new byte[] { 3, 4 })
+                {
+                    var from = actor.Session.Selected!.Position;
+                    var point = resources.Towns.Spawn(new(59, area, 0, 0), new HashSet<int> { 8935 })!;
+                    That(actor.Session.Travel(new(59, area, point.X, point.Y, 5, 59, from.Area, 0)), "首站前提交侧区位置");
+                }
+            battle.ExpireLukeTimer(battle.Instance, new(9000, 0), battle.View.TimerGenerations[new(9000, 0)]);
+            var station = battle.View;
+            That(battle.CapturePreyLanding(station, 4)?.Arrival.FromArea == 301 && pair.All(x => parties.Current(x.Session) is null),
+                "首站签发前两人仍是单人");
+            var handler = new DungeonHandler(log, resources.Dungeons, SelfTestCatalogs.Rooms(resources.Archive), resources.Growth,
+                SelfTestCatalogs.KillExperience(resources.Archive), null!, null!, partyDungeons: new(parties, repository),
+                parties: parties, preyRaid: entry);
+            var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var merged = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int calls = 0, withPartyGate = 0, installed = 0;
+            (PartySnapshot? Party, long Membership) ReadRoster()
+            {
+                var snapshot = parties.CurrentMembership(a.Session);
+                if (afterRead && context.DispatchGates is { HasShared: false } && snapshot.Party is null && reached.TrySetResult())
+                    merged.Task.Wait(stop.Token);
+                return snapshot;
+            }
+            if (legacy) a.Session.CurrentParty = () => ReadRoster().Party;
+            await using var projection = new PreyBoardingProjection(context, async (view, actor) =>
+            {
+                if (++calls == 1 && !afterRead)
+                {
+                    reached.SetResult();
+                    await merged.Task.WaitAsync(stop.Token);
+                }
+                if (context.DispatchGates!.Holds(context, parties.Current(a.Session)!.Commands) &&
+                    pair.All(x => x.Session.CommandGate.CurrentCount == 0)) withPartyGate++;
+                var result = await handler.EnterPreyLandingAsync(context, view, actor);
+                if (a.Session.PartyDungeon is { } run && ReferenceEquals(b.Session.PartyDungeon, run)) installed++;
+                return result;
+            }, readRoster: legacy ? null : ReadRoster);
+            using var peerStream = new MemoryStream();
+            await using var peerSender = new GameConnectionSender(b.Owner, peerStream, stop, 0, (_, _, _, _, _) => { });
+            var peer = new GameConnectionContext(new(2, IPAddress.Loopback, peerStream, stop), b.Owner, b.Session, peerSender);
+            int peerCalls = 0;
+            await using var other = new PreyBoardingProjection(peer, (view, actor) =>
+            {
+                peerCalls++;
+                return handler.EnterPreyLandingAsync(peer, view, actor);
+            });
+            await peer.CommandGate.WaitAsync(stop.Token);
+            try
+            {
+                projection.Notice(station, a);
+                other.Notice(station, b);
+                await reached.Task.WaitAsync(stop.Token);
+                That(!other.Completion.IsCompleted && context.DispatchGates is { HasShared: false }, "双方均签出单人请求");
+                await parties.UpdatePreyBoardingAsync(b.Session, stop.Token);
+            }
+            finally { peer.CommandGate.Release(); merged.TrySetResult(); }
+            await Task.WhenAll(projection.Completion, other.Completion).WaitAsync(stop.Token);
+            projection.Notice(station, a);
+            await projection.Completion.WaitAsync(stop.Token);
+            var party = parties.Current(a.Session)!;
+            Console.WriteLine($"Prey boarding {(legacy ? "legacy" : afterRead ? "roster" : "handler")} barrier: calls={calls} withPartyGate={withPartyGate} installed={installed} phases={a.Session.Phase}/{b.Session.Phase} peerCalls={peerCalls}");
+            That(calls == (afterRead ? 1 : 2) && withPartyGate == 1 && installed == 1 && pair.All(x => x.Session.Phase == SessionPhase.Loading),
+                "读空名册或进入Handler前首次并队，由新队长持齐门禁安装唯一共享Run");
+            That(peerCalls == 0 && peer.DispatchGates is null && context.DispatchGates is null &&
+                party.Commands.CurrentCount == 1 && pair.All(x => x.Session.CommandGate.CurrentCount == 1),
+                "共享门禁与双方连接门禁全部释放");
         }
         async Task SlowRecruitingAsync(int index, bool revise = false, bool leave = false)
         {
@@ -256,6 +347,37 @@ internal static class PreyTeamRejoinTests
             That(actors.All(actor => parties.Current(actor.Session) is null), "开团保留全局编队标记，不据此建立实际Party");
             That(battle is { Kind: RaidKind.Prey, PreyGuide: false, SupportsLukeRejoin: true } && battle.LukeRejoinWindow == TimeSpan.FromSeconds(7),
                 "普通重返使用当前资源窗口且战场模式明确");
+            var service = new AntonRaidDungeonService(raids, parties, team.EntryCatalog!, true, RaidKind.Prey, team.EntryCatalog);
+            That(battle.ExpireLukeTimer(battle.Instance, new(9000, 0), battle.View.TimerGenerations[new(9000, 0)]) is not null,
+                "圣地竞争使用原普通攻坚准备期结束事件");
+            var contenders = actors.Skip(10).ToArray();
+            foreach (var actor in contenders)
+                foreach (byte area in new byte[] { 3, 4 })
+                {
+                    var from = actor.Session.Selected!.Position;
+                    var point = resources.Towns.Spawn(new(59, area, 0, 0), new HashSet<int> { 8935 })!;
+                    That(actor.Session.Travel(new(59, area, point.X, point.Y, 5, 59, from.Area, 0)), "两名独立成员在左侧就绪");
+                }
+            Game.Dungeons.PartyDungeonNotice[] Select(RaidActor actor) => service.Select(actor.Session, 4997,
+                service.CapturePreySoloScene(actor.Session), out _);
+            using var ready = new Barrier(2);
+            var race = contenders.Select(actor => Task.Run(() =>
+            {
+                if (!ready.SignalAndWait(TimeSpan.FromSeconds(5))) throw new TimeoutException("圣地竞争屏障超时");
+                return Select(actor);
+            })).ToArray();
+            var results = Task.WhenAll(race).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+            int winner = Array.FindIndex(results, rows => rows.Length == 1);
+            That(winner >= 0 && results[1 - winner].Length == 0, "两个独立队同时选同一圣地仅一方成功");
+            var first = contenders[winner].Session;
+            var replacement = Select(contenders[winner]);
+            first.CancelRaidDungeonSelection(results[winner]);
+            That(replacement.Length == 1 && Select(contenders[1 - winner]).Length == 0, "迟到的失败撤销不能释放同队重选后的新回执");
+            first.CancelRaidDungeonSelection(replacement);
+            var recovered = Select(contenders[1 - winner]);
+            That(recovered.Length == 1, "本次入图失败撤销后另一队立即可选");
+            contenders[1 - winner].Session.CancelRaidDungeonSelection(recovered);
+            That(Select(actors[11]).Length == 1, "断线前最后一个角色持有圣地选择");
             Reject<InvalidOperationException>(() => AccountOwners.Lease.TryExecuteLukeDisconnect(
                 actors.Select(actor => (actor.Owner, actor.Character)).ToArray(), static () => true, out _),
                 "普通普雷十二人支持不扩大原卢克八人入口");
@@ -280,6 +402,8 @@ internal static class PreyTeamRejoinTests
                     Task.WhenAll(new Task?[] { blocker, cleanup }.OfType<Task>()).WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
                 }
             }
+            That(Select(actors[10]).Length == 1 && actors[10].Session.ReturnFromDungeonSelection() is not null,
+                "原选图者断线后不等重返到期，另一队立即可选并取消");
             That(fact.Slot == 11 && fact.Squad == 3 && fact.Luke is { PreyPosition: 34, Window.TotalSeconds: 7 },
                 "最高成员槽和第三队第四座精确冻结");
             var fresh = Login(11, false);
@@ -338,6 +462,9 @@ internal static class PreyTeamRejoinTests
             StartPartialAsync(waitingLeader).GetAwaiter().GetResult();
             PreyTeamPhaseReturnTests.RunWaiting(script, waitingActors, waitingLeader.Session.CurrentRaidBattle(waitingLeader)!,
                 start, raids, parties, repository, resources.Towns, databasePath);
+            MergeBeforeHandlerAsync(service).GetAwaiter().GetResult();
+            MergeBeforeHandlerAsync(service, afterRead: true).GetAwaiter().GetResult();
+            MergeBeforeHandlerAsync(service, afterRead: true, legacy: true).GetAwaiter().GetResult();
             Console.WriteLine($"PASS {Count - before} 普雷普通重返领域与真实开团事务断言");
         }
         finally

@@ -21,6 +21,7 @@ internal sealed partial class DungeonHandler
             if (scene is not null && context.DispatchGates?.Holds(context, party?.Commands ?? context.CommandGate) == true)
             {
                 using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, scene.Members);
+                var prior = context.Session.CurrentDungeonSelection?.Raid;
                 reason = "anton-entry-request-unproven";
                 // 实机 CMD16 是 25 字节，Unknown21 为 0xFFFFFFFF（pcap-manual-1235）。自测构造包该字段为 0。
                 // 只接受这两个值；其它 Unknown21 仍是 anton-entry-request-unproven。
@@ -53,6 +54,9 @@ internal sealed partial class DungeonHandler
                         if (entered.Length == 0) context.Session.CancelRaidDungeonSelection(selected);
                     }
                 }
+                if (entered.Length == 0 && selected.Length == 0 && prior?.Dungeon == selection.DungeonIndex &&
+                    prior.Admission is { PreyGuide: false, Phase: 0, Battle: { Kind: Game.Raids.RaidKind.Prey } battle })
+                    battle.ReleasePreySanctuary(prior);
             }
         }
         log.Write("formal_dungeon_entry", new { Connection = context.Id, Accepted = entered.Length != 0, Party = party is not null,

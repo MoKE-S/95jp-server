@@ -71,6 +71,7 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal Guid LukeNamedInstance { get; set; }
     internal Dictionary<int, bool> LukeNamedDisplays { get; } = [];
     internal DfoServer.Network.Projection.RaidCombatDisplayIdentity? RaidMoviePrompt { get; set; }
+    internal DfoServer.Network.Projection.RaidCombatDisplayIdentity? PreyFirstMovieCompleted { get; set; }
     internal DfoServer.Network.Projection.RaidCombatDisplayIdentity? RaidMovieCards { get; set; }
     // 同一实例/阶段一份合并个人结果及一张完整团队表，按实际写帧位图去重。
     internal (DfoServer.Network.Projection.RaidCombatDisplayIdentity Identity, byte Mask)? PreyResultDisplay { get; set; }

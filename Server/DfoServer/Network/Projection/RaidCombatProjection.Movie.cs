@@ -27,6 +27,12 @@ internal static partial class RaidCombatProjection
         // 完成事实与ACK已在同一owner/Battle边界接受，广播始终在锁外。
         if (confirmation.Changed) battle.Publish(battle.View);
         if (!confirmation.Acknowledged) return false;
+        // 普通普雷首阶段没有电影奖励屏障。仅关闭已显示的成功演出，不开牌或改变阶段。
+        if (battle is { Kind: RaidKind.Prey, PreyGuide: false } && view.Phase == 0)
+        {
+            if (completed) context.PreyFirstMovieCompleted = identity;
+            if (context.PreyFirstMovieCompleted == identity) return true;
+        }
         if (!completed)
         {
             if (battle.HasAntonRewards && view.AntonCardsReady) return true;

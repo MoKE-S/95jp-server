@@ -53,7 +53,8 @@ internal sealed partial class DungeonHandler
                 context.PreyBoarding = new(context,
                     (view, actor) => EnterPreyLandingAsync(context, view, actor),
                     error => log.Write("prey_landing_failed", new { Connection = context.Id,
-                        Stage = "dispatch", Error = error.GetType().Name, error.Message }));
+                        Stage = "dispatch", Error = error.GetType().Name, error.Message }),
+                    readRoster: parties is null ? null : () => parties.CurrentMembership(context.Session));
         }
     }
 

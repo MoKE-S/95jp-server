@@ -258,8 +258,15 @@ internal static partial class PreyTeamTcpTests
                         foreach (var member in peers) Read(member, "preparation back on deck");
                     }
                 }
+                if (landingOnly && !landingTeam)
+                    Cross(fixture, leader, resources.Towns, 4);
                 int waited = checked((int)((clock.GetTimestamp() - startStamp) / clock.TimestampFrequency));
                 if (waited < delay) clock.Advance(delay - waited);
+                if (landingOnly && !landingTeam)
+                {
+                    await LandAsync(fixture, leader, definition, clock, Read(leader, "first station arrival"));
+                    return;
+                }
                 for (int index = 0; index < peers.Count; index++)
                 {
                     prepared[index].AddRange(Read(peers[index], "preparation deadline reached"));
@@ -305,7 +312,6 @@ internal static partial class PreyTeamTcpTests
                         "拒绝手动单人组队不发送普通队伍名册，后续按侧区实际到达组队");
                     await LandTeamAsync(fixture, peers[1], leader, resources.Towns, definition, clock, symbols, key);
                 }
-                else await LandAsync(fixture, leader, resources.Towns, definition, clock, symbols);
                 return;
             }
             if (lobbyOnly && team)
@@ -315,7 +321,28 @@ internal static partial class PreyTeamTcpTests
             }
             else
             {
-                // 首站301是圣地，走到左侧会进入当前站。不进图的门禁往返先停在两侧都不接战的空位。
+                // 首站发布后再走入侧区，不得由位置更新或船体 tick 补进上一站。
+                if (lobbyOnly)
+                {
+                    var symbols = OpenSymbols();
+                    int speed = symbols[definition.Script.Symbols["[slenikon speed]"]];
+                    foreach (int station in new[] { 301, 305 })
+                    {
+                        int from = definition.Script.Symbols["[slenikon from area]"];
+                        for (int step = 0; step < 4 && symbols[from] != station; step++)
+                        {
+                            clock.Advance(speed);
+                            symbols = Symbols(Read(leader, "next station").Last(row => row.Opcode == 583).Body);
+                        }
+                        That(symbols[from] == station, "原航线到达指定圣地");
+                        var late = Cross(fixture, leader, resources.Towns, 4);
+                        clock.Advance(1);
+                        late.AddRange(Read(leader, "mid-flight HP update"));
+                        That(late.All(row => row.Opcode is not (27 or 28 or 29)) && Position(fixture, leader).Area == 4,
+                            $"{station}离站后走入侧区和HP更新不触发旧站降落");
+                        Cross(fixture, leader, resources.Towns, 3);
+                    }
+                }
                 SailUntilSidesIdle(fixture, peers, definition, clock, OpenSymbols(), 4, 5);
                 Cross(fixture, leader, resources.Towns, 4);
                 Cross(fixture, leader, resources.Towns, 3);

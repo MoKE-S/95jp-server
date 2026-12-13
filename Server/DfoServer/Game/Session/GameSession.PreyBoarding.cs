@@ -19,6 +19,7 @@ internal sealed partial class GameSession
 
     Guid preyBoardingInstance;
     long preyBoardingEpoch, preyBoardingOrder;
+    internal long PreyBoardingOrder => Volatile.Read(ref preyBoardingOrder);
     byte preyBoardingArea;
 
     // 只在位置提交后的成队入口记录一次；回中间清除，仍留在侧区的单人保留原先到顺序。

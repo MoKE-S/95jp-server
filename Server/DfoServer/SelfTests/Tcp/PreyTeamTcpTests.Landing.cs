@@ -7,18 +7,16 @@ namespace DfoServer.Testing;
 
 internal static partial class PreyTeamTcpTests
 {
-    static async Task LandAsync(TcpTestFixture fixture, TcpPeer peer, TownCatalog towns, RaidResources resources,
-        LukeRaidClockTests.Clock clock, Dictionary<int, int> symbols)
+    static async Task LandAsync(TcpTestFixture fixture, TcpPeer peer, RaidResources resources,
+        LukeRaidClockTests.Clock clock, List<WirePacket> waiting)
     {
+        var symbols = Symbols(waiting.Last(row => row.Opcode == 583).Body);
         int from = symbols[resources.Script.Symbols["[slenikon from area]"]];
         int dungeon = symbols[resources.Script.Symbols["[area_1]"]];
         That(from == 301 && resources.Script.Phases[0].Dungeons.Any(row => row.Id == dungeon &&
             row.Declarations.Any(field => field.Tag == "[type]" && field.Values is [{ Text: "sanctuary" }])),
             "准备结束并执行SLENIKON后，当前站就是301上的圣地1");
-        That(fixture.Query("SELECT last_attempt FROM character_dungeon_state WHERE character_id=$p0", peer.Id) is [[0L]] &&
-            Position(fixture, peer) is { Town: 59, Area: 3 },
-            "人还在鸟背时，已经发布的首站301不建正式Run");
-        var waiting = Cross(fixture, peer, towns, 4, naturalDungeon: dungeon);
+        That(Position(fixture, peer) is { Town: 59, Area: 4 }, "首站前已在左侧等候");
         That(waiting.All(row => row is not { Kind: 0, Opcode: 9 }), "已分配攻坚标记的单人到左侧待机不创建普通队伍");
         string tickets = fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0", peer.Id);
         var received = new List<WirePacket>(waiting);
@@ -34,7 +32,7 @@ internal static partial class PreyTeamTcpTests
         That(opened >= 0 && selection > opened && information > selection && map > information &&
             U32(received[information].Body) == dungeon && received.Count(row => row is { Kind: 0, Opcode: 28 }) == 1 &&
             received.Count(row => row is { Kind: 0, Opcode: 29 }) == 1 && received.All(row => row is not { Kind: 1, Opcode: 16 }),
-            "走到左侧后按当前301圣地1各建立一次正式Run，不绕到下一站，也不发送客户端15/16");
+            "提前在左侧等候后按301圣地1建立一次正式Run，不绕到下一站，也不发送客户端15/16");
         peer.Send(37, new byte[8]);
         var loaded = Read(peer, "natural landing loaded");
         Ack(loaded, 37, [1], "原37确认自然安排的真实正式副本");

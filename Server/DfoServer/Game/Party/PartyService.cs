@@ -317,9 +317,15 @@ internal sealed partial class PartyService
 
     public PartySnapshot? Current(GameSession session)
     {
-        lock (gate) return parties.SnapshotValues().FirstOrDefault(p => p.Members.Any(m =>
-            ReferenceEquals(m.Actor.Session, session) && m.IsCurrent()));
+        lock (gate) return CurrentLocked(session);
     }
+    // 入队和离队在同一 gate 内推进成员代次并发布名册，降落请求不能跨提交拼接两次读取。
+    internal (PartySnapshot? Party, long Membership) CurrentMembership(GameSession session)
+    {
+        lock (gate) return (CurrentLocked(session), session.PartyMembershipVersion);
+    }
+    PartySnapshot? CurrentLocked(GameSession session) => parties.SnapshotValues().FirstOrDefault(p => p.Members.Any(m =>
+        ReferenceEquals(m.Actor.Session, session) && m.IsCurrent()));
     public bool IsCurrent(PartySnapshot party)
     {
         lock (gate) return parties.TryGetValue(party.Id, out var current) && ReferenceEquals(current, party) &&
