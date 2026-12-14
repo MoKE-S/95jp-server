@@ -6,7 +6,11 @@
 
 PVF 读取由独立的 [PvfLib](Tools/PvfLib/README.md) 提供，游戏资源定义和业务查询位于服务端 GameWorld。
 
-`server-MariaDB` 分支的正式服务要求在 `Data/database.json` 配置 MariaDB，运行用库要求业务版本 219 和物理结构版本 14。
+本项目以**尽量还原 95JP 原版玩法**为目标。主线优先解决影响正常游玩的问题，例如组队连不上、任务或团本流程中断、重登后进度丢失、奖励漏发或重复发放。欢迎把你在 Fork 中验证过的通用修复带回来。
+
+[快速构建](#快速构建可运行包) · [数据库配置](#mariadb-配置) · [反馈问题与参与开发](#反馈问题与参与开发) · [模块与协议文档](Docs/README.md)
+
+GitHub 默认分支是 [main](https://github.com/dance-z/95jp-server/tree/main)，日常开发和社区 PR 使用 [dev-dance](https://github.com/dance-z/95jp-server/tree/dev-dance)。正式运行前请在 `Data/database.json` 配置 MariaDB，当前要求业务版本 **219**、物理结构版本 **15**。
 
 ## 许可证
 
@@ -39,17 +43,45 @@ Copyright (C) 2026 deadbeef7799 and contributors.
 
 下文命令默认从仓库根目录执行，也就是包含 `ServerS5A9.sln` 的目录。
 
+## 反馈问题与参与开发
+
+**遇到问题**：请先在 [Issues](https://github.com/dance-z/95jp-server/issues) 搜索相同现象。已有报告可以直接补充复现条件；没有找到时，按下面四行描述即可，不需要先定位源码。
+
+```text
+版本：分支、提交号（git rev-parse --short HEAD）或发布版本
+环境：系统、数据库版本、客户端与 PVF 版本，是否有自定义修改
+复现：从哪一步开始、谁做了什么、是否每次出现
+结果：预期行为、实际表现、发生时间及必要的脱敏日志
+```
+
+组队或团本问题请注明人数、队长和队员各自看到的现象，以及是否发生换线、掉线重连或跨阶段。例如：“两人通关普雷一阶段后一起走到船头，首次到站未进图；一人返回甲板再进船头后，两人都能进图。”请勿公开账号密码、连接串、玩家数据、完整抓包或游戏资源。
+
+**想贡献代码**：任务提示、NPC 交互、冷门副本细节、协议字段和文档纠错，都欢迎从 Fork 提交 [Pull Request](https://github.com/dance-z/95jp-server/pulls)。只补充一个能稳定复现问题的测试也有帮助。
+
+- 请从 `dev-dance` 新建分支，提交 PR 时将目标分支选为 `dev-dance`。一个 PR 解决一个问题，写清修复前后表现、验证步骤和未验证的部分。测试要求见[贡献指南](CONTRIBUTING.md#验证)。
+- 涉及存档迁移、奖励结算、交易或多人同步的大改，建议先开 Issue 讨论兼容性和回退办法。参考其他项目时，请注明来源、版本和许可。
+- 自定义倍率、特色商城和改变原版平衡的玩法建议保留在自己的 Fork。其中可独立复用的通用修复，欢迎拆出来单独提交。
+
+如果你的 Fork 只复制了 `main`，可以在本地克隆的 Fork 根目录这样开始（把 `fix/quest-hint` 换成你的分支名）：
+
+```bash
+git fetch https://github.com/dance-z/95jp-server.git dev-dance
+git switch -c fix/quest-hint FETCH_HEAD
+```
+
+维护者利用业余时间处理反馈，优先看影响核心流程且能复现的问题，不承诺固定回复或合并时间。
+
 ## 快速构建可运行包
 
 ### 1. 准备构建环境
 
 安装 .NET 10 SDK，在终端执行 `dotnet --list-sdks`，确认存在 `10.0.x`。使用发布脚本时安装 PowerShell 7。首次构建需要能访问 NuGet 源。 [.NET 10 SDK](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)
 
-从 Git 拉取该分支后，在仓库根目录执行以下命令。
+以下命令获取默认分支。准备贡献代码时，请先按[参与开发说明](#反馈问题与参与开发)在自己的 Fork 上建立工作分支，再执行两条构建命令。
 
 ```text
-git clone --branch server-MariaDB https://gitee.com/night-dance-z/95-server.git
-cd 95-server
+git clone https://github.com/dance-z/95jp-server.git
+cd 95jp-server
 dotnet build ServerS5A9.sln -c Release
 dotnet build Tools/StorageMigration/StorageMigration.csproj -c Release
 ```
@@ -196,7 +228,7 @@ dotnet DfoServer.dll --gm-port 23102 --gm party-relay Off
 }
 ```
 
-从 SQLite 迁移时，先冻结源库副本，再用迁移工具的 `export` 和 `import-game-schema` 生成完整游戏库。已有 MariaDB 219/13 库需停写、备份，再运行 `upgrade-game-schema`。用回执中的库名配置 Serve，启动后核对 `Logs/ready.json` 的 `DatabaseProvider`、`DatabaseIdentity`、`SaveVersion` 和 `PhysicalSchemaRevision`。同一 MariaDB 游戏库由一个运行实例持有写入权。真实连接配置保存在实例私有目录。 [迁移工具](Tools/StorageMigration/README.md) · [切换与回退](Docs/开发/MariaDB切换与回退.md)
+从 SQLite 迁移时，先冻结源库副本，再用迁移工具的 `export` 和 `import-game-schema` 生成完整游戏库。已有 MariaDB 旧库请先停写、备份，在副本上核对当前分支 `upgrade-game-schema` 支持的起始版本和升级回执，不要手工改版本号。用回执中的库名配置 Serve，启动后核对 `Logs/ready.json` 的 `DatabaseProvider`、`DatabaseIdentity`、`SaveVersion` 和 `PhysicalSchemaRevision`。同一 MariaDB 游戏库由一个运行实例持有写入权。真实连接配置保存在实例私有目录。 [迁移工具](Tools/StorageMigration/README.md) · [切换与回退](Docs/开发/MariaDB切换与回退.md)
 
 ## 开发构建
 
@@ -235,7 +267,7 @@ dotnet run --project Server/DfoServer -c Debug --no-build -- --packet-capture
 | 启动提示缺少建库 SQL | 完整复制发布目录，确认程序旁存在 `Sqlite/game_schema.sql` |
 | 数据库基线或版本不受支持 | 核对程序与数据是否匹配；保留不兼容的数据库原文件，另用独立目录建库 |
 | 发布包缺少 MySqlConnector 或 SQLite 原生库 | 使用对应平台的完整发布目录，并检查 `server-module.json` 的文件清单 |
-| MariaDB 启动时拒绝 schema 或写入锁 | 核对回执对应的 219/14 游戏库及正在运行的实例 |
+| MariaDB 启动时拒绝 schema 或写入锁 | 核对回执对应的 219/15 游戏库及正在运行的实例 |
 | 端口被占用或只能本机连接 | 核对进程、`--server-ip`、监听地址及两个 TCP 端口；参数示例见环境文档 |
 | 提示已有 `stop.request` | 确认旧实例已退出，再移除本实例 `Logs/stop.request` 后启动 |
 
