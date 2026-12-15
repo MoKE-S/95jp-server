@@ -5,6 +5,7 @@ using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
 using DfoServer.Game.Quests;
+using DfoServer.Game.Inventory.Models;
 using DfoServer.GameWorld.Dungeons;
 using DfoServer.GameWorld.Quests;
 using DfoServer.Persistence;
@@ -37,7 +38,7 @@ internal static partial class DungeonGrowthRepositoryTests
         }
         _ = Run(3, false, WaveFault.None);
         _ = Run(3, true, WaveFault.None);
-        foreach (int size in new[] { 10, 20 })
+        foreach (int size in new[] { 10, 16, 20 })
         {
             var ordinary = Run(size, false, WaveFault.None);
             var wave = Run(size, true, WaveFault.None);
@@ -82,7 +83,9 @@ internal static partial class DungeonGrowthRepositoryTests
             {
                 if (database is MariaDbAccountDatabase)
                     new DfoServer.Game.Auth.AuthenticationService(new AuthenticationRepository(database), 100000).Create("growth-wave-fixture", "wave-storage-fixture");
+                bool combined = size == 16 || fault == WaveFault.TailWrite;
                 var quest = QuestEligibilityTests.Quest(100) with { Condition = "[hunt enemy]", IntData = [3, -1, 1, 1, size] };
+                if (combined) quest = quest with { Definition = new([]) { Job = "[all]", Drops = [new(1,1,3,-1,10165055,2,100,5)] } };
                 var repository = new CharacterRepository(database, new QuestCatalog(new() { [100] = quest }));
                 var growth = resources.Growth;
                 using var owner = new AccountOwners().Acquire("growth-wave-fixture", () => { });
@@ -93,6 +96,8 @@ internal static partial class DungeonGrowthRepositoryTests
                     InitialLearning = new(0, Array.AsReadOnly(role.InitialLearning.Trees.Select(tree => tree with { Sp = 0 }).ToArray())),
                     ActiveMainQuests = [new(0, 100, checked((uint)size))], DungeonState = new(1000, 1, 0, 20, 0)
                 });
+                if (combined) initial = repository.CommitInventory(owner, initial, new(initial.Inventory,
+                    initial.Inventory with { VariousBuffs = [new(101, 9001, VariousBuffLifetime.EffectApplications, 0, 3)] }, "wave_buff_fixture"));
                 var map = new DungeonMap("boss", new(0, 0), 76126, "map/wave-fixture.map");
                 var maze = new DungeonMaze(0, 1, 1, "wave-fixture", [map.Position], [map.Position], [map], []);
                 var entry = new DungeonEntryPlan(initial.Id, initial.Revision, 3, 0, byte.MaxValue, 0, maze, map, map)
@@ -119,6 +124,20 @@ internal static partial class DungeonGrowthRepositoryTests
                     cmd.ExecuteNonQuery();
                 }
 
+                var assets = resources.ItemResources;
+                var dropResources = combined ? QuestDropResources.Create(initial, entry, new QuestCatalog(new() { [100] = quest }), assets.Items, assets.EpicPieces) : null;
+                var at = DateTimeOffset.UtcNow;
+                GrowthWaveStep Plan(Character expected, PreparedDungeonDeath death, DungeonExperienceReward reward, FrozenDungeonGroundDeath loot)
+                {
+                    if (dropResources is null) return new(reward, loot);
+                    var task = QuestDropPlan.Create(expected, entry, dropResources, death.Death.EventId, death.Death.Identity, map.Id,
+                        death.Monster.MonsterId, death.Monster.EnemyType, false, _ => 0, at);
+                    var pickup = DungeonDirectPickupPlan.Create(expected, death, loot, task.Inventory.After, assets.Items, assets.EpicPieces,
+                        true, at, TimeProvider.System, assets.GoldLimits);
+                    That(pickup.Entries.Length == 1, "逐只在当前任务材料之后规划直拾金币");
+                    if (!expected.Inventory.VariousBuffs.IsEmpty) reward = reward with { AppliedVariousBuffs = [101] };
+                    return new(reward, loot, task, pickup);
+                }
                 var beforeWrites = repository.LoadCharacter(owner, initial.Slot);
                 Character current = initial;
                 PreparedDungeonGrowthWave? preparedWave = null;
@@ -140,11 +159,15 @@ internal static partial class DungeonGrowthRepositoryTests
                             That(inputs.All(input => ground.FindAvailable(identity, input.Loot.Grounds.Single().Reservation.GroundKey) is null),
                                 "波尾提交之前冻结物仍不可取");
                             var results = repository.CommitDungeonGrowthWave(owner, initial, run, preparedWave,
-                                inputs.Select(input => (input.Reward, (FrozenDungeonGroundDeath?)input.Loot)).ToArray(), growth);
+                                growth, (actor, death, i) => Plan(actor, death, inputs[i].Reward, inputs[i].Loot));
                             current = results[^1].Character;
                             run.ConfirmCommittedGrowthWave(preparedWave);
                             for (int index = 0; index < inputs.Length; index++)
-                                That(ground.PublishCommitted(preparedWave.Deaths[index], inputs[index].Loot), "逐只发布原冻结掉落");
+                                {
+                                That(ground.PublishCommitted(preparedWave.Deaths[index], inputs[index].Loot, results[index].DirectPickup.GroundKeys), "逐只发布原冻结掉落");
+                                if (combined) That(ground.FindAvailable(identity, (uint)(400 + index)) is null &&
+                                    results[index].Character.Inventory.VariousBuffs.Sum(b => b.Remaining) == Math.Max(0, 2 - index), "已直拾不可再取，按次效果逐只扣减直到耗尽");
+                            }
                             commits++;
                         }
                         else
@@ -174,6 +197,9 @@ internal static partial class DungeonGrowthRepositoryTests
                 That(count == size && drops == size && SkillRepositoryTests.Equal(current, readback), "每只怪恰有一份成长和冻结掉落，回读一致");
                 That(readback.ActiveMainQuests.Single().ConditionState == 0 && readback.Level > initial.Level,
                     "经验跨级并打完原猎杀目标");
+                if (combined) That(readback.Inventory.Items.Where(i => i.Core.ItemId == 10165055).Sum(i => i.Core.Count) == 5 &&
+                    readback.Inventory.Gold - initial.Inventory.Gold == size * (39 + size) / 2 && readback.Inventory.VariousBuffs.IsEmpty,
+                    "任务物品数量封顶、直拾金币及药水耗尽一致");
                 // IDs of the two runs intentionally differ. Compare the ledger payload rather than instance/event IDs.
                 string snapshot = JsonSerializer.Serialize(new { readback.Revision, readback.Level, readback.Learning, readback.Skills,
                     readback.DungeonState, Quests = readback.ActiveMainQuests.Select(q => new { q.Slot, q.QuestId, q.ConditionState }).ToArray() });
@@ -195,9 +221,11 @@ internal static partial class DungeonGrowthRepositoryTests
                     ushort key = (ushort)(firstKey + index);
                     var pending = run.PrepareConfirmedDeath(authority.Death(run.Snapshot.Identity, key, index + 1)).Pending!;
                     var (reward, frozen) = Input(pending);
-                    current = repository.CommitDungeonGrowth(owner, current, run, pending, reward, growth, frozen).Character;
+                    var plan = Plan(current, pending, reward, frozen);
+                    var result = repository.CommitDungeonGrowth(owner, current, run, pending, plan.Reward, growth, frozen, plan.Quest, directPickup: plan.Pickup);
+                    current = result.Character;
                     That(run.ConfirmCommittedDeath(pending).Outcome == DungeonRunOutcome.Accepted, "推进逐怪的原死亡候选");
-                    That(ground.PublishCommitted(pending, frozen), "发布逐怪冻结掉落");
+                    That(ground.PublishCommitted(pending, frozen, result.DirectPickup.GroundKeys), "发布逐怪冻结掉落");
                 }
 
                 long Scalar(string sql)

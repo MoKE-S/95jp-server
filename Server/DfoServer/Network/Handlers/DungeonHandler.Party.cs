@@ -289,12 +289,12 @@ internal sealed partial class DungeonHandler
         }
         if (notice.WaveVisual is { } wave)
         {
-            await PublishWaveVisualsAsync(context, wave);
+            await PublishWaveVisualsAsync(context, wave, notice.Death);
             return;
         }
         if (notice.Kind == PartyDungeonNoticeKind.Death && notice.Death is { } death)
         {
-            await PublishDeathAsync(context, death, notice.Previous, death.MonsterKey, new { Party = true }, notice.WaveGrowthOnly);
+            await PublishDeathAsync(context, death, notice.Previous, death.MonsterKey, notice.WaveGrowthOnly ? new { Party = true, Wave = notice.WaveCount } : new { Party = true }, notice.WaveGrowthOnly);
             return;
         }
         if (notice.Kind == PartyDungeonNoticeKind.RevisedBeastDefeat && notice.Scene is { } defeat)

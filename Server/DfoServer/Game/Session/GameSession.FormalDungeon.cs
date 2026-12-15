@@ -1867,10 +1867,10 @@ internal sealed partial class GameSession
 
     (PreparedDungeonDeath Death, DungeonExperienceReward Reward, DateTimeOffset At, EquipmentRarityBonus RarityBonus, int EpicPieceBonus)
         PlanFormalKill(FormalDungeon dungeon, PreparedDungeonDeath pending, Character character,
-            DungeonKillExperienceCatalog rewards, DateTimeOffset at, int partySize)
+            DungeonKillExperienceCatalog rewards, DateTimeOffset at, int partySize, ExperienceBonusContext? captured = null)
     {
         var basis = DungeonKillExperiencePolicy.Plan(dungeon.Run, pending, rewards, character.Level);
-        var bonuses = PlanExperience(character, ExperienceEvent.Kill, basis.Amount, 0, at.ToUnixTimeSeconds(), dungeon.Entry.DungeonId, dungeon.Entry.ExperienceEquipmentModule);
+        var bonuses = PlanExperience(character, ExperienceEvent.Kill, basis.Amount, 0, at.ToUnixTimeSeconds(), dungeon.Entry.DungeonId, dungeon.Entry.ExperienceEquipmentModule, captured);
         // 以固定实例名册冻结队伍分量。
         if (partySize > 1) bonuses = bonuses.SplitPartyDisplay(rewards.GetPartyRate(partySize));
         return (pending, basis with
@@ -1884,7 +1884,8 @@ internal sealed partial class GameSession
 
     (FrozenDungeonGroundDeath? Loot, int EpicPiece, int HellPotion, int EpicPercent, ImmutableArray<int> BuffIds, int BossPercent)
         FreezeFormalKillLoot(FormalDungeon dungeon, PreparedDungeonDeath pending, Character character,
-            (PreparedDungeonDeath Death, DungeonExperienceReward Reward, DateTimeOffset At, EquipmentRarityBonus RarityBonus, int EpicPieceBonus) frozen)
+            (PreparedDungeonDeath Death, DungeonExperienceReward Reward, DateTimeOffset At, EquipmentRarityBonus RarityBonus, int EpicPieceBonus) frozen,
+            ImmutableArray<VariousBuffState>? waveBuffs = null)
     {
         FrozenDungeonGroundDeath? loot = null;
         int appliedEpicPieceBonus = 0;
@@ -1933,7 +1934,7 @@ internal sealed partial class GameSession
                     if (dungeon.Entry.IsHellLegend)
                         boosted = boosted.WithEpicDropBonus(HellLegendEpicDropPotionBonus(character, now),
                             HellLegendEpicDropBuffDefinition.BonusScale);
-                    var compositeBuffs = ActiveCompositeDropBuffs(now.ToUnixTimeMilliseconds());
+                    var compositeBuffs = ActiveCompositeDropBuffs(now.ToUnixTimeMilliseconds(), waveBuffs);
                     appliedDropBuffIds = compositeBuffs.Where(buff => DungeonEpicDropBuffPolicy.Applies(buff, dungeon.Entry))
                         .Select(buff => buff.BuffId).ToImmutableArray();
                     int matchBonus = compositeBuffs.Sum(buff => DungeonEpicDropBuffPolicy.Bonus(buff, dungeon.Entry));
@@ -1950,7 +1951,7 @@ internal sealed partial class GameSession
                         appliedDungeonEpicPercent > 0 && DungeonEpicDropBuffPolicy.Bonus(buff, dungeon.Entry) > 0 ||
                         appliedBossDropPercent > 0 && DungeonEpicDropBuffPolicy.BossBonus(buff, dungeon.Entry, pending.Monster) > 0)
                         .Select(buff => buff.BuffId).ToHashSet();
-                    dungeon.PendingVariousEffectApplications = LiveVariousBuffs(now.ToUnixTimeMilliseconds())
+                    dungeon.PendingVariousEffectApplications = (waveBuffs ?? LiveVariousBuffs(now.ToUnixTimeMilliseconds()))
                         .Where(row => row.Lifetime == VariousBuffLifetime.EffectApplications && usedEffects.Contains(row.BuffId))
                         .Select(row => row.BuffId).ToImmutableArray();
                     bool epicRoadAvailable = dungeon.Entry.DungeonId is not (400000097 or 400000098) ||

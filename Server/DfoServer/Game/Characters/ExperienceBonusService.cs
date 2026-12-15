@@ -15,9 +15,12 @@ internal sealed class ExperienceBonusService(ItemCatalog items, RecoveryConsumab
     readonly TimeProvider timer = clock ?? TimeProvider.System;
     long nextMissingTemplateWarning;
 
-    public ExperienceBonuses Plan(ExperienceBonusRequest request, uint basis, uint rank, GrowthContractBenefits? growth)
+    internal ExperienceBonusContext Capture(ExperienceBonusRequest request) => provider?.Capture(request) ?? ExperienceBonusContext.Empty;
+
+    public ExperienceBonuses Plan(ExperienceBonusRequest request, uint basis, uint rank, GrowthContractBenefits? growth,
+        ExperienceBonusContext? captured = null)
     {
-        var context = provider?.Capture(request) ?? ExperienceBonusContext.Empty;
+        var context = captured ?? Capture(request);
         if (context.Rates.IsDefault || context.PartyMembers is < 1 or > 4)
             throw new InvalidDataException("经验加成上下文无效");
         if (context.Rates.Any(rate => rate.Source is ExperienceBonusSource.GrowthContract or ExperienceBonusSource.Potion or

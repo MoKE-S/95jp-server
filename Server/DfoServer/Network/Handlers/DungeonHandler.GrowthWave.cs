@@ -35,12 +35,13 @@ internal sealed partial class DungeonHandler
             var candidate = context.Session.PrepareFormalKillWave(inputs, rewards, growth, 1);
             if (candidate is null) return null;
             var wave = context.Session.FreezeFormalKillWave(candidate);
-            try { await PublishWaveVisualsAsync(context, wave); }
+            try { if (!wave.Deferred) await PublishWaveVisualsAsync(context, wave); }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { context.Disconnect(); }
             FormalDungeonDeathResult result;
             if (KillInterleave.Value is { } probe) await probe(context.Session);
             try { result = context.Session.CommitFormalKillWave(wave, growth); }
             catch (Exception error) { return AbortWave(context, error, packets.Count); }
+            if (wave.Deferred) await PublishWaveVisualsAsync(context, wave, result);
             return await PublishDeathAsync(context, result, candidate.Baseline, result.MonsterKey, new { Wave = packets.Count }, waveGrowthOnly: true);
         }
 
@@ -54,7 +55,7 @@ internal sealed partial class DungeonHandler
             waves = instance.PrepareMemberDeathWaves(context.Session, inputs, rewards, growth);
             if (waves.Length == 0) return null;
             members = waves.Select(row => row.Member).ToArray();
-            await PartyDungeonProjection.PublishAsync(waves.Select(row => new PartyDungeonNotice(PartyDungeonNoticeKind.Death,
+            await PartyDungeonProjection.PublishAsync(waves.Where(row => !row.Wave.Deferred).Select(row => new PartyDungeonNotice(PartyDungeonNoticeKind.Death,
                 row.Member, members) { WaveVisual = row.Wave }));
             if (KillInterleave.Value is { } probe) await probe(context.Session);
             results = instance.CommitMemberDeathWaves(waves, growth);
@@ -64,8 +65,11 @@ internal sealed partial class DungeonHandler
             foreach (var member in members) member.Actor.Session.Disconnect();
             return AbortWave(context, error, packets.Count);
         }
+        await PartyDungeonProjection.PublishAsync(waves.Select((row, index) => (row, index)).Where(x => x.row.Wave.Deferred)
+            .Select(x => new PartyDungeonNotice(PartyDungeonNoticeKind.Death, x.row.Member, members, results[x.index].Receipt,
+                Death: results[x.index]) { WaveVisual = x.row.Wave }));
         await PartyDungeonProjection.PublishAsync(waves.Select((row, index) => new PartyDungeonNotice(PartyDungeonNoticeKind.Death,
-            row.Member, members, results[index].Receipt, Death: results[index], Previous: row.Wave.Candidate.Baseline) { WaveGrowthOnly = true }));
+            row.Member, members, results[index].Receipt, Death: results[index], Previous: row.Wave.Candidate.Baseline) { WaveGrowthOnly = true, WaveCount = packets.Count }));
         return CommandResult.Handled;
     }
 
@@ -76,16 +80,17 @@ internal sealed partial class DungeonHandler
         return CommandResult.CloseConnection;
     }
 
-    static async Task PublishWaveVisualsAsync(GameConnectionContext context, GameSession.DungeonDeathWave wave)
+    static async Task PublishWaveVisualsAsync(GameConnectionContext context, GameSession.DungeonDeathWave wave, FormalDungeonDeathResult? committed = null)
     {
         int dungeon = checked((int)wave.Scene.Entry.DungeonId);
-        bool Guard() => context.Session.CanPublishFormalDungeon(wave.Scene, kill: true);
+        bool Guard() => context.Session.CanPublishFormalDungeon(committed?.Receipt ?? wave.Scene, kill: true);
+        var picked = committed?.DirectPickup.GroundKeys.ToHashSet();
         var frames = new GameConnectionSender.BatchFrame[wave.Inputs.Length];
         for (int i = 0; i < frames.Length; i++)
         {
             var death = wave.Candidate.Wave.Deaths[i];
             var drops = wave.Inputs[i].Loot?.Grounds ?? [];
-            var rows = drops.Select(drop => new DungeonDropPacketItem(drop.Reservation.GroundKey, drop.Reservation.RecordSlot,
+            var rows = drops.Where(drop => picked?.Contains(drop.Reservation.GroundKey) != true).Select(drop => new DungeonDropPacketItem(drop.Reservation.GroundKey, drop.Reservation.RecordSlot,
                 drop.Content.Item, 0, 0) { GoldAmount = drop.GoldAmount }).ToArray();
             frames[i] = new(0, (ushort)NotiPacketType.DIE_MONSTER, ExclusiveDropPackets.MonsterDeath(death.Death.MonsterKey, rows, dungeon),
                 "formal_wave_monster_death");

@@ -14,11 +14,11 @@ internal sealed partial class GameSession
     ImmutableArray<VariousBuffState> LiveVariousBuffs(long now) => (Selected?.Inventory.VariousBuffs ?? [])
         .Concat(transientVariousBuffs).Where(row => row.Active(now)).OrderBy(row => row.BuffId).ToImmutableArray();
 
-    ImmutableArray<VariousBuffState> DisplayVariousBuffs(long now)
+    ImmutableArray<VariousBuffState> DisplayVariousBuffs(long now, ImmutableArray<VariousBuffState>? live = null)
     {
         var current = formalDungeon?.VariousBuffEntryEffects ?? [];
         var ids = current.Select(row => row.BuffId).ToHashSet();
-        return LiveVariousBuffs(now).Where(row => !ids.Contains(row.BuffId)).Concat(current.Where(row => row.Active(now)))
+        return (live ?? LiveVariousBuffs(now)).Where(row => !ids.Contains(row.BuffId)).Concat(current.Where(row => row.Active(now)))
             .Where(row => consumables?.VariousBuffs.Definitions.TryGetValue(row.BuffId, out var definition) == true && definition.Supported &&
                 !definition.ExceptChannels.Contains(ChannelEntry?.Type ?? 0)).OrderBy(row => row.BuffId).ToImmutableArray();
     }

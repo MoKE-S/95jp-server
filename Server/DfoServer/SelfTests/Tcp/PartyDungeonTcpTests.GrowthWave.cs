@@ -33,14 +33,18 @@ internal static partial class PartyDungeonTcpTests
         {
             await GuildWaveAsync(size, true);
             await GuildWaveAsync(size, false);
+            await GuildWaveAsync(size, true, "valid");
+            await GuildWaveAsync(size, true, "expired");
+            await GuildWaveAsync(size, true, "left");
+            await GuildWaveAsync(size, true, "pickup");
         }
         Console.WriteLine($"DEATH_WAVE_WIRE deaths={kills} members=2 baseline_first_ms={serial.First:F3} baseline_last_ms={serial.Last:F3} wave_first_ms={wave.First:F3} wave_last_ms={wave.Last:F3}");
 
-        async Task GuildWaveAsync(int size, bool batch)
+        async Task GuildWaveAsync(int size, bool batch, string mode = "plain")
         {
             int expected = batch ? kills : 1;
             await using var fixture = new TcpTestFixture(source with { DungeonKillWaveEnabled = batch },
-                Path.Combine(root, (batch ? "guild-wave-" : "guild-serial-") + size), resources: resources) { DungeonRooms = rooms };
+                Path.Combine(root, (batch ? "guild-wave-" : "guild-serial-") + size + mode), resources: resources) { DungeonRooms = rooms };
             var frozen = new TaskCompletionSource<GameSession>(TaskCreationOptions.RunContinuationsAsynchronously);
             var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -57,8 +61,22 @@ internal static partial class PartyDungeonTcpTests
                 INSERT INTO guilds(guild_id,name,address,master_character_id,created_at_unix) VALUES(71,'波次','wave-guild',$p0,1000);
                 INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix) VALUES(71,$p0,1,1000);
                 """, master.Id);
+            if (mode != "plain") fixture.Sql("INSERT INTO guild_benefits(guild_id,type,value,expires_unix) VALUES(71,1,50,$p0)", DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 600);
             using var party = new Coop(fixture, resources, "gw" + size, new Location(38, 2, 1085, 249), [3145], 94, size,
                 beforeSelect: id => fixture.Sql("INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix,contribution) VALUES(71,$p0,4,1000,50)", id));
+            if (mode == "pickup") foreach (var peer in party.Peers)
+            {
+                string nonce = new('a', 32);
+                peer.Send(870, System.Text.Encoding.ASCII.GetBytes($"95_HELPER_CAPS/2 {nonce} {peer.Id}"));
+                peer.Expect(0, 1709);
+                var text = System.Text.Encoding.ASCII.GetBytes($"#95-helper/1 {nonce} {peer.Id} pickup 1");
+                var body = new byte[11 + text.Length];
+                body[0] = 3;
+                BinaryPrimitives.WriteUInt32LittleEndian(body.AsSpan(7), (uint)text.Length);
+                text.CopyTo(body, 11);
+                peer.Send(17, body);
+                That(System.Text.Encoding.UTF8.GetString(peer.Expect(0, 1709).Body).Contains("|ok|1"), "真实助手直拾开启");
+            }
             if (size > 1) party.Join();
             if (size == 1)
             {
@@ -79,7 +97,8 @@ internal static partial class PartyDungeonTcpTests
             try
             {
                 var owner = await frozen.Task.WaitAsync(timeout.Token);
-                if (batch) foreach (var peer in party.Peers)
+                if (batch) That(fixture.Query("SELECT count(*) FROM character_dungeon_growth_receipts") is [[0L]], $"批次屏障前不能已有逐怪提交 {size}/{mode}");
+                if (batch && mode != "pickup") foreach (var peer in party.Peers)
                 {
                     ReadVisuals(peer, keys, Stopwatch.GetTimestamp(), out int growth);
                     That(growth == 0, "波尾前先发全部死亡，尚未发布经验");
@@ -97,6 +116,8 @@ internal static partial class PartyDungeonTcpTests
                         member.Selected?.Guild?.Grade == 3 && member.Selected == prior with { Guild = member.Selected.Guild },
                         "波次冻结后仅会籍投影变化");
                 }
+                if (mode == "expired") fixture.Sql("UPDATE guild_benefits SET expires_unix=1");
+                if (mode == "left") fixture.Sql("DELETE FROM guild_members WHERE grade=3");
                 if (batch) That(fixture.Query("SELECT count(*) FROM character_dungeon_growth_receipts") is [[0L]], "公会刷新完成后才放行成长提交");
             }
             finally { resume.TrySetResult(); }
@@ -112,16 +133,26 @@ internal static partial class PartyDungeonTcpTests
                     if (frame is { Kind: 0, Opcode: 127 } && frame.Body is [3]) grades++;
                     if (frame is { Kind: 0, Opcode: 37 }) growth++;
                     if (frame is { Kind: 0, Opcode: 38 })
-                        That(!batch && growth == 0 && ++visuals == 1, "逐怪死亡先于经验，合批不重放死亡");
+                        That(growth == 0 && visuals < keys.Length && U16(frame.Body, 0) == keys[visuals++], "死亡按序且先于经验");
                 }
-                That(barrier && grades == 1 && members.Single(m => m.Selected?.Id == peer.Id).Selected?.Guild?.Grade == 3 &&
+                long? credited = null;
+                if (mode != "plain")
+                {
+                    var receipts = fixture.Query("SELECT bonuses FROM guild_experience_receipts WHERE character_id=$p0", peer.Id);
+                    var bonuses = receipts.Select(row => System.Text.Json.JsonSerializer.Deserialize<DfoServer.Game.Characters.ExperienceBonuses>((string)row[0]!)!).ToArray();
+                    That(bonuses.Length == kills && bonuses.All(value =>
+                        (value.Amount(DfoServer.GameWorld.Characters.ExperienceBonusSource.Guild) > 0) == (mode is "valid" or "pickup")), $"每一只按真实权益提交 {mode}");
+                    credited = bonuses.Sum(value => (long)value.Total);
+                }
+                if (mode == "left") That(barrier && members.Single(m => m.Selected?.Id == peer.Id).Selected?.Guild is null, "波尾保留退会结果");
+                else That(barrier && grades == 1 && members.Single(m => m.Selected?.Id == peer.Id).Selected?.Guild?.Grade == 3 &&
                     fixture.Query("SELECT grade,contribution FROM guild_members WHERE character_id=$p0", peer.Id) is [[3L, long after]] && after == contribution[peer.Id] + 10,
                     $"成长不回滚会籍，职位通知恰一次且屏障可达 size={size} batch={batch} grades={grades} barrier={barrier}");
                 That(growth == 1 && fixture.Query("""
                     SELECT count(*),sum(amount),max(after_experience)-min(before_experience)
                     FROM character_dungeon_growth_receipts WHERE character_id=$p0
-                    """, peer.Id) is [[long count, long amount, long delta]] && count == expected && amount > 0 && amount == delta && visuals == (batch ? 0 : 1),
-                    $"交错后每人一次经验且逐怪回执完整 size={size} batch={batch} growth={growth} visuals={visuals}");
+                    """, peer.Id) is [[long count, long amount, long delta]] && count == expected && amount > 0 && (credited ?? amount) == delta && visuals == (mode == "pickup" ? kills : batch ? 0 : 1),
+                    $"交错后每人一次经验且逐怪回执完整 mode={mode} size={size} batch={batch} growth={growth} visuals={visuals}");
             }
         }
 

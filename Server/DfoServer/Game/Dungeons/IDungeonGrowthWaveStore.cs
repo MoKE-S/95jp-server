@@ -5,10 +5,12 @@ using DfoServer.GameWorld.Characters;
 
 namespace DfoServer.Game.Dungeons;
 
+internal sealed record GrowthWaveStep(DungeonExperienceReward Reward, FrozenDungeonGroundDeath? Loot,
+    QuestDropPlan? Quest = null, DungeonDirectPickupPlan? Pickup = null);
+
 internal interface IDungeonGrowthWaveStore
 {
     DungeonGrowthCommit[] CommitDungeonGrowthWave(AccountOwners.Lease owner, Character baseline,
         SinglePlayerDungeonRun run, PreparedDungeonGrowthWave wave,
-        IReadOnlyList<(DungeonExperienceReward Reward, FrozenDungeonGroundDeath? Loot)> inputs,
-        CharacterGrowthCatalog catalog, Func<Character, PreparedDungeonDeath, int, QuestDropPlan?>? questDrop = null);
+        CharacterGrowthCatalog catalog, Func<Character, PreparedDungeonDeath, int, GrowthWaveStep> plan);
 }
