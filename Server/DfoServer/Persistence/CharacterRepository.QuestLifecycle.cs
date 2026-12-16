@@ -13,12 +13,8 @@ internal sealed partial class CharacterRepository
     public QuestLifecycleCommit CommitQuestLifecycle(AccountOwners.Lease owner, QuestLifecyclePlan plan) => owner.Execute(() =>
     {
         ValidateCommitQuestLifecycle(owner, plan);
-        using var db = database.Open();
-        using var write = database.BeginWrite(db, "CharacterRepository.CommitQuestLifecycle", deferred: true);
-        using var tx = write.Transaction;
-        var result = CommitQuestLifecycleInTransaction(db, tx, owner, plan);
-        tx.Commit();
-        return result;
+        return database.RunReplayableWrite("CharacterRepository.CommitQuestLifecycle",
+            (db, tx) => CommitQuestLifecycleInTransaction(db, tx, owner, plan), deferred: true);
     });
 
     internal void ValidateCommitQuestLifecycle(AccountOwners.Lease owner, QuestLifecyclePlan plan)
@@ -108,21 +104,7 @@ internal sealed partial class CharacterRepository
             command.CommandText = "UPDATE characters SET revision=revision+1 WHERE id=@id AND account=@account AND revision=@beforeRevision";
             if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("任务提交revision已变化");
         }
-        command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=@id";
-        command.ExecuteNonQuery();
-        foreach (var active in plan.ActiveAfter)
-        {
-            DirectoryBind(command, "@slot", active.Slot);
-            DirectoryBind(command, "@quest", active.QuestId);
-            DirectoryBind(command, "@scalar", (long)active.ConditionState);
-            DirectoryBind(command, "@acceptance", active.AcceptanceId.ToString("N"));
-            command.CommandText = """
-                INSERT INTO character_active_main_quests(character_id,slot,quest_id,condition_state,acceptance_id)
-                VALUES(@id,@slot,@quest,@scalar,@acceptance)
-                """;
-            command.ExecuteNonQuery();
-            foreach (string name in new[] { "@slot", "@quest", "@scalar", "@acceptance" }) command.Parameters.RemoveAt(name);
-        }
+        WriteActiveQuestChanges(db, tx, expected.Id, current.ActiveMainQuests, plan.ActiveAfter);
         foreach (int id in expected.CompletedQuests.Except(plan.CompletedAfter))
         {
             DirectoryBind(command, "@removed", id);
@@ -163,16 +145,48 @@ internal sealed partial class CharacterRepository
         return new QuestLifecycleCommit(committed, plan, false, true);
     }
 
+    // 接取身份包含槽位。先释放所有被替换的身份，再写入，支持同槽换任务和跨槽交换。
+    internal static void WriteActiveQuestChanges(DbConnection db, DbTransaction tx, ushort id,
+        ActiveMainQuest[] before, ImmutableArray<ActiveMainQuest> after)
+    {
+        static bool Same(ActiveMainQuest a, ActiveMainQuest b) =>
+            a.Slot == b.Slot && a.QuestId == b.QuestId && a.AcceptanceId == b.AcceptanceId;
+
+        using var command = db.CreateCommand();
+        command.Transaction = tx;
+        const string match = " WHERE character_id=@id AND slot=@slot AND quest_id=@quest AND acceptance_id=@acceptance AND condition_state=@old";
+        foreach (var row in before)
+        {
+            var next = after.FirstOrDefault(item => Same(row, item));
+            if (next is null)
+                Apply("DELETE FROM character_active_main_quests" + match, row, row.ConditionState);
+            else if (row.ConditionState != next.ConditionState)
+                Apply("UPDATE character_active_main_quests SET condition_state=@state" + match, next, row.ConditionState);
+        }
+        foreach (var row in after)
+            if (!Array.Exists(before, item => Same(row, item)))
+                Apply("INSERT INTO character_active_main_quests(character_id,slot,quest_id,condition_state,acceptance_id) VALUES(@id,@slot,@quest,@state,@acceptance)", row, null);
+
+        void Apply(string sql, ActiveMainQuest row, uint? previous)
+        {
+            command.Parameters.Clear();
+            command.CommandText = sql;
+            DirectoryBind(command, "@id", id);
+            DirectoryBind(command, "@slot", row.Slot);
+            DirectoryBind(command, "@quest", row.QuestId);
+            DirectoryBind(command, "@acceptance", row.AcceptanceId.ToString("N"));
+            DirectoryBind(command, "@state", (long)row.ConditionState);
+            if (previous.HasValue) DirectoryBind(command, "@old", (long)previous.Value);
+            if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("活动任务身份或进度已变化");
+        }
+    }
+
     public Character AdvanceQuestCycle(AccountOwners.Lease owner, Character expected, int day, QuestAutoDailyPlan? daily = null) => owner.Execute(() =>
     {
         ValidateAdvanceQuestCycle(owner, expected, day, daily);
         if (day < expected.QuestCycleDay || day == expected.QuestCycleDay && daily is null) return expected;
-        using var db = database.Open();
-        using var write = database.BeginWrite(db, "CharacterRepository.AdvanceQuestCycle", deferred: true);
-        using var tx = write.Transaction;
-        var result = AdvanceQuestCycleInTransaction(db, tx, owner, expected, day, daily);
-        tx.Commit();
-        return result;
+        return database.RunReplayableWrite("CharacterRepository.AdvanceQuestCycle",
+            (db, tx) => AdvanceQuestCycleInTransaction(db, tx, owner, expected, day, daily), deferred: true);
     });
 
     internal void ValidateAdvanceQuestCycle(AccountOwners.Lease owner, Character expected, int day, QuestAutoDailyPlan? daily)
@@ -204,30 +218,7 @@ internal sealed partial class CharacterRepository
         command.CommandText = "DELETE FROM account_completed_quests WHERE account=@account AND daily_period>0 AND daily_period<@day";
         command.ExecuteNonQuery();
         if (daily is not null)
-        {
-            // 只替换本次规划改变的自动每日槽；其它活动任务的接取身份和中间进度保持。
-            var changed = current.ActiveMainQuests.Except(daily.ActiveAfter).Select(row => row.QuestId)
-                .Concat(daily.ActiveAfter.Except(current.ActiveMainQuests).Select(row => row.QuestId)).Distinct().ToHashSet();
-            DirectoryBind(command, "@quest", 0);
-            foreach (ushort questId in changed)
-            {
-                command.Parameters["@quest"].Value = questId;
-                command.CommandText = "DELETE FROM character_active_main_quests WHERE character_id=@id AND quest_id=@quest";
-                command.ExecuteNonQuery();
-            }
-            DirectoryBind(command, "@slot", 0);
-            DirectoryBind(command, "@scalar", 0);
-            DirectoryBind(command, "@acceptance", "");
-            foreach (var assigned in daily.ActiveAfter.Where(row => changed.Contains(row.QuestId)))
-            {
-                command.Parameters["@quest"].Value = assigned.QuestId;
-                command.Parameters["@slot"].Value = assigned.Slot;
-                command.Parameters["@scalar"].Value = assigned.ConditionState;
-                command.Parameters["@acceptance"].Value = assigned.AcceptanceId.ToString("N");
-                command.CommandText = "INSERT INTO character_active_main_quests(character_id,slot,quest_id,condition_state,acceptance_id) VALUES(@id,@slot,@quest,@scalar,@acceptance)";
-                command.ExecuteNonQuery();
-            }
-        }
+            WriteActiveQuestChanges(db, tx, expected.Id, current.ActiveMainQuests, daily.ActiveAfter);
         command.CommandText = "UPDATE characters SET quest_cycle_day=@day,revision=revision+1 WHERE id=@id AND account=@account AND revision=@revision";
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("任务周期revision已变化");
         var committed = Require(db, tx, owner.Account, expected.Name);

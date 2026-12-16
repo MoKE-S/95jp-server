@@ -296,7 +296,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
                 T result = default!;
                 code = 0;
                 try { result = body(db, tx); }
-                catch (MySqlException error) when (attempt < retries && error.Number is 1213 or 1205)
+                catch (MySqlException error) when (error.Number is 1213 or 1205)
                 {
                     // 1205 可能只回滚当前语句。必须收到整个事务的 ROLLBACK 成功响应。
                     // 1213 若服务器已撤销事务，ROLLBACK 仍可确认当前连接无原事务。
@@ -304,6 +304,11 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
                     catch (Exception rollbackError) when (rollbackError is DbException or InvalidOperationException)
                     {
                         System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+                    }
+                    if (attempt == retries)
+                    {
+                        error.Data[SqliteBusyRetry.RolledBackAttempts] = attempt + 1;
+                        throw;
                     }
                     code = error.Number;
                 }

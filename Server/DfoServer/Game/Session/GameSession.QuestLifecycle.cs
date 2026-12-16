@@ -19,6 +19,25 @@ internal sealed partial class GameSession
     private sealed record PendingQuestLifecycle(QuestLifecyclePlan Plan, long SelectionEpoch, SessionPhase Phase,
         DungeonRunIdentity? Identity, QuestClientCondition? Condition);
     private PendingQuestLifecycle? pendingQuestLifecycle;
+
+    // 调用方已持有账号租约。重试的本次回滚不能证明上一次未知提交未发生。
+    private QuestLifecycleCommit CommitPendingLifecycle(PendingQuestLifecycle request)
+    {
+        var previous = pendingQuestLifecycle;
+        pendingQuestLifecycle = request;
+        try { return repository.CommitQuestLifecycle(owner, request.Plan); }
+        catch (Exception error) when (ConfirmedWriteRollback.Matches(error))
+        {
+            if (ReferenceEquals(pendingQuestLifecycle, request) && SelectionEpoch == request.SelectionEpoch &&
+                ReferenceEquals(Selected, request.Plan.Expected))
+            {
+                pendingQuestLifecycle = previous;
+                if (previous is null && request.Plan.SceneClear is { } clear)
+                    request.Plan.SceneClearRun?.CancelUncommittedPassiveClear(clear);
+            }
+            throw;
+        }
+    }
     private sealed record PendingCinematicClear(ushort QuestId, Guid AcceptanceId, long SelectionEpoch,
         DungeonRunIdentity Identity, DungeonMap Map, QuestCatalog Quests, ItemCatalog Items,
         GoldLimitCatalog GoldLimits, EpicPieceCatalog Pieces);
@@ -189,8 +208,7 @@ internal sealed partial class GameSession
             if (epicRoadQuest && capture.Pending is null && (!IsCurrentEpicRoad2019QuestSchedule(epicRoadSchedule) ||
                 plan.RequiredEvent is not { } epicRequired || !epicRequired.Matches(epicRoadSchedule!)))
                 return refusal with { Reason = "星河裂缝活动前提已变化" };
-            pendingQuestLifecycle = new(plan, capture.SelectionEpoch, capture.Phase, capture.Identity, condition);
-            var commit = repository.CommitQuestLifecycle(owner, plan);
+            var commit = CommitPendingLifecycle(new(plan, capture.SelectionEpoch, capture.Phase, capture.Identity, condition));
             var receipt = refusal with { Character = commit.Character, Commit = commit, Outcome = QuestLifecycleOutcome.Committed, Reason = "任务事务已提交" };
             // 原操作已提交但投影失效时，只交回实际回执供Handler收尾；保留冻结计划，不安装新快照或绑定旧Run。
             if (!commit.ProjectionCurrent) return receipt with { Reason = "任务事务已提交，当前投影已失效，需重新选角恢复" };

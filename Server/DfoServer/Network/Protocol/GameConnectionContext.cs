@@ -166,7 +166,13 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
 
     public void Disconnect() => connection.Disconnect();
 
-    public Task Reply(CmdPacketType opcode, byte[] body, string action, Func<bool>? canSend = null) => Sender.Send(1, (ushort)opcode, body, action, canSend);
+    internal long QuestReplies { get; private set; }
+    public Task Reply(CmdPacketType opcode, byte[] body, string action, Func<bool>? canSend = null)
+    {
+        if (opcode is CmdPacketType.ACCEPT_QUEST or CmdPacketType.GIVEUP_QUEST or CmdPacketType.SET_QUEST_TRIGGER or CmdPacketType.FINISH_QUEST)
+            QuestReplies++;
+        return Sender.Send(1, (ushort)opcode, body, action, canSend);
+    }
     public Task Reply(ClientFailurePacket packet, string action, Func<bool> canSend)
     {
         ArgumentNullException.ThrowIfNull(canSend);

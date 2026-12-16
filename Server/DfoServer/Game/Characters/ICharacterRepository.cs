@@ -21,6 +21,13 @@ internal interface IExpertJobSetter
         (int Grade, int Endurance)? machine = null);
 }
 
+// 只有仓储已确认整笔回滚才设置；业务层不能从错误码推断提交结果。
+internal static class ConfirmedWriteRollback
+{
+    internal static readonly object Attempts = new();
+    internal static bool Matches(Exception error) => error.Data[Attempts] is int;
+}
+
 internal interface ICharacterRepository
 {
     DfoServer.GameWorld.Characters.FatigueBatteryCatalog? FatigueBatteryCatalog => null;

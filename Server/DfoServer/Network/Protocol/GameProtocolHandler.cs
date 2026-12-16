@@ -452,7 +452,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             // 忙锁重试耗尽只记录诊断并丢弃当前包；记录阶段、opcode 与尝试次数，便于和同连接其它包关联。
             void LogBusy(string stage, Packet request, string name, int attempts, System.Data.Common.DbException error) =>
                 log.Write("db_busy", new { Connection = connection.Id, Phase = session.Phase.ToString(), request.Kind, request.Opcode,
-                    Name = name, Stage = stage, Attempts = attempts, ProviderCode = error is SqliteException sqlite ? sqlite.SqliteErrorCode : error.ErrorCode });
+                    Name = name, Stage = stage, Attempts = attempts, ProviderCode = error is SqliteException sqlite ? sqlite.SqliteErrorCode : error is MySqlConnector.MySqlException maria ? maria.Number : error.ErrorCode });
 
             var clientSequence = new ClientRequestSequence();
             var readAhead = new DungeonDeathWaveReader(connection);
@@ -478,6 +478,9 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                 var beforeTrade = session.CapturePlayerTrade(requireEligible: false);
                 tradeParticipant = beforeTrade?.Participant ?? tradeParticipant;
                 var beforeTradeView = tradeParticipant is { } capturedTrade ? trade?.Find(capturedTrade) : null;
+                long questReplies = context.QuestReplies;
+                long questEpoch = session.SelectionEpoch;
+                bool rolledBack = false;
                 var (dispatched, result) = await SqliteBusyRetry.TryExecuteAsync(async () =>
                 {
                     // 另一连接的副职业交易会保留本门禁到发布完成；日周期也不能绕过它替换 Selected。
@@ -510,10 +513,26 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                         wave = null;
                     }
                     return await commands.DispatchAsync(context, request);
-                }, connection.Stop, (error, attempts) => LogBusy("dispatch", request, name, attempts, error));
-                // 瞬时忙锁不是连接故障：丢掉这一包继续读下一帧，会话保持在线；其它数据库错误仍按原语义关闭连接。
+                }, connection.Stop, (error, attempts) =>
+                {
+                    rolledBack = error.Data[SqliteBusyRetry.RolledBackAttempts] is int;
+                    LogBusy("dispatch", request, name, attempts, error);
+                });
                 if (!dispatched)
+                {
+                    var opcode = (CmdPacketType)request.Opcode;
+                    // 31/32 与 33/34 分别沿用生命周期和条件/交付的中立拒绝，绝不重放分发。
+                    ushort refusal = opcode switch
+                    {
+                        CmdPacketType.ACCEPT_QUEST or CmdPacketType.GIVEUP_QUEST => 18,
+                        CmdPacketType.SET_QUEST_TRIGGER or CmdPacketType.FINISH_QUEST => 19,
+                        _ => 0
+                    };
+                    if (rolledBack && refusal != 0 && context.QuestReplies == questReplies)
+                        await context.Reply(opcode, QuestPackets.Rejected(refusal), "quest_busy_rejected",
+                            () => context.Owner.IsCurrent && session.SelectionEpoch == questEpoch && !connection.Stop.IsCancellationRequested);
                     continue;
+                }
                 if (result == CommandResult.CloseConnection)
                     return;
                 var afterTrade = session.CapturePlayerTrade(requireEligible: false);

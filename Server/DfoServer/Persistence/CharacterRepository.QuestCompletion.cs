@@ -20,12 +20,8 @@ internal sealed partial class CharacterRepository
     public QuestCompletionCommit CommitQuestCompletion(AccountOwners.Lease owner, QuestCompletionPlan plan) => owner.Execute(() =>
     {
         ValidateCommitQuestCompletion(owner, plan);
-        using var db = database.Open();
-        using var write = database.BeginWrite(db, "CharacterRepository.CommitQuestCompletion", deferred: true);
-        using var tx = write.Transaction;
-        var result = CommitQuestCompletionInTransaction(db, tx, owner, plan);
-        tx.Commit();
-        return result;
+        return database.RunReplayableWrite("CharacterRepository.CommitQuestCompletion",
+            (db, tx) => CommitQuestCompletionInTransaction(db, tx, owner, plan), deferred: true);
     });
 
     internal void ValidateCommitQuestCompletion(AccountOwners.Lease owner, QuestCompletionPlan plan)

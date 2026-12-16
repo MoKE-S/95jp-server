@@ -260,8 +260,7 @@ internal sealed partial class GameSession
             if (!CanUseExpertJob() || !ReferenceEquals(pendingQuestLifecycle, capture.Pending) ||
                 !CanPublishQuestLifecycle(refusal) || !expertJobStoreOpen)
                 throw new InvalidOperationException("副职业教程规划的原选角已失效");
-            pendingQuestLifecycle = new(plan, capture.SelectionEpoch, capture.Phase, capture.Identity, null);
-            var commit = repository.CommitQuestLifecycle(owner, plan);
+            var commit = CommitPendingLifecycle(new(plan, capture.SelectionEpoch, capture.Phase, capture.Identity, null));
             var receipt = refusal with { Character = commit.Character, Commit = commit,
                 Outcome = QuestLifecycleOutcome.Committed, Reason = "副职业教程事实已提交" };
             if (!commit.ProjectionCurrent) return receipt with { Reason = "副职业教程已提交，当前投影已失效" };

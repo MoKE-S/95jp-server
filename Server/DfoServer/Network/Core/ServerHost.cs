@@ -27,7 +27,30 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
     readonly ConcurrentDictionary<int, Task> active = new();
     int counter;
     readonly SemaphoreSlim channelConnections = new(64, 64);
-    readonly SemaphoreSlim gameConnections = new(128, 128);
+    readonly SemaphoreSlim gameConnections = new(options.MaxGameConnections, options.MaxGameConnections);
+    long rejectedGameConnections;
+    long reportedGameConnections;
+    readonly object rejectionGate = new();
+    Timer? rejectionTimer;
+
+    void RecordGameRejection()
+    {
+        lock (rejectionGate)
+        {
+            if (++rejectedGameConnections != 1) return;
+            PublishRejections();
+            rejectionTimer = new Timer(_ => { lock (rejectionGate) PublishRejections(); }, null, 5000, 5000);
+        }
+    }
+
+    // 所有游戏监听共享同一个窗口；退出时先等待回调结束，再补齐尾窗。
+    void PublishRejections()
+    {
+        long added = rejectedGameConnections - reportedGameConnections;
+        if (added == 0) return;
+        log.Write("game_connection_limit", new { options.MaxGameConnections, Added = added, Total = rejectedGameConnections });
+        reportedGameConnections = rejectedGameConnections;
+    }
     readonly SemaphoreSlim nativeConnections = new(128, 128);
     readonly object peerGate = new();
     readonly Dictionary<IPAddress, int> remotePeerCounts = new();
@@ -204,6 +227,8 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
                 finally
                 {
                     // 预热不是常驻worker，不能参与WhenAny退出判定；即使其它收尾失败也必须等它退出。
+                    if (rejectionTimer is not null) await rejectionTimer.DisposeAsync();
+                    PublishRejections();
                     await warmup;
                     // 监听退出后不再新增连接，才能等待完整的连接清理集合。
                     await Task.WhenAll(active.Values);
@@ -266,10 +291,24 @@ internal sealed class ServerHost(ServerOptions options, IConnectionProtocol chan
                 client.Dispose();
                 continue;
             }
-            if (!pool.Wait(0))
+            // 每个游戏监听只允许当前 accept 短等一个退场名额，不排无界任务，也不提前释放旧会话。
+            bool game = pool == gameConnections;
+            bool admitted = false;
+            try
             {
-                ReleasePeerSlot(trackedPeer);
-                client.Dispose();
+                admitted = pool.Wait(0) || (game && await pool.WaitAsync(250, stop));
+            }
+            finally
+            {
+                if (!admitted)
+                {
+                    ReleasePeerSlot(trackedPeer);
+                    client.Dispose();
+                }
+            }
+            if (!admitted)
+            {
+                if (game) RecordGameRejection();
                 continue;
             }
 

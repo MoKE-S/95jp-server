@@ -901,6 +901,8 @@ internal static class TcpRegressionTests
         ("booster-selection", BoosterSelectionTcpTests.RunAsync),
         ("returning-adventurer-items", ReturningAdventurerItemTcpTests.RunAsync),
         ("booster-equipment", BoosterEquipmentTcpTests.RunAsync),
+        ("quest-write", QuestWriteTests.RunAsync),
+        ("connection-capacity", ConnectionCapacityTests.RunAsync),
         ("authentication", AuthenticationTcpTests.RunAsync),
         ("native-login", NativeLoginTcpTests.RunAsync),
         ("native-channel", NativeChannelTcpTests.RunAsync),

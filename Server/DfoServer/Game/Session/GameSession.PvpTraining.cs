@@ -86,8 +86,7 @@ internal sealed partial class GameSession
         else plan=manual ? QuestLifecyclePlan.ObtainPvpTrainingManual(expected,quest,run,items!,goldLimits!,pieces!) : run.Entry.IsCombo ? QuestLifecyclePlan.ObservePvpTrainingCombo(expected,quest,run) :
             QuestLifecyclePlan.ObservePvpTrainingWin(expected,quest,run);
         if (plan is null) return receipt with {Outcome=QuestLifecycleOutcome.Unchanged};
-        pendingQuestLifecycle=new(plan,SelectionEpoch,Phase,null,condition);
-        var commit=repository.CommitQuestLifecycle(owner,plan);
+        var commit = CommitPendingLifecycle(new(plan, SelectionEpoch, Phase, null, condition));
         receipt=receipt with {Character=commit.Character,Commit=commit,Outcome=QuestLifecycleOutcome.Committed};
         if (!commit.ProjectionCurrent) return receipt;
         Selected=commit.Character;
