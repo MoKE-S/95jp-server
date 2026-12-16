@@ -85,7 +85,11 @@ internal sealed partial class CharacterRepository
         }).ToArray();
     });
 
-    public Character LoadCharacter(AccountOwners.Lease owner, ushort slot) => owner.Execute(() =>
+    public Character LoadCharacter(AccountOwners.Lease owner, ushort slot) => ReadSlot(owner, slot, null);
+
+    public Character ReloadRewardAssets(AccountOwners.Lease owner, Character selected) => ReadSlot(owner, selected.Slot, selected);
+
+    Character ReadSlot(AccountOwners.Lease owner, ushort slot, Character? selected) => owner.Execute(() =>
     {
         using var db = database.Open();
         using var transaction = AccountDatabase.ReadSnapshot(db);
@@ -101,7 +105,12 @@ internal sealed partial class CharacterRepository
                 throw new InvalidDataException("Slot not found");
             character = Read(reader);
         }
-        return ReadProgress(db, character, transaction);
+        if (selected is null || character.Id != selected.Id || character.Revision != selected.Revision)
+            return ReadProgress(db, character, transaction);
+        // 同版本也必须重读资产：其他角色可改变账号库存。仅在原安装判据明确无差量时省去其它子表。
+        var inventory = ReadInventory(db, character.Id, transaction);
+        return new InventoryPlan(selected.Inventory, inventory, "clear_reward").Changed
+            ? ReadProgress(db, character, transaction, loadedInventory: inventory) : selected;
     });
 
     // 仅在一次完整列表读取中共享，不跨请求缓存账号余额、限购或仓库。

@@ -85,6 +85,7 @@ internal interface ICharacterRepository
     DfoServer.Game.Currency.AccountWallet LoadAccountWallet(AccountOwners.Lease owner);
     CharacterRosterEntry[] ListRoster(AccountOwners.Lease owner);
     Character LoadCharacter(AccountOwners.Lease owner, ushort slot);
+    Character ReloadRewardAssets(AccountOwners.Lease owner, Character selected) => LoadCharacter(owner, selected.Slot);
     Character[] List(AccountOwners.Lease owner);
     bool NameExists(string name);
     Character Create(AccountOwners.Lease owner, NewCharacter character);
@@ -188,6 +189,9 @@ internal interface ICharacterRepository
         throw new NotSupportedException("仓库不支持副本进入次数");
     System.Collections.Immutable.ImmutableArray<StoredDungeonIncount> LoadDungeonIncounts(AccountOwners.Lease owner, ushort characterId) =>
         throw new NotSupportedException("仓库不支持批量查询副本进入次数");
+    IReadOnlyDictionary<int, DungeonIncountUsage> LoadEntryDisplay(AccountOwners.Lease owner, ushort characterId,
+        IReadOnlyDictionary<int, DungeonIncountPeriod> periods) => periods.ToDictionary(row => row.Key,
+            row => LoadDungeonIncount(owner, characterId, row.Key, row.Value));
     DungeonIncountCommit? CommitDungeonIncountEntry(AccountOwners.Lease owner, Character expected, int dungeon, DungeonIncountPeriod now,
         DfoServer.GameWorld.Dungeons.DungeonIncountRow? row, InventoryPlan? consumption,
         System.Collections.Immutable.ImmutableArray<AccountIncountCharge> account = default, bool increment = true, bool check = true) =>

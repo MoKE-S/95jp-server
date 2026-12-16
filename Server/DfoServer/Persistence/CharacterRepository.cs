@@ -151,7 +151,7 @@ internal sealed partial class CharacterRepository(AccountDatabase database, DfoS
     };
     internal static Character ReadProgress(DbConnection db, Character character, DbTransaction? transaction = null, AccountInventory? shared = null,
         (int[] Completed, System.Collections.Immutable.ImmutableDictionary<int,int> Daily, System.Collections.Immutable.ImmutableDictionary<int,byte> Answers)? accountQuests = null,
-        InventorySnapshot? reuseInventory = null)
+        InventorySnapshot? reuseInventory = null, InventorySnapshot? loadedInventory = null)
     {
         character = ReadQuestProgress(db, character, transaction, accountQuests);
         using var query = db.CreateCommand();
@@ -177,7 +177,7 @@ internal sealed partial class CharacterRepository(AccountDatabase database, DfoS
             ActiveMainQuests = ReadActiveMainQuests(db, character.Id, transaction),
             Learning = ReadLearning(db, character.Id, transaction),
             PermanentStats = ReadPermanentStats(db, character.Id, transaction),
-            Inventory = ReadInventory(db, character.Id, transaction, shared, reuseInventory),
+            Inventory = loadedInventory ?? ReadInventory(db, character.Id, transaction, shared, reuseInventory),
             SkillSwitchInventory = ReadSkillSwitchInventory(db, character.Id, transaction),
             DungeonState = ReadDungeonState(db, character.Id, transaction),
             Tutorial = ReadTutorial(db, character.Id, transaction),

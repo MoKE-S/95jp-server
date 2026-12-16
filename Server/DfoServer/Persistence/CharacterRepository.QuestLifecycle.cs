@@ -205,7 +205,8 @@ internal sealed partial class CharacterRepository
     {
         ValidateAdvanceQuestCycle(owner, expected, day, daily);
         if (day < expected.QuestCycleDay || day == expected.QuestCycleDay && daily is null) return expected;
-        var current = Require(db, tx, owner.Account, expected.Name);
+        var row = RequireRow(db, tx, owner.Account, expected.Name);
+        var current = ReadQuestProgress(db, row, tx) with { ActiveMainQuests = ReadActiveMainQuests(db, row.Id, tx) };
         if (current.Id != expected.Id || current.Revision != expected.Revision || !QuestCycle.Same(current, expected) ||
             !current.CompletedQuests.SequenceEqual(expected.CompletedQuests) || !current.ActiveMainQuests.SequenceEqual(expected.ActiveMainQuests))
             throw new InvalidOperationException("任务周期的原角色或进度快照已失效");

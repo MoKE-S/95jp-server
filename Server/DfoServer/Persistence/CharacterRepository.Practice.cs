@@ -15,8 +15,8 @@ internal sealed partial class CharacterRepository
         using var db = database.Open();
         using var write = database.BeginWrite(db, "CharacterRepository.ResetPracticeDay", deferred: true);
         using var tx = write.Transaction;
-        var current = Require(db, tx, owner.Account, expected.Name);
-        if (current.Id != expected.Id || current.Revision != expected.Revision || current.DungeonState != before)
+        var current = RequireRow(db, tx, owner.Account, expected.Name);
+        if (current.Id != expected.Id || current.Revision != expected.Revision || ReadDungeonState(db, current.Id, tx) != before)
             throw new InvalidOperationException("练习日切的角色快照已变化");
         using var command = db.CreateCommand();
         command.Transaction = tx;

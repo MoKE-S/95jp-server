@@ -63,6 +63,37 @@ internal sealed partial class CharacterRepository
         return ReadDungeonIncount(db, tx, characterId, owner.Account, dungeon, now);
     }
 
+    // 仅用于整组 550 显示。用量与追加券可能只有其中一行，且日/周日期各自独立。
+    public IReadOnlyDictionary<int, DungeonIncountUsage> LoadEntryDisplay(AccountOwners.Lease owner, ushort characterId,
+        IReadOnlyDictionary<int, DungeonIncountPeriod> periods) => owner.Execute(() =>
+    {
+        using var db = database.Open();
+        using var query = db.CreateCommand();
+        query.CommandText = """
+            SELECT dungeon,day,daily_used,week,weekly_used,0 FROM character_dungeon_incount
+            WHERE character_id=@id AND account=@account
+            UNION ALL
+            SELECT dungeon,day,daily_extra,week,weekly_extra,1 FROM character_dungeon_incount_extra
+            WHERE character_id=@id AND account=@account
+            """;
+        GuildBind(query, "@id", characterId);
+        GuildBind(query, "@account", owner.Account);
+        using var reader = query.ExecuteReader();
+        var result = new Dictionary<int, DungeonIncountUsage>();
+        while (reader.Read())
+        {
+            int key = reader.GetInt32(0);
+            if (!periods.TryGetValue(key, out var period)) continue;
+            var value = DungeonIncountPolicy.Current(new(reader.GetInt32(2), reader.GetInt32(4)),
+                new(reader.GetInt32(1), reader.GetInt32(3)), period);
+            var prior = result.GetValueOrDefault(key);
+            result[key] = reader.GetInt32(5) == 0
+                ? prior with { DailyUsed = value.DailyUsed, WeeklyUsed = value.WeeklyUsed }
+                : prior with { DailyExtra = value.DailyUsed, WeeklyExtra = value.WeeklyUsed };
+        }
+        return result;
+    });
+
     public ImmutableArray<StoredDungeonIncount> LoadDungeonIncounts(AccountOwners.Lease owner, ushort characterId) => owner.Execute(() =>
     {
         using var db = database.Open();

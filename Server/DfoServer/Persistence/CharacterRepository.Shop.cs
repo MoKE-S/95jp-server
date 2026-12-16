@@ -13,23 +13,23 @@ internal sealed partial class CharacterRepository
         using var command = db.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
-            SELECT npc_id,item_id,character_id,reset_daily,day,count FROM shop_purchase_counts
-            WHERE account=@account AND character_id=@id ORDER BY npc_id,item_id,character_id,reset_daily;
+            SELECT npc_id,item_id,character_id,reset_daily,day,count,0 AS rule_period,0 AS source_kind
+            FROM shop_purchase_counts WHERE account=@account AND character_id=@id
+            UNION ALL
+            SELECT 0,item_id,character_id,0,day,count,period,1 FROM item_purchase_counts
+            WHERE account=@account AND character_id=@id
+            ORDER BY source_kind,npc_id,item_id,character_id,reset_daily,rule_period
             """;
         DirectoryBind(command, "@account", DirectoryText(db, account));
         DirectoryBind(command, "@id", characterId);
         var rows = ImmutableArray.CreateBuilder<ShopPurchaseCount>();
-        using (var reader = command.ExecuteReader())
-            while (reader.Read())
-                rows.Add(new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2) == 0, reader.GetBoolean(3), reader.GetInt32(4), reader.GetInt32(5)));
-        command.CommandText = """
-            SELECT item_id,period,day,count FROM item_purchase_counts
-            WHERE account=@account AND character_id=@id ORDER BY item_id,period;
-            """;
-        using (var reader = command.ExecuteReader())
-            while (reader.Read())
-                rows.Add(new(0, reader.GetInt32(0), characterId == 0, false, reader.GetInt32(2), reader.GetInt32(3))
-                { Period = (ItemPurchasePeriod)reader.GetInt32(1) });
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+            rows.Add(new(reader.GetInt32(0), reader.GetInt32(1), reader.GetInt32(2) == 0, reader.GetBoolean(3),
+                reader.GetInt32(4), reader.GetInt32(5))
+            {
+                Period = reader.GetInt32(7) == 0 ? ItemPurchasePeriod.Legacy : (ItemPurchasePeriod)reader.GetInt32(6)
+            });
         return rows.ToImmutable();
     }
 

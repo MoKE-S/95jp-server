@@ -56,7 +56,23 @@ internal static partial class DungeonIncountTicketTests
                 plan.Source with { Core = plan.Source.Core with { ExpireTime = (int)clock.GetUtcNow().ToUnixTimeSeconds() } } })
                 Reject<InvalidDataException>(() => service.Prepare(saved with { Inventory = saved.Inventory with
                     { Items = saved.Inventory.Items.Replace(plan.Source, source) } }, slot), "锁定或过期券不消费");
+            void VerifyDisplay()
+            {
+                var id = session.Selected!.Id;
+                var periods = incounts.Rows.Where(r => r.Limit > 0).Select(r => r.CountKey).Distinct()
+                    .ToDictionary(key => key, key => DungeonIncountPolicy.Period(clock.GetUtcNow(), incounts.WeeklyResetDay(key)));
+                using var scope = Game.DirectoryMetrics.Begin("incount_test");
+                long beforeRead = Game.DirectoryMetrics.Count("incount_test.lease");
+                var rows = repository.LoadEntryDisplay(owner, id, periods);
+                That(!Game.DirectoryMetrics.Enabled || Game.DirectoryMetrics.Count("incount_test.lease") == beforeRead + 1,
+                    "整组次数展示共用一次租库");
+                foreach (var (key, period) in periods)
+                    That(rows.GetValueOrDefault(key) == repository.LoadDungeonIncount(owner, id, key, period),
+                        "追加券、日周重置与原逐行权威读取一致");
+            }
+            VerifyDisplay();
             var used = session.UseDungeonIncountTicket(slot, service, repository);
+            VerifyDisplay();
             That(used.Outcome == ConsumableUseOutcome.Committed && used.Counts.All(count => count.Daily == 2 && count.Weekly == 3) &&
                 Usage() == new DungeonIncountUsage(0, 0, 1, 1) && repository.LoadCharacter(owner, 0).Inventory.Find(slot) is null,
                 "未耗尽也可预存日周各一次，扣一券与额度同事务");
@@ -71,11 +87,13 @@ internal static partial class DungeonIncountTicketTests
                     "实际入场事务可消费基础和追加额度");
             That(repository.CommitDungeonIncountEntry(owner, current, row.CountKey, period, row, null) is null &&
                 Usage() == new DungeonIncountUsage(2, 2, 1, 1), "追加额度恰好耗尽后拒绝，不重置已用次数");
+            VerifyDisplay();
             var old = service.Prepare(current, new(InventoryListType.Main, 66));
             clock.Advance(TimeSpan.FromSeconds(1));
             Reject<InvalidOperationException>(() => repository.CommitDungeonIncountTicket(owner, old, clock.GetUtcNow()), "跨日旧规划不得扣券加次");
             That(Usage() == new DungeonIncountUsage(0, 2, 0, 1) && DungeonIncountPolicy.CanEnter(row, Usage()),
                 "06点只重置日额度和已用次数，未耗尽周追加保留");
+            VerifyDisplay();
             repository = new CharacterRepository(path);
             That(Usage() == new DungeonIncountUsage(0, 2, 0, 1), "重开库保留周追加，不读取成基础额度");
             var lost = new LostStore(repository);
@@ -90,6 +108,7 @@ internal static partial class DungeonIncountTicketTests
             clock.Advance(DateTimeOffset.Parse("2026-10-29T06:00:00+08:00") - clock.GetUtcNow());
             That(Usage() == default && DungeonIncountPolicy.DailyRemaining(row, Usage()) == 1 && DungeonIncountPolicy.WeeklyRemaining(row, Usage()) == 2,
                 "周四06点日周追加与已用次数分别归零，不把旧额度带到新周");
+            VerifyDisplay();
             using var replacement = owners.Acquire(owner.Account, () => { });
             Reject<InvalidOperationException>(() => repository.CommitDungeonIncountTicket(owner, old, clock.GetUtcNow()), "旧owner不能扣券加次");
         }

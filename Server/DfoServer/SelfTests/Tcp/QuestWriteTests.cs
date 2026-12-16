@@ -90,6 +90,36 @@ internal static class QuestWriteTests
         }
     }
 
+    // 首次原生换频与返回选角的场景包不同；相同角色的静态资产及任务段必须逐包一致。
+    static void CheckReselection(TcpPeer peer, Character character, List<WirePacket> first)
+    {
+        static bool Stable(WirePacket p) => p.Kind == 0 && p.Opcode is 13 or 351 or 356 or 1449 or 950 or 53 or 427 or 1152;
+        var expected = first.Where(Stable).ToArray();
+        That(expected.Select(p => p.Opcode).SequenceEqual(new ushort[]
+            { 13, 351, 356, 13, 13, 13, 1449, 13, 13, 13, 13, 950, 53, 427, 1152, 356 }), "首角静态资产与任务包序");
+        peer.Send(7);
+        while (peer.Read() is not { Kind: 1, Opcode: 7, Body: [1] }) { }
+        while (peer.Read() is not { Kind: 0, Opcode: 2 }) { }
+        peer.Send(4, BitConverter.GetBytes(character.Slot));
+        peer.SendBarrier();
+        int index = 0, selected = 0;
+        while (true)
+        {
+            var packet = peer.Read();
+            if (packet is { Kind: 1, Opcode: 1347, Body: [1] }) break;
+            if (packet is { Kind: 1, Opcode: 4 })
+            {
+                That(packet.Body[0] == 1 && BitConverter.ToUInt16(packet.Body, 9) == character.Id, "重选 ACK 绑定同一角色");
+                selected++;
+            }
+            if (!Stable(packet)) continue;
+            That(selected == 1 && index < expected.Length && packet.Opcode == expected[index].Opcode &&
+                packet.Body.SequenceEqual(expected[index].Body), $"重选静态包字节与顺序 {index}");
+            index++;
+        }
+        That(selected == 1 && index == expected.Length, "重选无遗漏或重复");
+    }
+
     static async Task ConcurrentQuests(ServerOptions options, string root, TcpTestResources r, MariaDbAccountDatabase db)
     {
         const int size = 16;
@@ -129,18 +159,31 @@ internal static class QuestWriteTests
             {
                 var peer = TcpPeer.Open(fixture, $"questbench{i:D2}");
                 peers.Add(peer);
+                long sqlBefore = Game.DirectoryMetrics.Count("selection.sql");
+                long rentsBefore = Game.DirectoryMetrics.Count("selection.lease");
                 peer.Send(4, BitConverter.GetBytes(characters[i].Slot));
                 peer.SendBarrier();
                 int selected = 0;
+                var entry = new List<WirePacket>();
                 while (true)
                 {
                     var packet = peer.Read();
                     if (packet is { Kind: 1, Opcode: 1347 }) break;
+                    if (i == 0) entry.Add(packet);
                     if (packet is not { Kind: 1, Opcode: 4 }) continue;
                     selected++;
                     That(packet.Body[0] == 1 && BitConverter.ToUInt16(packet.Body, 9) == characters[i].Id, "选角 ACK 必须绑定真库角色");
                 }
                 That(selected == 1, "选角仅一次应答");
+                if (i == 0 && Game.DirectoryMetrics.Enabled)
+                {
+                    long sql = Game.DirectoryMetrics.Count("selection.sql") - sqlBefore;
+                    long rents = Game.DirectoryMetrics.Count("selection.lease") - rentsBefore;
+                    // 该夹具首角没有并发选角；基线约 800 次执行。只约束固定夹具，不限制玩家数据。
+                    That(sql is > 0 and < 700 && rents is > 0 and < 90, $"真库首角读取预算：{sql} SQL / {rents} 租用");
+                    Console.WriteLine($"Selection cold: sql={sql} leases={rents}");
+                }
+                if (i == 0) CheckReselection(peer, characters[i], entry);
             }
             static void Request(TcpPeer peer, ushort op, ushort id, bool success = true)
             {

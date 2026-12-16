@@ -42,7 +42,7 @@ internal sealed partial class CharacterRepository
         {
             ValidateInventoryPlan(expected,plan);
             using var read=AccountDatabase.ReadSnapshot(db);
-            ValidateCurrentInventoryPlan(Require(db,read,owner.Account,expected.Name),expected,plan);
+            ValidateCurrentInventoryPlan(ReadInventoryValidation(db, read, owner.Account, expected, plan), expected, plan);
             if (plan.CharacterPrecondition?.IsExpired()==true) throw new InventoryQualificationExpiredException();
             return new ServerItemCycleCommit(expected, false);
         }

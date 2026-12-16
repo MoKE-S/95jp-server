@@ -358,7 +358,7 @@ internal sealed partial class CharacterRepository
             // 免费保留源等零资产变化计划仍需验证真实角色与当前期限，不启动writer。
             using var unchangedDb = database.Open();
             using var read = AccountDatabase.ReadSnapshot(unchangedDb);
-            var current = Require(unchangedDb, read, owner.Account, expected.Name);
+            var current = ReadInventoryValidation(unchangedDb, read, owner.Account, expected, plan);
             ValidateCurrentInventoryPlan(current, expected, plan);
             if (plan.RequiredEvent is { } required && !required.Matches(ServerEventRepository.Read(unchangedDb, read, required.Schedule.EventId)))
                 throw new InventoryEventRejectedException();
@@ -424,6 +424,20 @@ internal sealed partial class CharacterRepository
         // 账号皮肤仓只允许兑换券使用改动；其余业务改动账号归属皮肤属于越权。
         if (plan.AccountSkinsChanged && plan.Reason != "skin_storage_add")
             throw new InvalidOperationException("业务不能修改账号皮肤仓");
+    }
+
+    // 零变更计划只消费 ValidateCurrentInventoryPlan 的字段，不把这个局部视图安装为角色。
+    // 每次仍在新快照里实读全部库存、账号共享资产、职业技能与婚姻资格。
+    static Character ReadInventoryValidation(DbConnection db, DbTransaction tx, string account, Character expected, InventoryPlan plan)
+    {
+        var row = RequireRow(db, tx, account, expected.Name);
+        return row with
+        {
+            Inventory = ReadInventory(db, row.Id, tx),
+            Skills = ReadCharacterSkills(db, row.Id, tx),
+            Marriage = ReadMarriage(db, tx, row.Id),
+            Learning = plan.UnlockSkillTree ? ReadLearning(db, row.Id, tx) : row.Learning
+        };
     }
 
     static void ValidateCurrentInventoryPlan(Character current, Character expected, InventoryPlan plan)
