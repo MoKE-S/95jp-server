@@ -22,10 +22,15 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     internal readonly record struct BatchFrame(byte Kind, ushort Opcode, ReadOnlyMemory<byte> Body, string Action, bool Protected = false, Action? AfterWritten = null);
     sealed record Batch(BatchFrame[] Frames, Func<bool> Current, TaskCompletionSource<bool>? Done, bool RecoverExpiredScope);
     sealed record Output(byte Kind, ushort Opcode, byte[] Body, string Action, TaskCompletionSource? Done = null, Func<bool>? CanSend = null, bool Protected = false, Action? Written = null, Func<byte[]?>? Prepare = null, Action? AfterWritten = null, bool AllowShorter = false);
-    sealed record Message(long Epoch, Output? Own = null, RemoteTownActor? Enter = null, (ushort, long)? Move = null,
+    sealed record Message(long Epoch, Output? Own = null, RemoteTownActor? Enter = null, RemoteTownActor? Move = null,
         (ushort Id, long Membership, byte[]? Effect, Func<bool>? Current, byte[]? Prepare, byte[]? DestinationArea, bool HideActor)? Leave = null,
         TaskCompletionSource? Barrier = null, RemoteTownActor? Refresh = null, SceneActorClear Actors = SceneActorClear.Delete, long Bytes = 0, bool IsClear = false,
-        Batch? Batch = null);
+        Batch? Batch = null, SceneChunk? Chunk = null)
+    {
+        internal PumpSample? Timing { get; set; }
+    }
+    sealed record PumpSample(DirectoryMetrics.HotSelection Selection, long Enqueued);
+    internal object? DiagnosticKey { get; } = DirectoryMetrics.Enabled ? new() : null;
     readonly AccountOwners.Lease owner;
     readonly Stream stream;
     readonly CancellationTokenSource connection;
@@ -35,7 +40,6 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     int failureReported;
     readonly Channel<Message> queue = Channel.CreateBounded<Message>(new BoundedChannelOptions(256) { SingleReader = true, AllowSynchronousContinuations = false, FullMode = BoundedChannelFullMode.Wait });
     readonly object queueGate = new();
-    readonly Dictionary<(ushort, long), RemoteTownActor> moves = [];
     readonly Dictionary<ushort, long> known = [];
     readonly Task pump;
     readonly Lazy<Task> cancellation;
@@ -69,7 +73,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         get
         {
             lock (queueGate)
-                return moves.Count;
+                return pendingMoves;
         }
     }
 
@@ -252,48 +256,90 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     public void Leave(ushort id, long membership, byte[]? departureEffect = null, Func<bool>? current = null,
         byte[]? prepareEffect = null, byte[]? destinationArea = null, bool hideActor = false) =>
         Enqueue(new(Epoch, Leave: (id, membership, departureEffect, current, prepareEffect, destinationArea, hideActor)));
-    public void Move(RemoteTownActor actor)
+    public void Move(RemoteTownActor actor) => Enqueue(new(Epoch, Move: actor));
+
+    // 仅限伴随入场的可靠通知；与角色共用队列块，不参与替换。
+    internal void PostScene(ushort opcode, byte[] body, string action, Func<bool> current) =>
+        Enqueue(new(Epoch, new(0, opcode, body, action, CanSend: current)), sceneNotice: true);
+
+    // queueGate 保护尚未交给泵的块。一个块至多 32 个动作（包括每个单独的附加通知）。
+    // 可靠消息封住替换窗口；不同块只按原 FIFO 顺序消费，泵取走后不可再改。
+    const int SceneChunkSize = 32;
+    sealed class SceneChunk
     {
-        var key = (actor.Id, actor.Membership);
-        bool accepted = false;
-        lock (queueGate)
-        {
-            if (!closed && !connection.IsCancellationRequested)
-            {
-                long bytes = ActorBytes(actor);
-                if (moves.TryGetValue(key, out var previous))
-                {
-                    long difference = bytes - ActorBytes(previous);
-                    if (difference <= MaxPendingBytes - pendingBytes)
-                    {
-                        moves[key] = actor;
-                        pendingBytes += difference;
-                        accepted = true;
-                    }
-                }
-                else
-                {
-                    moves.Add(key, actor);
-                    // 移动消息只保存键，其计费随合并字典中的最新快照变化。
-                    accepted = TryEnqueue(new(Epoch, Move: key), bytes);
-                    if (!accepted)
-                        moves.Remove(key);
-                }
-            }
-        }
-        if (!accepted) { ReportFailure("move-queue"); Cancel(); }
+        internal readonly List<Message> Entries = [];
+        internal long Bytes;
+    }
+    readonly record struct DisplayKey(long Epoch, ushort Id, long Membership, bool Refresh);
+    readonly Dictionary<DisplayKey, (SceneChunk Chunk, int Index)> replaceable = [];
+    SceneChunk? tail;
+    int pendingMoves;
+    internal int PendingMessages => queue.Reader.Count;
+
+    static DisplayKey? Replacement(Message message)
+    {
+        // 公会光环可能是显式清除，套装可能带多条独立通知，不用后续普通快照覆盖。
+        if (message.Move is { } move) return new(message.Epoch, move.Id, move.Membership, false);
+        if (message.Refresh is { GuildAura.IsEmpty: true, EchonSets.Count: 0 } refresh)
+            return new(message.Epoch, refresh.Id, refresh.Membership, true);
+        return null;
     }
 
-    bool Enqueue(Message message)
+    bool QueueScene(Message message)
+    {
+        if (closed || connection.IsCancellationRequested) return false;
+        var key = Replacement(message);
+        if (key is { } id && replaceable.TryGetValue(id, out var slot))
+        {
+            long delta = message.Bytes - slot.Chunk.Entries[slot.Index].Bytes;
+            if (delta > MaxPendingBytes - pendingBytes) return false;
+            slot.Chunk.Entries[slot.Index] = message;
+            slot.Chunk.Bytes += delta;
+            pendingBytes += delta;
+            if (DirectoryMetrics.Enabled) DirectoryMetrics.Add(id.Refresh ? "scene.refreshMerged" : "scene.moveMerged");
+            return true;
+        }
+        if (message.Bytes > MaxPendingBytes - pendingBytes) return false;
+        if (tail is null || tail.Entries.Count == SceneChunkSize)
+        {
+            var chunk = new SceneChunk();
+            if (!TryEnqueue(new(message.Epoch, Chunk: chunk), 0)) return false;
+            tail = chunk;
+        }
+        if (key is { } display) replaceable.Add(display, (tail, tail.Entries.Count));
+        else replaceable.Clear();
+        if (message.Move is not null) pendingMoves++;
+        tail.Entries.Add(message);
+        tail.Bytes += message.Bytes;
+        pendingBytes += message.Bytes;
+        return true;
+    }
+
+    long Detach(SceneChunk chunk)
+    {
+        if (ReferenceEquals(tail, chunk)) tail = null;
+        for (int i = 0; i < chunk.Entries.Count; i++)
+        {
+            var item = chunk.Entries[i];
+            if (item.Move is not null) pendingMoves--;
+            if (Replacement(item) is { } key && replaceable.TryGetValue(key, out var slot) &&
+                ReferenceEquals(slot.Chunk, chunk) && slot.Index == i) replaceable.Remove(key);
+        }
+        return chunk.Bytes;
+    }
+
+    bool Enqueue(Message message, bool sceneNotice = false)
     {
         long bytes = message.Own is { } own ? own.Body.Length + 16L :
             message.Enter is { } enter ? ActorBytes(enter) :
+            message.Move is { } move ? ActorBytes(move) :
             message.Refresh is { } refresh ? ActorBytes(refresh) :
             message.Leave is { } left ? 16L + (left.HideActor ? 7 : left.DestinationArea?.Length ?? 2) + (left.Effect is { } effect ? 16L + effect.Length : 0) +
                 (left.Prepare is { } prepare ? 16L + prepare.Length : 0) : message.Actors == SceneActorClear.Hide ? 23 : 18;
         bool accepted;
         lock (queueGate)
-            accepted = TryEnqueue(message with { Bytes = bytes }, bytes);
+            accepted = sceneNotice || message.Enter is not null || message.Leave is not null || message.Move is not null || message.Refresh is not null
+                ? QueueScene(message with { Bytes = bytes }) : TryEnqueue(message with { Bytes = bytes }, bytes);
         // 标记取消并异步执行回调，不能从源账号/成员锁内重入另一账号。
         if (!accepted) RejectQueue(message);
         return accepted;
@@ -301,6 +347,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
 
     void RejectQueue(Message message)
     {
+        if (DirectoryMetrics.Enabled) DirectoryMetrics.Add(connection.IsCancellationRequested ? "queue.stopping" : "queue.rejected");
         ReportFailure("queue", new IOException($"Game send queue rejected action={message.Own?.Action ?? (message.Batch is null ? "scene" : "batch")} pending={queue.Reader.Count} bytes={PendingBytes}"));
         Cancel();
     }
@@ -309,11 +356,19 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     {
         if (closed || connection.IsCancellationRequested || bytes > MaxPendingBytes - pendingBytes)
             return false;
+        if (message.Chunk is null)
+        {
+            tail = null;
+            replaceable.Clear();
+        }
         pendingBytes += bytes;
         if (DirectoryMetrics.Enabled) DirectoryMetrics.Add(queue.Reader.Count switch
         {
             0 => "queue.empty", < 64 => "queue.low", < 192 => "queue.medium", _ => "queue.high"
         });
+        if (DirectoryMetrics.Enabled && (message.Own?.Done is not null || message.Batch?.Done is not null) &&
+            DirectoryMetrics.Selection is { } sample && ReferenceEquals(sample.ConnectionKey, DiagnosticKey))
+            message.Timing = new(sample, System.Diagnostics.Stopwatch.GetTimestamp());
         if (queue.Writer.TryWrite(message))
             return true;
         pendingBytes -= bytes;
@@ -400,6 +455,58 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                 await Write(0, (ushort)NotiPacketType.CUSTOM_ABILITY_PART_SET_OPTION, body, "town_peer_echon_set");
     }
 
+    async Task WriteScene(Message message)
+    {
+        if (message.Enter is { } enter)
+        {
+            if (await EnsureActor(enter, message.Epoch) && Visible(enter, message.Epoch))
+            {
+                await Write(0, (ushort)NotiPacketType.USER_STATE, enter.State, "town_peer_state");
+                // 资料包只建立缓存；23的远端分支才为同区域角色创建地图实体。
+                if (!enter.Area.IsEmpty && Visible(enter, message.Epoch))
+                    await Write(0, (ushort)NotiPacketType.USER_AREA, enter.Area, "town_peer_area");
+                if (Visible(enter, message.Epoch))
+                    await Write(0, (ushort)NotiPacketType.USER_POSITION, enter.Position, "town_peer_position");
+            }
+        }
+        else if (message.Refresh is { } refreshed)
+        {
+            bool alreadyKnown = known.TryGetValue(refreshed.Id, out long membership) && membership == refreshed.Membership;
+            if (await EnsureActor(refreshed, message.Epoch) && alreadyKnown && Visible(refreshed, message.Epoch))
+            {
+                await Write(0, (ushort)NotiPacketType.USERINFO, refreshed.Actor, "town_peer_equipment");
+                if (!refreshed.GuildAura.IsEmpty && Visible(refreshed, message.Epoch))
+                    await Write(0, (ushort)NotiPacketType.USERINFO, refreshed.GuildAura, "town_peer_guild_aura");
+                await WriteEchonSets(refreshed, message.Epoch);
+            }
+        }
+        else if (message.Move is { } latest)
+        {
+            if (await EnsureActor(latest, message.Epoch) && Visible(latest, message.Epoch))
+                await Write(0, (ushort)NotiPacketType.USER_POSITION, latest.Position, "town_peer_position");
+        }
+        else if (message.Leave is { } left && Epoch == message.Epoch && known.GetValueOrDefault(left.Id) == left.Membership)
+        {
+            // 出发事件与旧成员离场同队列：源已离场不抹掉已提交事件，未知Actor、旧目标视图或旧源owner仍跳过。
+            if (left.Prepare is { } prepare && owner.Execute(() => Epoch == message.Epoch && left.Current?.Invoke() != false))
+                await Write(0, (ushort)NotiPacketType.SHOW_EFFECT, prepare, "teleport_party_prepare_peer");
+            if (left.Effect is { } effect && owner.Execute(() => Epoch == message.Epoch && left.Current?.Invoke() != false))
+                await Write(0, (ushort)NotiPacketType.SHOW_EFFECT, effect, "teleport_aura_departure_peer");
+            if (Epoch == message.Epoch)
+            {
+                if (left.HideActor)
+                    await Write(0, (ushort)NotiPacketType.USER_STATE, TownPackets.HideTownEntity(left.Id), "town_peer_phase_leave");
+                else if (left.DestinationArea is { } area)
+                    await Write(0, (ushort)NotiPacketType.USER_AREA, area, "town_peer_depart_area");
+                else
+                    await Write(0, (ushort)NotiPacketType.USER_LEAVE, TownPackets.RemoveActor(left.Id), "town_peer_leave");
+                known.Remove(left.Id);
+            }
+        }
+        else if (message.Own is { } notice && owner.Execute(notice.CanSend!))
+            await Write(notice.Kind, notice.Opcode, notice.Body, notice.Action);
+    }
+
     async Task Run()
     {
         Message? active = null;
@@ -409,12 +516,11 @@ internal sealed class GameConnectionSender : IAsyncDisposable
             await foreach (var message in queue.Reader.ReadAllAsync(connection.Token))
             {
                 active = message;
-                RemoteTownActor? latest = null;
+                long dequeued = message.Timing is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
                 long activeBytes = message.Bytes;
                 bool batchWritten = false;
-                lock (queueGate)
-                    if (message.Move is { } move && moves.Remove(move, out latest))
-                        activeBytes = ActorBytes(latest);
+                if (message.Chunk is { } pending)
+                    lock (queueGate) activeBytes = Detach(pending);
                 try
                 {
                     if (message.Own is { } own)
@@ -428,6 +534,10 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                             await Write(own.Kind, own.Opcode, body, own.Action, own.Protected);
                             if (own.Written is { } written) owner.Execute(() => { written(); return true; });
                             own.AfterWritten?.Invoke();
+                            if (message.Timing is { } timing)
+                                timing.Selection.Confirm(timing.Enqueued, dequeued,
+                                    own is { Kind: 1, Opcode: 4, Action: "select_character" },
+                                    own is { Kind: 1, Opcode: 1347, Action: "scene_event_ack" });
                         }
                     }
                     else if (message.Batch is { } batch)
@@ -452,6 +562,8 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                                 frame.AfterWritten?.Invoke();
                                 if (!CurrentFrame()) { batchWritten = false; break; }
                             }
+                            if (batchWritten && message.Timing is { } timing)
+                                timing.Selection.Confirm(timing.Enqueued, dequeued, false, false);
                         }
                     }
                     else if (message.IsClear)
@@ -467,51 +579,9 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                             }
                         known.Clear();
                     }
-                    else if (message.Enter is { } enter)
+                    else if (message.Chunk is { } chunk)
                     {
-                        if (await EnsureActor(enter, message.Epoch) && Visible(enter, message.Epoch))
-                        {
-                            await Write(0, (ushort)NotiPacketType.USER_STATE, enter.State, "town_peer_state");
-                            // 资料包只建立缓存；23的远端分支才为同区域角色创建地图实体。
-                            if (!enter.Area.IsEmpty && Visible(enter, message.Epoch))
-                                await Write(0, (ushort)NotiPacketType.USER_AREA, enter.Area, "town_peer_area");
-                            if (Visible(enter, message.Epoch))
-                                await Write(0, (ushort)NotiPacketType.USER_POSITION, enter.Position, "town_peer_position");
-                        }
-                    }
-                    else if (message.Refresh is { } refreshed)
-                    {
-                        bool alreadyKnown = known.TryGetValue(refreshed.Id, out long membership) && membership == refreshed.Membership;
-                        if (await EnsureActor(refreshed, message.Epoch) && alreadyKnown && Visible(refreshed, message.Epoch))
-                        {
-                            await Write(0, (ushort)NotiPacketType.USERINFO, refreshed.Actor, "town_peer_equipment");
-                            if (!refreshed.GuildAura.IsEmpty && Visible(refreshed, message.Epoch))
-                                await Write(0, (ushort)NotiPacketType.USERINFO, refreshed.GuildAura, "town_peer_guild_aura");
-                            await WriteEchonSets(refreshed, message.Epoch);
-                        }
-                    }
-                    else if (message.Move is not null)
-                    {
-                        if (latest is not null && await EnsureActor(latest, message.Epoch) && Visible(latest, message.Epoch))
-                            await Write(0, (ushort)NotiPacketType.USER_POSITION, latest.Position, "town_peer_position");
-                    }
-                    else if (message.Leave is { } left && Epoch == message.Epoch && known.GetValueOrDefault(left.Id) == left.Membership)
-                    {
-                        // 出发事件与旧成员离场同队列：源已离场不抹掉已提交事件，未知Actor、旧目标视图或旧源owner仍跳过。
-                        if (left.Prepare is { } prepare && owner.Execute(() => Epoch == message.Epoch && left.Current?.Invoke() != false))
-                            await Write(0, (ushort)NotiPacketType.SHOW_EFFECT, prepare, "teleport_party_prepare_peer");
-                        if (left.Effect is { } effect && owner.Execute(() => Epoch == message.Epoch && left.Current?.Invoke() != false))
-                            await Write(0, (ushort)NotiPacketType.SHOW_EFFECT, effect, "teleport_aura_departure_peer");
-                        if (Epoch == message.Epoch)
-                        {
-                            if (left.HideActor)
-                                await Write(0, (ushort)NotiPacketType.USER_STATE, TownPackets.HideTownEntity(left.Id), "town_peer_phase_leave");
-                            else if (left.DestinationArea is { } area)
-                                await Write(0, (ushort)NotiPacketType.USER_AREA, area, "town_peer_depart_area");
-                            else
-                                await Write(0, (ushort)NotiPacketType.USER_LEAVE, TownPackets.RemoveActor(left.Id), "town_peer_leave");
-                            known.Remove(left.Id);
-                        }
+                        foreach (var item in chunk.Entries) await WriteScene(item);
                     }
                 }
                 finally
@@ -554,7 +624,9 @@ internal sealed class GameConnectionSender : IAsyncDisposable
 
             lock (queueGate)
             {
-                moves.Clear();
+                tail = null;
+                replaceable.Clear();
+                pendingMoves = 0;
                 pendingBytes = 0;
             }
         }

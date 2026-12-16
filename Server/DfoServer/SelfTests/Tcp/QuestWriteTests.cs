@@ -97,6 +97,7 @@ internal static class QuestWriteTests
         var expected = first.Where(Stable).ToArray();
         That(expected.Select(p => p.Opcode).SequenceEqual(new ushort[]
             { 13, 351, 356, 13, 13, 13, 1449, 13, 13, 13, 13, 950, 53, 427, 1152, 356 }), "首角静态资产与任务包序");
+        long before = Game.DirectoryMetrics.Count("hot.ackToBarrier");
         peer.Send(7);
         while (peer.Read() is not { Kind: 1, Opcode: 7, Body: [1] }) { }
         while (peer.Read() is not { Kind: 0, Opcode: 2 }) { }
@@ -118,6 +119,15 @@ internal static class QuestWriteTests
             index++;
         }
         That(selected == 1 && index == expected.Length, "重选无遗漏或重复");
+        if (Game.DirectoryMetrics.Enabled)
+        {
+            // 对端读取可早于发送泵写后回调；下一次同步屏障保证前一次已确认。
+            peer.Barrier();
+            That(Game.DirectoryMetrics.Count("hot.ackToBarrier") == before + 1, "只计热选角紧接的第一个屏障");
+            foreach (string key in new[] { "hot.inventory1", "hot.inventory2", "hot.cycle" })
+                That(Game.DirectoryMetrics.Count(key) > 0 && Game.DirectoryMetrics.Count(key + ".sql") > 0,
+                    "无变化校验记录耗时和真库执行数：" + key);
+        }
     }
 
     static async Task ConcurrentQuests(ServerOptions options, string root, TcpTestResources r, MariaDbAccountDatabase db)

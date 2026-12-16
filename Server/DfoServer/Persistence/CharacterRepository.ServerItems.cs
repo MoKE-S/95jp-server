@@ -13,6 +13,8 @@ internal sealed partial class CharacterRepository
 {
     public ServerItemCycleCommit CommitServerItemCycle(AccountOwners.Lease owner, Character expected, InventoryPlan plan) => owner.Execute(() =>
     {
+        var sample = DfoServer.Game.DirectoryMetrics.Selection;
+        var started = sample?.BeforeRead() ?? default;
         using var db = database.Open();
         var reset = plan.ResetItemIds.ToHashSet();
         List<(long Attachment, long Uid, uint Mail, string Core)> ResetMail(DbTransaction? transaction = null, bool firstOnly = false)
@@ -44,6 +46,7 @@ internal sealed partial class CharacterRepository
             using var read=AccountDatabase.ReadSnapshot(db);
             ValidateCurrentInventoryPlan(ReadInventoryValidation(db, read, owner.Account, expected, plan), expected, plan);
             if (plan.CharacterPrecondition?.IsExpired()==true) throw new InventoryQualificationExpiredException();
+            sample?.Unchanged(started, cycle: true);
             return new ServerItemCycleCommit(expected, false);
         }
         using var write = database.BeginWrite(db, "CharacterRepository.CommitServerItemCycle"); using var tx = write.Transaction;

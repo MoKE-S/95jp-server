@@ -4,7 +4,7 @@ using System.Diagnostics;
 namespace DfoServer.Game;
 
 // 单进程诊断；键仅取自固定业务枚举，绝不记录 SQL、角色或账号。
-internal static class DirectoryMetrics
+internal static partial class DirectoryMetrics
 {
     internal static readonly bool Enabled = Environment.GetEnvironmentVariable("DFO_DIRECTORY_DIAGNOSTICS") == "1";
     static readonly AsyncLocal<string?> origin = new();
@@ -24,7 +24,9 @@ internal static class DirectoryMetrics
             Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.PropagationData,
             ActivityStopped = activity =>
             {
-                if (activity.OperationName == "Execute") Record(Source + ".sql", activity.Duration.Ticks);
+                if (activity.OperationName != "Execute") return;
+                Record(Source + ".sql", activity.Duration.Ticks);
+                selection.Value?.Sql(activity.Duration.Ticks);
             }
         });
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Snapshot()));

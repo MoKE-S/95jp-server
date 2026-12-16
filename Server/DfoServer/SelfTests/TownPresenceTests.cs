@@ -369,7 +369,7 @@ internal static class TownPresenceTests
             using var slowOwner = owners.Acquire("index-slow", slowCancel.Cancel);
             using var healthyOwner = owners.Acquire("index-healthy", healthyCancel.Cancel);
             using var sourceOwner = owners.Acquire("index-source", sourceCancel.Cancel);
-            using var slowStream = new HeldStream(true);
+            using var slowStream = new HeldStream(holdOpcode: 1347);
             using var healthyStream = new HeldStream();
             await using var slowSend = new GameConnectionSender(slowOwner, slowStream, slowCancel, 0, (_, _, _, _, _) => { });
             await using var healthySend = new GameConnectionSender(healthyOwner, healthyStream, healthyCancel, 0, (_, _, _, _, _) => { });
@@ -377,10 +377,15 @@ internal static class TownPresenceTests
             using var slowCleanup = slowCancel.Token.Register(() => presence.Remove(slowSend));
             var shared = ca with { Id = 65000, Position = towns.InitialReturn };
             Task slowWrite = slowSend.Send(1, 1347, [1], "reentrant-held-write");
+            await slowStream.WriteStarted.WaitAsync(TimeSpan.FromSeconds(2));
             presence.Join(slowOwner, slowSend, shared);
             presence.Join(healthyOwner, healthySend, shared with { Id = 65001 });
             shared = shared with { Id = 65002 };
             presence.Join(sourceOwner, sourceSend, shared);
+            // 未发普通外观现在可合并。用不可替换的本人通知填足队列，让下一次真实广播触发取消。
+            int capacity = 256 - slowSend.PendingMessages;
+            for (int i = 0; i < capacity; i++) slowSend.Post(1, 1347, [1], "reentrant-filler");
+            That(slowSend.PendingMessages == 256 && !slowCancel.IsCancellationRequested, "精确满载前不能取消慢端");
             for (int i = 0; i < 270; i++)
             {
                 presence.Refresh(sourceOwner, sourceSend, shared);

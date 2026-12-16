@@ -356,6 +356,8 @@ internal sealed partial class CharacterRepository
         if (!plan.Changed)
         {
             // 免费保留源等零资产变化计划仍需验证真实角色与当前期限，不启动writer。
+            var sample = DfoServer.Game.DirectoryMetrics.Selection;
+            var started = sample?.BeforeRead() ?? default;
             using var unchangedDb = database.Open();
             using var read = AccountDatabase.ReadSnapshot(unchangedDb);
             var current = ReadInventoryValidation(unchangedDb, read, owner.Account, expected, plan);
@@ -363,6 +365,7 @@ internal sealed partial class CharacterRepository
             if (plan.RequiredEvent is { } required && !required.Matches(ServerEventRepository.Read(unchangedDb, read, required.Schedule.EventId)))
                 throw new InventoryEventRejectedException();
             if (plan.CharacterPrecondition?.IsExpired() == true) throw new InventoryQualificationExpiredException();
+            sample?.Unchanged(started, cycle: false);
             return expected;
         }
         using var db = database.Open();

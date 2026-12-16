@@ -224,6 +224,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         {
             if (!DirectoryMetrics.Enabled) return businessDataSource.OpenConnection();
             using var measurement = DirectoryMetrics.Begin(DirectoryMetrics.Source + ".lease", false);
+            using var rent = new DirectoryMetrics.HotSelection.Rent(DirectoryMetrics.Selection);
             return businessDataSource.OpenConnection();
         }
         catch (MySqlException error)

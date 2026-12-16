@@ -9,6 +9,7 @@ internal static partial class GameSenderBudgetTests
 {
     static async Task RunBatchAsync()
     {
+        await SceneBoundariesAsync();
         await BatchFifoAsync();
         await BatchGuardsAsync();
         await PartyRosterBatchAsync();
@@ -29,6 +30,39 @@ internal static partial class GameSenderBudgetTests
 
     static GameConnectionSender.BatchFrame BatchFrame(byte value, bool protectedFrame = false) =>
         new(0, 100, new byte[] { value }, "batch_test", protectedFrame);
+
+    static async Task SceneBoundariesAsync()
+    {
+        using var owner = new AccountOwners().Acquire("scene-fifo", () => { });
+        using var stop = new CancellationTokenSource();
+        using var stream = new BatchOutput { HoldAt = 1 };
+        await using var sender = new GameConnectionSender(owner, stream, stop, 0, (_, _, _, _, _) => { });
+        var held = sender.Send(1, 1347, [0], "held");
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        RemoteTownActor Role(byte value) => new(1, 3, new byte[] { value }, new byte[] { 2 }, new byte[] { value }, () => true);
+        sender.Enter(Role(1));
+        sender.Move(Role(3));
+        sender.Move(Role(4));
+        sender.Refresh(Role(5));
+        sender.Refresh(Role(6));
+        sender.PostScene(1016, [7], "marriage", () => true);
+        sender.Move(Role(8));
+        sender.Refresh(Role(9) with { GuildAura = new byte[] { 10 } });
+        sender.Refresh(Role(11));
+        var reliable = sender.Send(1, 1347, [12], "business");
+        sender.Refresh(Role(13));
+        sender.Move(Role(14));
+        sender.PostScene(1016, [15], "obsolete", () => false);
+        sender.Leave(1, 3);
+        sender.Enter(Role(16) with { Membership = 4 });
+        TestCheck.That(sender.PendingMoves == 3 && sender.PendingMessages == 3,
+            "场景通知、业务应答和重新入场不被替换穿越");
+        stream.Release.TrySetResult();
+        await Task.WhenAll(held, reliable, sender.DrainAsync()).WaitAsync(TimeSpan.FromSeconds(5));
+        TestCheck.Bytes(stream.Frames.Select(f => f[16]).ToArray(),
+            [0,1,2,1,4,6,7,8,9,10,11,12,13,14,1,16,2,16], "旧移动/外观只在相同可靠边界内合并，光环及离场保序");
+        TestCheck.That(sender.PendingBytes == 0 && sender.PendingMoves == 0, "场景混合发送归还全部预算");
+    }
 
     static async Task BatchFifoAsync()
     {

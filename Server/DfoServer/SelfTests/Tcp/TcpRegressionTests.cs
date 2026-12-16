@@ -969,6 +969,8 @@ internal static class TcpRegressionTests
         ("raid-channel-events", RaidChannelLandingTcpTests.RunEventsAsync),
         ("special-channel-landing", RaidChannelLandingTcpTests.RunSpecialAsync),
         ("xian-village-door", RaidChannelLandingTcpTests.RunXianDoorAsync),
+        ("town-slow", (_, _, resources) => TownPresenceIndexTests.SlowAsync(resources.Towns)),
+        ("town-crowd", (_, _, resources) => TownPresenceIndexTests.CrowdAsync(resources.Towns)),
         ("presence", async (options, root, resources) =>
         {
             await TownPresenceTests.Run(resources.Towns);
@@ -1009,7 +1011,7 @@ internal static class TcpRegressionTests
         "raid-clear-anton",
         "internal-avatar-display",
         "battle-outfits",
-        "sender-batch",
+        "sender-batch", "town-crowd", "town-slow",
         "sql-batch-storage", "mariadb-concurrency-100",
         "premium-contract-rules",
         "premium-login",

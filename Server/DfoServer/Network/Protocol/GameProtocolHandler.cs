@@ -457,6 +457,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
 
             var clientSequence = new ClientRequestSequence();
             var readAhead = new DungeonDeathWaveReader(connection);
+            DirectoryMetrics.HotSelection? previousSelection = null;
             while (!connection.Stop.IsCancellationRequested)
             {
                 var request = await readAhead.ReadAsync();
@@ -481,6 +482,13 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     4 => "selection", 10 or 11 or 12 or 13 or 1404 => "party",
                     19 or 24 => "trade", 39 => "growth", _ => "command"
                 }) : default;
+                using var hot = DirectoryMetrics.Enabled ? new DirectoryMetrics.SelectionScope(request.Opcode switch
+                {
+                    4 when context.HasEnteredWorld => previousSelection = new(sender.DiagnosticKey!),
+                    1347 when previousSelection?.Acknowledged == true => previousSelection,
+                    _ => null
+                }) : default;
+                if (DirectoryMetrics.Enabled && request.Opcode != 4) previousSelection = null;
                 var beforeTrade = session.CapturePlayerTrade(requireEligible: false);
                 tradeParticipant = beforeTrade?.Participant ?? tradeParticipant;
                 var beforeTradeView = tradeParticipant is { } capturedTrade ? trade?.Find(capturedTrade) : null;
