@@ -125,7 +125,7 @@ internal sealed class PremiumContractProjection(GameConnectionContext context, C
             PcRoom: context.Session.PremiumPcRoom);
         if (announcedAppearance == state || !guard()) return;
         var captured = context.Owner.Execute(() => (Epoch: context.Session.SelectionEpoch,
-            Phase: context.Session.Phase, Name: context.Session.Phase == SessionPhase.Loading ? "" : context.Session.ReadAdventureName()));
+            Phase: context.Session.Phase, Name: context.Session.Phase == SessionPhase.Loading ? "" : context.Session.DisplayAdventureName()));
         // 等37完成当前房间加载后再更新Actor，不能重建尚未就绪的场景，也不提前记录已发视图。
         if (captured.Phase == SessionPhase.Loading) return;
         bool CanSend() => context.Owner.Execute(() => guard() && context.Session.SelectionEpoch == captured.Epoch &&
@@ -138,7 +138,7 @@ internal sealed class PremiumContractProjection(GameConnectionContext context, C
         if (!sent) return;
         sent = false;
         await context.Notify(NotiPacketType.USERINFO, TownPackets.Player(character, stats.Compute(character),
-            context.Session.ReadAdventureLevel(), context.Channel, DateTimeOffset.FromUnixTimeSeconds(now)),
+            context.Session.DisplayAdventureLevel(), context.Channel, DateTimeOffset.FromUnixTimeSeconds(now)),
             "premium_identity_player", () => sent = CanSend());
         if (!sent) return;
         // 网吧身份真正切换时同步特权buff：打开补发NOTI487，关闭沿NOTI488移除；同值刷新不重发。
@@ -186,7 +186,7 @@ internal sealed class PremiumContractProjection(GameConnectionContext context, C
         // 901只更新选择集；本人Player消费者267CC10经277F870实际重装虚拟装备，不重建场景Actor。
         bool refreshed = false;
         await context.Notify(NotiPacketType.USERINFO, TownPackets.Player(character, stats.Compute(character),
-            context.Session.ReadAdventureLevel(), context.Channel), "premium_equipment_refresh", () => refreshed = guard?.Invoke() ?? true);
+            context.Session.DisplayAdventureLevel(), context.Channel), "premium_equipment_refresh", () => refreshed = guard?.Invoke() ?? true);
         if (refreshed) { announcedEffects = effects; effectsEpoch = currentEpoch; }
     }
 }

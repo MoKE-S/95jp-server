@@ -31,7 +31,11 @@ internal sealed partial class CharacterRepository
         using var tx = write.Transaction;
 
         var participantResult = CommitOperationHopeRewardInTransaction(db, tx, out bool commit, owner, plan);
-        if (commit) tx.Commit();
+        if (commit)
+        {
+            tx.Commit();
+            owner.Display.GrowthCommitted();
+        }
         return participantResult;
 
     });

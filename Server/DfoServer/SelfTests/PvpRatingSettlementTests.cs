@@ -62,7 +62,9 @@ internal static class PvpRatingSettlementTests
                 repository.ReadPvpRatingClaim(firstOwner, first.Id, result.MatchId)!.Receipt is null,
                 "失败不留评分、版本或已消费来源");
             Sql("DROP TRIGGER fail_rating_receipt");
+            long initialVersion = firstOwner.Display.Version;
             var receipt = settlements.Settle(firstOwner, first.Id, result.MatchId);
+            That(firstOwner.Display.Version > initialVersion, "评分提交后展示版本失效");
             That(receipt is { BeforeRevision: 0, Revision: 1, Change.ExperienceDelta: 450, Change.RatingDelta: 0 } &&
                 receipt.RuleVersion == PvpRatingCalculator.RuleVersion && repository.ReadPvpRating(secondOwner, second.Id) is null,
                 "普通胜方实际到账450且保留个人匹配分，不在本账号锁里改写对手");
@@ -89,7 +91,8 @@ internal static class PvpRatingSettlementTests
             settlements.Settle(firstOwner, first.Id, earlier.MatchId);
             Reject<InvalidOperationException>(() => repository.CommitPvpRating(firstOwner, stalePlan),
                 "前局到账后旧评分快照不能覆盖新状态");
-            That(recovered.Recover(firstOwner, first.Id) &&
+            long beforeRecovery = firstOwner.Display.Version;
+            That(recovered.Recover(firstOwner, first.Id) && firstOwner.Display.Version > beforeRecovery &&
                 repository.ReadPvpRating(firstOwner, first.Id) is { Revision: 3, State.Experience: 1350 } &&
                 settlements.Settle(firstOwner, first.Id, result.MatchId) == receipt,
                 "按来源顺序恢复剩余局，后续状态推进不改变旧回执");

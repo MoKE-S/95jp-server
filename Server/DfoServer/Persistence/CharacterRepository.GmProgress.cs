@@ -72,6 +72,7 @@ internal sealed partial class CharacterRepository : ICharacterGmProgressStore
         if (command.ExecuteNonQuery() != 1) throw new InvalidOperationException("决斗数据写入冲突，请重新读取");
         AdvanceGmProgress(db, tx, owner.Account, expected);
         tx.Commit();
+        owner.Display.RatingCommitted();
         return current with { Revision = checked(current.Revision + 1), Pvp = new(revision, after) };
     });
 

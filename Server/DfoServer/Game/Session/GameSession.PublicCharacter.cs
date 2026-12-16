@@ -89,18 +89,19 @@ internal sealed partial class GameSession
                 long epoch = SelectionEpoch;
                 var phase = Phase;
                 bool pcRoom = PremiumPcRoom;
+                long displayVersion = owner.Display.Version;
                 long guildVersion = guildBuffProjectionVersion;
                 ushort returningType = ReturningAdventurerType;
                 // 发布在请求者账号锁内检查：只读目标的失效标记，不再获取目标账号锁。
                 bool Current() => owner.IsCurrent && Ready && SelectionEpoch == epoch && Selected?.Id == characterId &&
                     ReturningAdventurerType == returningType;
-                bool Unchanged() => Current() && Phase == phase && ReferenceEquals(Selected, character);
+                bool Unchanged() => Current() && displayVersion == owner.Display.Version && Phase == phase && ReferenceEquals(Selected, character);
                 return new PublicCharacterSnapshot(character, ChannelEntry?.Identity ?? default, Phase,
-                    ReadAdventureLevel(), ReadAdventureName(), pcRoom, Current, Unchanged)
+                    DisplayAdventureLevel(), DisplayAdventureName(), pcRoom, Current, Unchanged)
                     {PvpGrade=ReadPvpGrade(character), ReturningAdventurerType=returningType,
                         GuildBenefits = projectedGuildCharacter == characterId && projectedGuildEpoch == epoch ? [.. projectedGuildBenefits] : [],
                         PcRoomBuffId = pcRoom ? PcRoomBuffId : 0,
-                        ProfileCurrent = () => guildVersion == Volatile.Read(ref guildBuffProjectionVersion) && PremiumPcRoom == pcRoom,
+                        ProfileCurrent = () => displayVersion == owner.Display.Version && guildVersion == Volatile.Read(ref guildBuffProjectionVersion) && PremiumPcRoom == pcRoom,
                         ArenaSkills=UsesArenaSkills,ArenaLearning=UsesArenaSkills ? ReadSkillLearning(character) : null};
             });
         }

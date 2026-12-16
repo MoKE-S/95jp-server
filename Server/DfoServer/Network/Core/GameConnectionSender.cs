@@ -325,6 +325,8 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         (actor.GuildAura.IsEmpty ? 0 : actor.GuildAura.Length + 16L) +
         actor.EchonSets.Sum(body => body.Length + 16L);
 
+    internal bool WriterFailed => Volatile.Read(ref failureReported) != 0;
+
     void ReportFailure(string stage, Exception? error = null)
     {
         if (!connection.IsCancellationRequested && Interlocked.Exchange(ref failureReported, 1) == 0)
@@ -527,7 +529,8 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         catch (Exception ex)
         {
             // 泵的任何失败都结束该连接并释放等待者；不能留下无人消费的可靠发送任务。
-            ReportFailure("pump", ex);
+            if (ex is not DfoServer.Game.Accounts.AccountOwners.Lease.StaleGenerationException stale || !stale.Matches(owner))
+                ReportFailure("pump", ex);
             failure = ex is IOException or OperationCanceledException or InvalidOperationException ? ex : new IOException("Game sender failed", ex);
             Cancel();
         }

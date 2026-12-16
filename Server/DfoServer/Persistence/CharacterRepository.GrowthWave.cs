@@ -34,6 +34,7 @@ internal sealed partial class CharacterRepository : IDungeonGrowthWaveStore
             var read = PrepareInventoryItemRead(db, tx, owner.Account, expected.Id, baseline.Inventory, expected.Inventory);
             return (rows, expected.Inventory, read);
         }, deferred: true);
+        if (committed.Any(row => row.Adventure is not null)) owner.Display.GrowthCommitted();
         RememberInventoryItems(finalInventory, itemRead);
         for (int index = 0; index < steps.Length; index++)
             CacheDungeonLoot(owner, baseline, wave.Deaths[index], steps[index].Loot);

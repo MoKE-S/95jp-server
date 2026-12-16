@@ -39,15 +39,16 @@ internal sealed class GuildProjection(InventoryProjection inventory, TownPresenc
         // 58的第一个u32才是本人的公会ID；两边都要收到，不能只通知创建者。
         await context.Notify(NotiPacketType.GUILD_ENTER,
             GuildPackets.Entered(guild.Id, character.Id, guild.Name, character.Name), "guild_enter", CanSend);
+        var display = context.Owner.Execute(() => (Name: context.Session.DisplayAdventureName(), Grade: context.Session.ReadPvpGrade(character)));
         await context.Notify(NotiPacketType.USERINFO,
-            TownPackets.Actor(character, context.Session.ReadPvpGrade(character), context.Channel, adventureName: context.Session.ReadAdventureName(),
+            TownPackets.Actor(character, display.Grade, context.Channel, adventureName: display.Name,
                 premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "guild_actor", CanSend);
         await context.Notify(NotiPacketType.GUILD_MEMBER_INFO, [guild.Grade], "guild_member_grade", CanSend);
         await context.Notify(NotiPacketType.GUILD_INFO, GuildPackets.Information(guild, context.Channel.ServerIndex,
             panels?.Read(context.Owner, character.Id, context.Channel.ServerIndex)), "guild_information", CanSend);
         context.Owner.Execute(() =>
         {
-            if (CanSend()) presence?.Refresh(context.Owner, context.Sender, character, pvpGrade: context.Session.ReadPvpGrade(character));
+            if (CanSend()) presence?.Refresh(context.Owner, context.Sender, character, display.Name, pvpGrade: display.Grade);
             return true;
         });
     }

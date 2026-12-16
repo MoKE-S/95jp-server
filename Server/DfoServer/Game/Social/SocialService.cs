@@ -35,7 +35,7 @@ internal sealed class SocialService(ISocialStore store, OnlineSessionDirectory o
             if (c.Id != actor.Character.Id)
                 peers?.TryAdd(c.Id, Peer(found!.Account, peerSession!, peer));
             var person = link.Person with { Id = c.Id, Name = c.Name, Level = c.Level, Job = c.Job, Grow = c.GrowType,
-                Adventure = peer.AdventureName, AdventureLevel = peer.AdventureLevel };
+                Adventure = account ? link.Person.Adventure : peer.AdventureName, AdventureLevel = peer.AdventureLevel };
             return new(link with { Person = person }, peer.Channel.ServerIndex, peer.Channel.Number, true);
         }
         return new(characters.Select(link => Row(link, false)).ToArray(), accounts.Select(link => Row(link, true)).ToArray(),

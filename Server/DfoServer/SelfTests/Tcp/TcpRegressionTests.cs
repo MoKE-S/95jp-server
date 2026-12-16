@@ -923,6 +923,14 @@ internal static class TcpRegressionTests
         ("settings", ClientSettingsTcpTests.RunAsync),
         ("settings-quick-chat", ClientSettingsTcpTests.RunQuickChatAsync),
         ("keepalive", KeepaliveTcpTests.RunAsync),
+        ("public-display", (_, _, _) =>
+        {
+            AdventureNameTests.RunCore();
+            AdventureGmTests.RunCore();
+            PvpRatingSettlementTests.RunCore();
+            PvpTotalRatingSettlementTests.RunCore();
+            return Task.CompletedTask;
+        }),
         ("emotion", EmotionTcpTests.RunAsync),
         ("chat", ChatTcpTests.RunAsync),
         ("chat-emoticon", ChatEmoticonTcpTests.RunAsync),

@@ -31,6 +31,7 @@ internal sealed partial class CharacterRepository
             ? PrepareInventoryItemRead(db, tx, owner.Account, result.Character.Id, result.Character.Inventory, result.Character.Inventory)
             : null;
         tx.Commit();
+        if (result.Adventure is not null) owner.Display.GrowthCommitted();
         if (!result.Duplicate && itemRead is not null) RememberInventoryItems(result.Character.Inventory, itemRead);
         if (!run.Entry.IsAltar) CacheDungeonLoot(owner, expected, prepared, loot);
         return result;

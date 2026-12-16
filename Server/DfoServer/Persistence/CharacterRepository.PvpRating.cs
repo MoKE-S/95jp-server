@@ -125,7 +125,11 @@ internal sealed partial class CharacterRepository : IPvpRatingStore
         using var tx = write.Transaction;
 
         var result = CommitPvpRatingInTransaction(db, tx, out bool commit, owner, plan);
-        if (commit) tx.Commit();
+        if (commit)
+        {
+            tx.Commit();
+            owner.Display.RatingCommitted();
+        }
         return result;
     });
 

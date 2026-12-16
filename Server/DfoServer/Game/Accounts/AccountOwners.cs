@@ -128,6 +128,12 @@ internal sealed class AccountOwners
 
         internal GameCacheScope RuntimeCache { get; } = owner.memory.CreateScope();
         public string Account => account;
+        internal sealed class StaleGenerationException(Lease lease) : InvalidOperationException("Stale account generation")
+        {
+            internal bool Matches(Lease expected) => ReferenceEquals(lease, expected) && !expected.IsCurrent;
+        }
+
+        internal PublicDisplayFacts Display { get; } = new();
         public long Generation => generation;
         internal GameCacheScope CreateCacheScope() => owner.memory.CreateScope();
         // 仅供发布可见性查询；业务写入仍必须使用 Execute，不可用此快照代替锁。
@@ -321,7 +327,7 @@ internal sealed class AccountOwners
                 if (!ReferenceEquals(member, this))
                     throw new InvalidOperationException("并行成员不能访问其他账号租约");
                 if (!IsCurrent)
-                    throw new InvalidOperationException("Stale account generation");
+                    throw new StaleGenerationException(this);
                 return action();
             }
             CheckLockOrder(state);
@@ -330,7 +336,7 @@ internal sealed class AccountOwners
                 if (!IsCurrent)
                 {
                     if (publication) return expired;
-                    throw new InvalidOperationException("Stale account generation");
+                    throw new StaleGenerationException(this);
                 }
                 var previous = executing;
                 executing = state;

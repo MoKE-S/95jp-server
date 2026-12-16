@@ -104,6 +104,31 @@ internal static class PartyFramePublicationTests
         void Join(GameSession captain, GameSession peer) => TestCheck.That(parties.Invite(captain, peer, 1).Accepted &&
             parties.Respond(peer, captain.Selected!.Id, 2, true).Accepted, "断线探针真实建队");
         Join(a, b); Join(a, c);
+        using (Game.DirectoryMetrics.Begin("public_probe"))
+        {
+            var profile = a.PublicCharacter(a.Selected!.Id)!;
+            long rents = Game.DirectoryMetrics.Count("public_probe.lease");
+            for (int i = 0; i < 10; i++)
+            {
+                var repeat = a.PublicCharacter(a.Selected.Id)!;
+                TestCheck.That(repeat.AdventureName == profile.AdventureName && repeat.AdventureLevel == profile.AdventureLevel &&
+                    repeat.PvpGrade == profile.PvpGrade, "重复展示与首读一致");
+            }
+            TestCheck.That(Game.DirectoryMetrics.Count("public_probe.lease") == rents, "已加载的公开事实不再次租库");
+            first.Execute(() =>
+            {
+                var facts = first.Display;
+                int loads = 0;
+                Game.Pvp.PvpDisplayGrade Load() => new(checked((byte)++loads));
+                TestCheck.That(facts.Grade(1, 1, Load).Level == 1 && facts.Grade(1, 1, Load).Level == 1 &&
+                    facts.Grade(1, 2, Load).Level == 2 && facts.Grade(2, 2, Load).Level == 3, "评分按角色和选角代次隔离");
+                facts.RatingCommitted();
+                TestCheck.That(facts.Grade(2, 2, Load).Level == 4, "评分提交后同代次重新读取");
+                facts.GrowthCommitted();
+                return true;
+            });
+            TestCheck.That(!profile.IsUnchanged() && !profile.ProfileCurrent!(), "成长版本使旧展示失效");
+        }
         var staleDirectory = b.CaptureDirectoryIdentity(true)!;
         var roster = parties.Current(a)!;
         var identity = a.CaptureDirectoryIdentity(true)!;

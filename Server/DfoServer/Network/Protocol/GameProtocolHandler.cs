@@ -652,6 +652,12 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                         session.SelectionEpoch, Character = session.Selected?.Id, request.Sequence, request.RequestSerial, request.Opcode });
             }
         }
+        catch (DfoServer.Game.Accounts.AccountOwners.Lease.StaleGenerationException expired) when (expired.Matches(login.Owner))
+        {
+            // 只认本连接实际失效的租约；门禁前后、保活写泵和自动刷新均可能遇到接管。
+            DirectoryMetrics.Add("stale_generation");
+            log.Write("connection_exit", new { Connection = connection.Id, Reason = "stale_generation" });
+        }
         finally
         {
             async Task RunCleanupAsync(string stage, Func<Task> step)

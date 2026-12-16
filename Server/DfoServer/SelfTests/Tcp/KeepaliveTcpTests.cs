@@ -49,6 +49,7 @@ internal static class KeepaliveTcpTests
         }
 
         await fixture.StopAsync();
+        await TakeoverAsync(source, root, resources);
         var events = fixture.Events();
         bool IsKeepaliveOpcode(int opcode) => opcode is CommandCheckUserConnection or CommandPing;
         var details = events.Select(row => (Kind: row.GetProperty("Kind").GetString(), Detail: row.GetProperty("Detail"))).ToArray();
@@ -69,5 +70,26 @@ internal static class KeepaliveTcpTests
                 row.Detail.GetProperty("Reason").GetString() == "invalid_ping_body")
             .Select(row => row.Detail.GetProperty("Length").GetInt32());
         That(rejectedLengths.SequenceEqual(invalidLengths), "异常 PING 逐条记录实际长度、原因且不断线");
+    }
+
+    static async Task TakeoverAsync(ServerOptions source, string root, TcpTestResources resources)
+    {
+        await using var fixture = new TcpTestFixture(source, Path.Combine(root, "ping-takeover"), resources: resources);
+        await fixture.StartAsync();
+        for (int i = 0; i < 12; i++)
+        {
+            using var old = Open(fixture, "pingrace");
+            old.Send(CommandPing, PingBody);
+            old.Send(CommandCheckUserConnection);
+            using var next = Open(fixture, "pingrace");
+            next.Send(CommandCheckUserConnection);
+            Bytes(next.Expect(1, CommandCheckUserConnection).Body, [1], "接管后新租约仍能保活");
+            next.Send(CommandPing, PingBody);
+            Bytes(next.Expect(1, CommandPing).Body, [1, 6, 7, 8, 9], "新租约时间戳正确");
+        }
+        await fixture.StopAsync();
+        foreach (var row in fixture.Events())
+            That(row.GetProperty("Kind").GetString() != "disconnect_cleanup_failed" &&
+                !row.ToString().Contains("Stale account generation", StringComparison.Ordinal), "接管不产生代际异常或清理失败");
     }
 }

@@ -249,7 +249,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         // 复用登录后的既有恢复时序；仅等级变化时更新本人Actor，不推进评分或替换角色引用。
         await context.Notify(NotiPacketType.USERINFO,
             TownPackets.Actor(context.Session.ReadSkillCharacter(expected), grade, context.Channel,
-                timer.GetUtcNow().ToUnixTimeSeconds(), context.Session.ReadAdventureName(),
+                timer.GetUtcNow().ToUnixTimeSeconds(), context.Session.DisplayAdventureName(),
                 premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "pvp_grade_recovered", Current);
     }
 
@@ -302,11 +302,12 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         if (settings is not null && settingReceipt is not null)
             await settings.PreloadGameOptionsAsync(context, settingReceipt);
         var appearanceTime = timer.GetUtcNow();
+        var displayCharacter = context.Session.ReadSkillCharacter(c);
         bool premiumPcRoom = context.Session.PremiumPcRoom;
         // 原生Player初始化消费幸运名单，必须先于本人Actor及技能表建立资格。
         AdventurerBenefitProjection.PostLucky(context);
         await context.Notify(NotiPacketType.USERINFO,
-            TownPackets.Actor(context.Session.ReadSkillCharacter(c), context.Session.ReadPvpGrade(c), context.Channel, appearanceTime.ToUnixTimeSeconds(), context.Session.ReadAdventureName(),
+            TownPackets.Actor(displayCharacter, context.Session.ReadPvpGrade(c), context.Channel, appearanceTime.ToUnixTimeSeconds(), context.Session.DisplayAdventureName(),
                 premiumPcRoom: premiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "actor");
         if (c.Guild?.Appearance.HasAura == true)
             await context.Notify(NotiPacketType.USERINFO, TownPackets.GuildAura(c), "guild_aura");
@@ -315,7 +316,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         if (c.Learning.Initialized)
             await context.Notify(NotiPacketType.SKILLINFO, SkillPackets.Initialized(context.Session.ReadSkillLearning(c)), "skill_info");
         await context.Notify(NotiPacketType.USERINFO,
-            TownPackets.Player(context.Session.ReadSkillCharacter(c), stats.Compute(context.Session.ReadSkillCharacter(c)), context.Session.ReadAdventureLevel(), context.Channel, appearanceTime), "player");
+            TownPackets.Player(displayCharacter, stats.Compute(displayCharacter), context.Session.DisplayAdventureLevel(), context.Channel, appearanceTime), "player");
         await PrivilegeServiceProjection.PostAsync(context, initialization: true);
         await PcRoomBuffProjection.PostAsync(context);
         AdventurerBenefitProjection.Post(context, clear: true, force: true);
@@ -554,7 +555,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         bool joined = context.Owner.Execute(() =>
         {
             if (!CanSend()) return false;
-            presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
+            presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.DisplayAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
             if (arrival is not null)
                 presence?.Publish(context.Owner, context.Sender, (ushort)NotiPacketType.SHOW_EFFECT, arrival, "teleport_aura_arrival_peer");
             return true;
@@ -619,7 +620,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             if (!query.IsCurrent() || !ReferenceEquals(context.Session.Selected, captured) || !(canJoin?.Invoke() ?? true)) return false;
             if (panel is not null)
                 GuildDungeons?.Post(context, panel, query.IsCurrent);
-            presence?.Join(context.Owner, context.Sender, captured, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(captured), scope: context.Session.CaptureRaidTownScope(captured));
+            presence?.Join(context.Owner, context.Sender, captured, context.Channel, context.Session.DisplayAdventureName(), pvpGrade: context.Session.ReadPvpGrade(captured), scope: context.Session.CaptureRaidTownScope(captured));
             GuildEconomy?.Post(context, force: true);
             return true;
         });
@@ -684,7 +685,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     {
         context.Sender.Post(0, (ushort)NotiPacketType.USER_AREA, TownPackets.Position(character, true), "raid_waiting_area", current);
         context.Sender.Post(0, (ushort)NotiPacketType.AREA_USERS, TownPackets.Transition(character), "raid_waiting_transition", current);
-        presence?.Join(context.Owner, context.Sender, character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character), scope: context.Session.CaptureRaidTownScope(character));
+        presence?.Join(context.Owner, context.Sender, character, context.Channel, context.Session.DisplayAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character), scope: context.Session.CaptureRaidTownScope(character));
     }
 
     public async Task ReturnToSelectionAsync(GameConnectionContext context, Func<bool>? canReturn = null)
@@ -755,7 +756,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         context.Owner.Execute(() =>
         {
             if (CanSend())
-                presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
+                presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.DisplayAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
             return true;
         });
     }
@@ -903,7 +904,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         context.Owner.Execute(() =>
         {
             if (context.Session.Selected is { } c)
-                presence?.Refresh(context.Owner, context.Sender, c, adventureName ?? context.Session.ReadAdventureName(),
+                presence?.Refresh(context.Owner, context.Sender, c, adventureName ?? context.Session.DisplayAdventureName(),
                     marriageOnly: marriageOnly, pvpGrade: pvpGrade ?? context.Session.ReadPvpGrade(c),
                     scope: context.Session.CaptureRaidTownScope(c));
             return true;

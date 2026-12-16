@@ -61,6 +61,8 @@ internal static class PartyProjection
 
     public static void Notice(GameConnectionContext context, PartyNotice notice, TownProjection? town = null)
     {
+        PublicCharacterSnapshot? Profile(PartyMember member) => notice.RoundProfile is { } capture
+            ? capture(member) : member.Actor.Session.PublicCharacter(member.Actor.Character.Id);
         bool Guard() => notice.Recipient.Actor.IsCurrent() && (notice.Guard?.Invoke() ?? true);
         void Post(NotiPacketType opcode, byte[] body, string action) => context.Sender.Post(0, (ushort)opcode, body, action, Guard);
         byte[] ActorBody(PublicCharacterSnapshot identity) =>
@@ -136,7 +138,7 @@ internal static class PartyProjection
                     ushort id = member.Actor.Character.Id;
                     ushort recipient = notice.Recipient.Actor.Character.Id;
                     if (id == recipient || context.SharesTownScene?.Invoke(recipient, id) == true ||
-                        member.Actor.Session.PublicCharacter(id) is not { } identity) continue;
+                        Profile(member) is not { } identity) continue;
                     context.Sender.Post(0, (ushort)NotiPacketType.USERINFO, ActorBody(identity), "party_scene_actor",
                         () => Guard() && identity.IsCurrent() && context.SharesTownScene?.Invoke(recipient, id) != true);
                 }
@@ -156,7 +158,7 @@ internal static class PartyProjection
                     if (leaderEndpoints is null) return;
                     List<GameConnectionSender.BatchFrame> frames = [];
                     foreach (var member in party.Members)
-                        if (member.Actor.Session.PublicCharacter(member.Actor.Character.Id) is { } identity)
+                        if (Profile(member) is { } identity)
                             frames.Add(new(0, (ushort)NotiPacketType.USERINFO, ActorBody(identity), "party_actor"));
                     frames.AddRange(RosterFrames(leaderEndpoints, Information(), "party_endpoints", "party_info",
                         "party_endpoints_after_roster", endpointsWritten, () => context.WrittenPartyRoster = new(party.Members, leaderEndpoints)));
@@ -189,7 +191,7 @@ internal static class PartyProjection
             {
                 if (context.Session.Selected?.Position is { Town: 67 or 124, Area: 2 } && Guard()) town?.RefreshPartyScope(context);
                 foreach (var member in party.Members)
-                    if (member.Actor.Session.PublicCharacter(member.Actor.Character.Id) is { } current) Actor(current);
+                    if (Profile(member) is { } current) Actor(current);
                 Post(NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
                     Realtime(party), "party_realtime");
             }

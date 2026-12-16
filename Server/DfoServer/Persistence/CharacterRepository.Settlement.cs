@@ -25,6 +25,7 @@ internal sealed partial class CharacterRepository
         using var tx = write.Transaction;
         var result = CommitDungeonSettlementInTransaction(db, tx, owner, expected, run, prepared, catalog, cardInventory, mailCardItem, premiumDelivery, grantLuckyStar, luckyStarLimit, recommendedClear);
         tx.Commit();
+        if (result.Adventure is not null) owner.Display.GrowthCommitted();
         return result;
     });
 

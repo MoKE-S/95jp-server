@@ -31,6 +31,7 @@ internal readonly record struct PartyInviteDisplay(ushort Fatigue, ushort Stamin
 internal sealed record PartyNotice(PartyNoticeKind Kind, PartyMember Recipient, PartyMember? Peer = null,
     PartySnapshot? Party = null, uint PeerId = 0, Func<bool>? Guard = null, PartyDungeonInstance? Dungeon = null)
 {
+    internal Func<PartyMember, PublicCharacterSnapshot?>? RoundProfile { get; init; }
     public ImmutableArray<DungeonCardView?> CardEvent { get; init; }
     public PartyRemovalReason RemovalReason { get; init; }
     internal GameSession.StreetArrival? TownReturn { get; init; }
@@ -622,8 +623,22 @@ internal sealed partial class PartyService
     }
     public void Publish(IEnumerable<PartyNotice> notices, bool presenceChanged = true)
     {
+        // 仅同步发布期间复用，绝不把角色快照挂到长期名册。每次取用复核选角与展示版本。
+        Dictionary<PartyMember, PublicCharacterSnapshot>? round = null;
+        PublicCharacterSnapshot? Profile(PartyMember member)
+        {
+            if (!member.Actor.IsCurrent()) return null;
+            round ??= new(ReferenceEqualityComparer.Instance);
+            if (round.TryGetValue(member, out var previous) && previous.IsUnchanged() && previous.ProfileCurrent?.Invoke() != false)
+                return previous;
+            var current = member.Actor.Session.PublicCharacter(member.Actor.Character.Id);
+            if (current is null || !member.Actor.IsCurrent()) return null;
+            return round[member] = current;
+        }
         foreach (var notice in notices)
-            if (notice.Recipient.Actor.IsCurrent()) notice.Recipient.Actor.Session.PartyNoticeArrived?.Invoke(notice);
+            if (notice.Recipient.Actor.IsCurrent()) notice.Recipient.Actor.Session.PartyNoticeArrived?.Invoke(
+                notice.Kind is PartyNoticeKind.Updated or PartyNoticeKind.SceneChanged or PartyNoticeKind.LeaderChanged
+                    ? notice with { RoundProfile = Profile } : notice);
         if (presenceChanged)
         {
             FlushDirectory();

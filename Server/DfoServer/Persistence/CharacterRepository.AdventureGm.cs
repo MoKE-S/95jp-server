@@ -21,7 +21,12 @@ internal sealed partial class CharacterRepository : IAdventureGmStore
         using var write = database.BeginWrite(db, "CharacterRepository.SetAdventure");
         using var tx = write.Transaction;
         var result = SetAdventureInTransaction(db, tx, out bool commit, owner, before, level, name, now);
-        if (commit) tx.Commit();
+        if (commit)
+        {
+            tx.Commit();
+            if (name is not null) owner.Display.NameCommitted();
+            if (level is not null) owner.Display.GrowthCommitted();
+        }
         return result;
     });
 

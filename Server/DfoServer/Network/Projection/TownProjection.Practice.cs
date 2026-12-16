@@ -13,8 +13,8 @@ internal sealed partial class TownProjection
         var character = context.Session.ReadSkillCharacter(receipt.Character);
         var now = timer.GetUtcNow();
         var body = beforeInformation
-            ? TownPackets.PlayerBeforePracticeEntry(character, stats.Compute(character), context.Session.ReadAdventureLevel(), transition, context.Channel, now)
-            : TownPackets.Player(character, stats.Compute(character), context.Session.ReadAdventureLevel(), context.Channel, now);
+            ? TownPackets.PlayerBeforePracticeEntry(character, stats.Compute(character), context.Session.DisplayAdventureLevel(), transition, context.Channel, now)
+            : TownPackets.Player(character, stats.Compute(character), context.Session.DisplayAdventureLevel(), context.Channel, now);
         return context.Notify(NotiPacketType.USERINFO, body,
             beforeInformation ? "practice_entry_before_information" : "practice_entry_loaded", () => context.Session.CanPublishPracticeEntry(receipt));
     }
@@ -23,7 +23,7 @@ internal sealed partial class TownProjection
     {
         var character = context.Session.ReadSkillCharacter(receipt.Character);
         return context.Notify(NotiPacketType.USERINFO,
-            TownPackets.Player(character, stats.Compute(character), context.Session.ReadAdventureLevel(), context.Channel, timer.GetUtcNow()),
+            TownPackets.Player(character, stats.Compute(character), context.Session.DisplayAdventureLevel(), context.Channel, timer.GetUtcNow()),
             "practice_daily_reset", () => context.Session.CanPublishPracticeDay(receipt));
     }
 }

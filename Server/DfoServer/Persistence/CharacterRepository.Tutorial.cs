@@ -150,6 +150,7 @@ internal sealed partial class CharacterRepository
         if (committed.Revision != expected.Revision + 1 || committed.Tutorial != plan.After || committed.Position != plan.Position)
             throw new InvalidOperationException("训练持久结果与规划不一致");
         tx.Commit();
+        if (adventureCommit is not null) owner.Display.GrowthCommitted();
         if (plan.Death is { } savedDeath) CacheDungeonLoot(owner, expected, savedDeath, plan.Loot);
         return new TutorialCheckpointResult(committed, false) { Adventure = adventureCommit };
     });

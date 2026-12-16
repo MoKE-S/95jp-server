@@ -16,8 +16,11 @@ internal sealed partial class GameSession
     {
         if (Selected?.Id != character.Id) throw new InvalidOperationException("Stale pvp grade character");
         if (pvpRatings is null) return default;
-        var rating = pvpRatings.Capture(owner, character.Id);
-        return new PvpDisplayGrade(checked((byte)pvpRatings.Grade(rating)), rating.State.PowerTitle);
+        return owner.Display.Grade(character.Id, SelectionEpoch, () =>
+        {
+            var rating = pvpRatings.Capture(owner, character.Id);
+            return new PvpDisplayGrade(checked((byte)pvpRatings.Grade(rating)), rating.State.PowerTitle);
+        });
     });
 
     internal bool RecoverPvpRatings(PvpRatingSettlement ratings) => owner.Execute(() =>

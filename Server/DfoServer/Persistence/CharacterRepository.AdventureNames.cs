@@ -66,7 +66,11 @@ internal sealed partial class CharacterRepository
         using var tx = write.Transaction;
 
         var result = CommitAdventureNameInTransaction(db, tx, out bool commit, owner, plan, catalog, now);
-        if (commit) tx.Commit();
+        if (commit)
+        {
+            tx.Commit();
+            owner.Display.NameCommitted();
+        }
         return result;
     });
 

@@ -107,7 +107,9 @@ internal sealed class GameCommandRegistry(ItemCatalog? items = null)
             context.AfterDispatch = null;
         }
         if (after is not null) await after();
-        if (result == CommandResult.CloseConnection) await context.Sender.DrainAsync();
+        if (result == CommandResult.CloseConnection &&
+            (!DfoServer.Network.Handlers.KeepaliveHandler.IsKeepalive(request.Opcode) || !context.Sender.WriterFailed && !context.Stop.IsCancellationRequested))
+            await context.Sender.DrainAsync();
         return result;
     }
 }
