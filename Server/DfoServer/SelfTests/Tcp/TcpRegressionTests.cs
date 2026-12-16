@@ -244,6 +244,7 @@ internal static class TcpRegressionTests
         ("raid-scene-isolation", RaidChannelLandingTcpTests.RunSceneIsolationAsync),
         ("raid-street-publication", RaidChannelLandingTcpTests.RunStreetPublicationAsync),
         ("party-dungeon", PartyDungeonTcpTests.RunAsync),
+        ("party-detach-stale-gen", PartyDungeonTcpTests.RunDetachStressAsync),
         ("party-relay-auto-wire", PartyDungeonTcpTests.RunAutoRelayAsync),
         ("party-relay-auto", (_, _, _) => PartyUdpRelayTests.RunAutoAsync()),
         ("party-udp-relay-core", (_, _, _) => PartyUdpRelayTests.RunAsync()),

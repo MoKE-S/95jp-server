@@ -73,6 +73,7 @@ internal static class PartyFramePublicationTests
             parties.Leave(target);
             TestCheck.That(!obsolete.Guard!(), "接收者离队使排队中的边框与名册一并失效");
             await CheckRemovalAsync(repository, towns);
+            await CheckDetachPublicationAsync(repository, towns);
             await CheckInviteDisplayAsync(repository, towns);
         }
         finally
@@ -80,6 +81,64 @@ internal static class PartyFramePublicationTests
             Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
             if (Directory.Exists(root)) TestFiles.DeleteDirectory(root, true);
         }
+    }
+
+    static async Task CheckDetachPublicationAsync(CharacterRepository repository, TownCatalog towns)
+    {
+        var owners = new AccountOwners();
+        using var first = owners.Acquire("detach-a", () => { });
+        using var old = owners.Acquire("detach-b", () => { });
+        using var last = owners.Acquire("detach-c", () => { });
+        var point = new Location(1, 0, 10, 10);
+        GameSession Login(AccountOwners.Lease lease, string? name)
+        {
+            if (name is not null) repository.Create(lease, new(name, point, point));
+            var session = new GameSession(repository, towns, lease);
+            session.Select(0); session.MarkReady();
+            return session;
+        }
+        var a = Login(first, "DetachA");
+        var b = Login(old, "DetachB");
+        var c = Login(last, "DetachC");
+        var parties = new PartyService(repository, inviteAntiEvil: _ => 0);
+        void Join(GameSession captain, GameSession peer) => TestCheck.That(parties.Invite(captain, peer, 1).Accepted &&
+            parties.Respond(peer, captain.Selected!.Id, 2, true).Accepted, "断线探针真实建队");
+        Join(a, b); Join(a, c);
+        using var stop = new CancellationTokenSource();
+        using var stream = new MemoryStream();
+        await using var sender = new GameConnectionSender(old, stream, stop, 0, (_, _, _, _, _) => { });
+        var context = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, stream, stop), old, b, sender);
+        int delivered = 0, changed = 0, newDisconnects = 0;
+        parties.Changed += () => changed++;
+        c.PartyNoticeArrived = notice => { if (notice.Guard?.Invoke() == true) delivered++; };
+        AccountOwners.Lease? next = null;
+        b.PartyNoticeArrived = notice =>
+        {
+            // Publish 已认可 B；在名册批次准入前让 B 完成摘除、旧租约释放和同账号重登。
+            b.PartyNoticeArrived = null;
+            parties.Detach(b);
+            old.Dispose();
+            next = owners.Acquire(old.Account, () => newDisconnects++);
+            PartyProjection.Notice(context, notice);
+        };
+        try
+        {
+            parties.Detach(a);
+            TestCheck.That(changed == 2 && delivered == 1 && parties.Snapshot().Single().Members.Single().Actor.Session == c,
+                "旧接收者失效不打断名册发布，幸存者只收到当前名册");
+            TestCheck.That(next is { IsCurrent: true } && !old.IsCurrent && context.WrittenPartyRoster is null,
+                "旧连接不能安装名册，也不能释放新租约");
+            TestCheck.Reject<InvalidOperationException>(() => old.Execute(() => true), "陈旧业务执行仍须抛错");
+            var fresh = Login(next!, null);
+            Join(c, fresh);
+            parties.Detach(b); old.Dispose();
+            TestCheck.That(next!.IsCurrent && newDisconnects == 0 && parties.Current(fresh)?.Members.Length == 2 &&
+                parties.Snapshot().Single().Members.Any(m => ReferenceEquals(m.Actor.Session, fresh)), "迟到摘除不误踢重登队员");
+            parties.Detach(fresh); parties.Detach(c);
+            TestCheck.That(parties.Snapshot().Length == 0, "最后成员离开后名册为空");
+            fresh.End();
+        }
+        finally { next?.Dispose(); }
     }
 
     static async Task CheckInviteDisplayAsync(CharacterRepository repository, TownCatalog towns)

@@ -166,13 +166,13 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     }
 
     internal void PostBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current, bool recoverExpiredScope = false) =>
-        QueueBatch(frames, canAdmit, current, confirm: false, throwUnavailable: false, recoverExpiredScope: recoverExpiredScope);
+        QueueBatch(frames, canAdmit, current, confirm: false, postOnly: true, recoverExpiredScope: recoverExpiredScope);
 
     // true仅代表全批写完；开始前scope失效返回false，部分写出或队列失败均异常。
     internal Task<bool> SendBatchConfirmedAsync(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current) =>
         QueueBatch(frames, canAdmit, current, confirm: true) ?? Task.FromResult(false);
 
-    Task<bool>? QueueBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current, bool confirm, bool throwUnavailable = true, bool recoverExpiredScope = false)
+    Task<bool>? QueueBatch(IReadOnlyList<BatchFrame> frames, Func<bool> canAdmit, Func<bool> current, bool confirm, bool postOnly = false, bool recoverExpiredScope = false)
     {
         ArgumentNullException.ThrowIfNull(frames);
         ArgumentNullException.ThrowIfNull(canAdmit);
@@ -198,24 +198,30 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         bool Current() => !connection.IsCancellationRequested && (outer?.Invoke() ?? true) && current();
         var done = confirm ? new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously) : null;
         var message = new Message(Epoch, Batch: new(frozen, Current, done, recoverExpiredScope));
-        var admission = Admit(message, bytes, () => Current() && canAdmit(), rejectCanceled: true);
+        var admission = Admit(message, bytes, () => Current() && canAdmit(), rejectCanceled: true, postOnly: postOnly);
         if (admission == Admission.Stale) return Task.FromResult(false);
         if (admission == Admission.Accepted) return done?.Task;
         RejectQueue(message);
-        if (throwUnavailable) throw new IOException("Game send queue unavailable");
+        if (!postOnly) throw new IOException("Game send queue unavailable");
         return Task.FromResult(false);
     }
 
     enum Admission { Stale, Accepted, Unavailable }
 
     // 本人owner→发送锁；receipt复验与准入之间不得插入另一次资产提交。
-    Admission Admit(Message message, long bytes, Func<bool> current, bool rejectCanceled = false) => owner.Execute(() =>
+    Admission Admit(Message message, long bytes, Func<bool> current, bool rejectCanceled = false, bool postOnly = false)
     {
-        // 批次取消是发送失败；不能与仍存活连接的过时scope零帧跳过混淆。
-        if (!current()) return rejectCanceled && connection.IsCancellationRequested ? Admission.Unavailable : Admission.Stale;
-        lock (queueGate)
-            return TryEnqueue(message with { Bytes = bytes }, bytes) ? Admission.Accepted : Admission.Unavailable;
-    });
+        // 名册广播通过接收者初筛后，对方仍可能退出或被接管。在原账号锁内判定过期，不影响下一位接收者。
+        return postOnly ? owner.ExecuteForPublication(EnqueueCurrent, Admission.Stale) : owner.Execute(EnqueueCurrent);
+
+        Admission EnqueueCurrent()
+        {
+            // 批次取消是发送失败；不能与仍存活连接的过时scope零帧跳过混淆。
+            if (!current()) return rejectCanceled && connection.IsCancellationRequested ? Admission.Unavailable : Admission.Stale;
+            lock (queueGate)
+                return TryEnqueue(message with { Bytes = bytes }, bytes) ? Admission.Accepted : Admission.Unavailable;
+        }
+    }
 
     public Task ClearScene(SceneActorClear actors = SceneActorClear.Delete)
     {

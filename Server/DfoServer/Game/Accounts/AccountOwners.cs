@@ -309,7 +309,12 @@ internal sealed class AccountOwners
         internal Action? BeforeReplacement { get; set; }
 
         internal void Disconnect() => disconnect();
-        public T Execute<T>(Func<T> action)
+        public T Execute<T>(Func<T> action) => ExecuteCore(action, false, default!);
+
+        // 仅供无需确认的连接投影准入。原租约已失效时不执行回调；业务执行仍严格拒绝。
+        internal T ExecuteForPublication<T>(Func<T> action, T expired) => ExecuteCore(action, true, expired);
+
+        T ExecuteCore<T>(Func<T> action, bool publication, T expired)
         {
             if (executingReservedMember is { } member)
             {
@@ -323,7 +328,10 @@ internal sealed class AccountOwners
             lock (state.Gate)
             {
                 if (!IsCurrent)
+                {
+                    if (publication) return expired;
                     throw new InvalidOperationException("Stale account generation");
+                }
                 var previous = executing;
                 executing = state;
                 try { return action(); }
