@@ -70,7 +70,11 @@ internal sealed partial class CharacterRepository
     }
 
     // 复用原入口校验；只参加传入事务，提交后的发布仍归调用方。
-    internal DungeonGrowthCommit CommitDungeonGrowthInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, DungeonExperienceReward reward, CharacterGrowthCatalog catalog, FrozenDungeonGroundDeath? loot, QuestDropPlan? questDrops, DfoServer.Game.Inventory.Services.EquipmentGrowthPlan? equipmentGrowth, DfoServer.Game.Raids.AntonRaidBattle.FiendwarTitleDeath? fiendwarTitle, DungeonDirectPickupPlan? directPickup, SpecialDungeonClearRewardPlan? specialClearReward, PreparedDungeonGrowthWave? wave = null)
+    internal DungeonGrowthCommit CommitDungeonGrowthInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, DungeonExperienceReward reward, CharacterGrowthCatalog catalog, FrozenDungeonGroundDeath? loot, QuestDropPlan? questDrops, DfoServer.Game.Inventory.Services.EquipmentGrowthPlan? equipmentGrowth, DfoServer.Game.Raids.AntonRaidBattle.FiendwarTitleDeath? fiendwarTitle, DungeonDirectPickupPlan? directPickup, SpecialDungeonClearRewardPlan? specialClearReward, PreparedDungeonGrowthWave? wave = null) =>
+        CommitDungeonGrowthInTransaction(db, tx, owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth,
+            fiendwarTitle, directPickup, specialClearReward, wave, null);
+
+    DungeonGrowthCommit CommitDungeonGrowthInTransaction(System.Data.Common.DbConnection db, System.Data.Common.DbTransaction tx, AccountOwners.Lease owner, Character expected, SinglePlayerDungeonRun run, PreparedDungeonDeath prepared, DungeonExperienceReward reward, CharacterGrowthCatalog catalog, FrozenDungeonGroundDeath? loot, QuestDropPlan? questDrops, DfoServer.Game.Inventory.Services.EquipmentGrowthPlan? equipmentGrowth, DfoServer.Game.Raids.AntonRaidBattle.FiendwarTitleDeath? fiendwarTitle, DungeonDirectPickupPlan? directPickup, SpecialDungeonClearRewardPlan? specialClearReward, PreparedDungeonGrowthWave? wave, MariaWave? waveBatch)
     {
         ValidateCommitDungeonGrowth(owner, expected, run, prepared, reward, catalog, loot, questDrops, equipmentGrowth, fiendwarTitle, directPickup, specialClearReward, wave);
         if (run.Entry.IsAltar)
@@ -81,7 +85,12 @@ internal sealed partial class CharacterRepository
         using var command = db.CreateCommand();
         command.Transaction = tx;
         MariaGrowthPreflight? mariaPreflight = null;
-        if (db is MySqlConnection maria && equipmentGrowth is null && specialClearReward is null &&
+        if (waveBatch is not null && !ReferenceEquals(prepared, wave!.Deaths[0]))
+        {
+            // 同一事务已经锁定原角色并排除整波重复事件；expected 只能来自上一只的真实结果。
+            mariaPreflight = new(expected, false, 0, 0, reward.Bonuses, waveBatch.Accounts);
+        }
+        else if (db is MySqlConnection maria && equipmentGrowth is null && specialClearReward is null &&
             !RequiresFullDungeonGrowthRead(expected, questDrops, quests))
             mariaPreflight = ReadMariaGrowthPreflight(maria, (MySqlTransaction)tx, owner, expected, prepared, reward,
                 questDrops, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
@@ -147,7 +156,8 @@ internal sealed partial class CharacterRepository
                 SpecialClearRewardMailOverflow = specialClearReward is { Plan.OverflowItems.IsEmpty: false }
             };
         }
-        var committedBonuses = mariaPreflight?.Bonuses ?? RevalidateGuildExperience(db, tx, owner.Account, expected.Id,
+        var committedBonuses = waveBatch is not null ? waveBatch.Recheck(reward.Bonuses) :
+            mariaPreflight?.Bonuses ?? RevalidateGuildExperience(db, tx, owner.Account, expected.Id,
             reward.Bonuses, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
         if (committedBonuses is not null) amount = committedBonuses.Total;
         var result = amount == 0 ? CharacterGrowthPlan.WithoutExperience(expected, catalog) : CharacterGrowthPlan.AddExperience(expected, amount, catalog);
@@ -227,7 +237,8 @@ internal sealed partial class CharacterRepository
             if (!after.VariousBuffs.SequenceEqual(before.VariousBuffs))
                 inventoryPlan = inventoryPlan is null ? new(expected.Inventory, after, "various_buff_effect_application", new(expected)) : inventoryPlan.WithAfter(after);
         }
-        var inventoryCharacter = inventoryPlan is null ? current : CommitInventoryInTransaction(db,tx,owner,current,expected,inventoryPlan);
+        var inventoryCharacter = inventoryPlan is null ? current : CommitInventoryInTransaction(db, tx, owner, current, expected, inventoryPlan,
+            waveBatch: waveBatch);
         DirectoryBind(command, "@revision", inventoryCharacter.Revision);
         DirectoryBind(command, "@increment", inventoryPlan?.Changed == true ? 0 : 1);
         DirectoryBind(command, "@level", plan.TargetLevel);
@@ -237,7 +248,7 @@ internal sealed partial class CharacterRepository
             WHERE id=@id AND account=@account AND revision=@revision
             """;
         bool mariaDb = db is MySqlConnection;
-        MySqlBatchCommand? characterUpdateBatch = mariaDb ? ToMariaBatchCommand(command) : null;
+        MySqlBatchCommand? characterUpdateBatch = mariaDb && waveBatch is null ? ToMariaBatchCommand(command) : null;
         if (!mariaDb && command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("成长revision或账号已变化");
         // 自动等级、双树余额和既有主树投影随同一经验事实提交。
@@ -280,12 +291,12 @@ internal sealed partial class CharacterRepository
         if (mariaBatchState is not null) ApplyGrowthBattlePass();
         if (mariaDb)
         {
-            var growthWrites = new MariaDbRowCountWrites();
+            var growthWrites = waveBatch?.Writes ?? new MariaDbRowCountWrites();
             // 任务掉落回执引用成长回执，普通卢克先确认首掉资格。存在中间写入时保留原顺序。
-            if (batchFrozenLoot) SaveFrozenDungeonLoot(db, tx, owner, expected, prepared, loot, growthWrites);
-            if (batchQuestConditions) UpdateGrowthQuestConditions(growthWrites);
+            if (batchFrozenLoot && waveBatch is null) SaveFrozenDungeonLoot(db, tx, owner, expected, prepared, loot, growthWrites);
+            if (batchQuestConditions && waveBatch is null) UpdateGrowthQuestConditions(growthWrites);
             ExecuteMariaDbGrowthWriteBatch(db, tx, characterUpdateBatch!, owner, expected, prepared, reward, plan,
-                proficiencyBefore, proficiencyChanged ? proficiencyAfter : null, proficiencyGained, committedBonuses, mariaBatchState, growthWrites);
+                proficiencyBefore, proficiencyChanged ? proficiencyAfter : null, proficiencyGained, committedBonuses, mariaBatchState, growthWrites, waveBatch);
         }
         else
         {
@@ -294,13 +305,16 @@ internal sealed partial class CharacterRepository
             SaveCommittedGuildExperience(db, tx, expected.Id, death.EventId, committedBonuses);
         }
         RecordFiendwarTitleDeath(db, tx, owner, fiendwarTitle);
-        if (questDrops is not null) SaveQuestDrops(db,tx,owner.Account,questDrops,inventoryCharacter.Inventory);
+        if (questDrops is not null) SaveQuestDrops(db,tx,owner.Account,questDrops,inventoryCharacter.Inventory, waveBatch?.Writes);
         CommitOrdinaryLukeDrop(db, tx, owner, run, prepared, loot);
-        if (!batchFrozenLoot) SaveFrozenDungeonLoot(db, tx, owner, expected, prepared, loot);
+        if (!batchFrozenLoot || waveBatch is not null) SaveFrozenDungeonLoot(db, tx, owner, expected, prepared, loot, waveBatch?.Writes);
         // 婚约与清图账本读取含本次死亡的成长回执，清图还可能直接修改任务条件。
         current = ObserveMarriageClearInTransaction(db, tx, owner, run, prepared, current, MarriageResources);
-        bool questClearChanged = SaveOrVerifyQuestClear(db, tx, owner, run, prepared, current, verifyOnly: false);
-        bool questConditionsChanged = !batchQuestConditions && UpdateGrowthQuestConditions();
+        bool questClearChanged = waveBatch is null && SaveOrVerifyQuestClear(db, tx, owner, run, prepared, current, verifyOnly: false);
+        bool questConditionsChanged = (waveBatch is not null || !batchQuestConditions) && UpdateGrowthQuestConditions(waveBatch?.Writes);
+        // 学习回读从主行取经验；仅跨级等需要回读时提前执行本段，仍不提交事务。
+        if (learningChanged && waveBatch is not null)
+            waveBatch.Flush(owner, inventoryCharacter with { Revision = checked(plan.Revision + 1), Level = plan.TargetLevel, Learning = plan.Learning });
         // 复用本事务实读的角色和库存提交结果，只重读成长及任务实际可变的字段。
         // 不能使用调用方旧expected替代current，也不能发布带临时UID的库存规划。
         var committedDungeonState = inventoryCharacter.DungeonState;
@@ -333,7 +347,7 @@ internal sealed partial class CharacterRepository
         if (committed.Level != plan.TargetLevel || committed.Revision != plan.Revision + 1 || !SameLearning(committed.Learning, plan.Learning))
             throw new InvalidOperationException("持久成长结果与候选不一致");
         if (mariaBatchState is null) ApplyGrowthBattlePass();
-        var directPickupCommit = SaveDirectPickupCommit(db, tx, owner, committed, appliedDirectPickup);
+        var directPickupCommit = SaveDirectPickupCommit(db, tx, owner, committed, appliedDirectPickup, waveBatch?.Writes);
         return new DungeonGrowthCommit(committed, false, checked((uint)plan.GainedExperience), proficiencyGained)
         {
             Adventure = adventureCommit,
@@ -430,22 +444,26 @@ internal sealed partial class CharacterRepository
         return batchCommand;
     }
 
-    static void ExecuteMariaDbGrowthWriteBatch(DbConnection db, DbTransaction tx, MySqlBatchCommand characterUpdate,
+    static void ExecuteMariaDbGrowthWriteBatch(DbConnection db, DbTransaction tx, MySqlBatchCommand? characterUpdate,
         AccountOwners.Lease owner, Character expected, PreparedDungeonDeath prepared,
         DungeonExperienceReward reward, CharacterGrowthPlan plan, ProficiencyProgress? proficiencyBefore,
         ProficiencyProgress? proficiencyAfter, uint proficiencyGained, ExperienceBonuses? bonuses,
-        MariaGrowthBatchState? batchState, MariaDbRowCountWrites writes)
+        MariaGrowthBatchState? batchState, MariaDbRowCountWrites writes, MariaWave? waveBatch)
     {
         using var receipt = CreateDungeonGrowthReceiptCommand(db, tx, owner, expected, prepared, reward, plan, proficiencyGained);
-        using var batch = new MySqlBatch((MySqlConnection)db, (MySqlTransaction)tx);
-        var checks = new List<Action<Func<int>>>();
+        using var immediate = waveBatch is null ? new MySqlBatch((MySqlConnection)db, (MySqlTransaction)tx) : null;
+        var batch = waveBatch?.Batch ?? immediate!;
+        var checks = waveBatch?.Checks ?? new List<Action<Func<int>>>();
         void ExpectOne(string failure) => checks.Add(read =>
         {
             if (read() != 1) throw new InvalidOperationException(failure);
         });
 
-        batch.BatchCommands.Add(characterUpdate);
-        ExpectOne("成长revision或账号已变化");
+        if (characterUpdate is not null)
+        {
+            batch.BatchCommands.Add(characterUpdate);
+            ExpectOne("成长revision或账号已变化");
+        }
         MySqlBatchCommand? proficiency = null;
         if (proficiencyBefore is { } before && proficiencyAfter is { } after)
         {
@@ -480,6 +498,11 @@ internal sealed partial class CharacterRepository
             ExpectOne("公会经验回执写入行数异常");
         }
         batchState?.AppendWrites(batch, checks);
+        if (waveBatch is not null)
+        {
+            waveBatch.Accounts = batchState?.NextDeath();
+            return;
+        }
         writes.AppendTo(batch, checks);
         ExecuteMariaDbCheckedWrites(batch, checks);
     }

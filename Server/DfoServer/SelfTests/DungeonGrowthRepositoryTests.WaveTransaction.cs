@@ -135,6 +135,10 @@ internal static partial class DungeonGrowthRepositoryTests
                     var pickup = DungeonDirectPickupPlan.Create(expected, death, loot, task.Inventory.After, assets.Items, assets.EpicPieces,
                         true, at, TimeProvider.System, assets.GoldLimits);
                     That(pickup.Entries.Length == 1, "逐只在当前任务材料之后规划直拾金币");
+                    // 原冻结福利在提交前已失效，真实到账必须只去掉公会项。
+                    var bonuses = new ExperienceBonuses(1000, [new(DfoServer.GameWorld.Characters.ExperienceBonusSource.Guild, 100)])
+                    { GuildEntitlement = new(71, 1000, 10, at.ToUnixTimeSeconds() + 600) };
+                    reward = reward with { Amount = bonuses.Total, BaseAmount = 1000, Bonuses = bonuses };
                     if (!expected.Inventory.VariousBuffs.IsEmpty) reward = reward with { AppliedVariousBuffs = [101] };
                     return new(reward, loot, task, pickup);
                 }
@@ -160,6 +164,10 @@ internal static partial class DungeonGrowthRepositoryTests
                                 "波尾提交之前冻结物仍不可取");
                             var results = repository.CommitDungeonGrowthWave(owner, initial, run, preparedWave,
                                 growth, (actor, death, i) => Plan(actor, death, inputs[i].Reward, inputs[i].Loot));
+                            That(results.Length == size && results.Select((row, i) => !row.Duplicate && row.Character.Revision == initial.Revision + i + 1 &&
+                                row.GainedExperience == 1000 && (!combined || row.CommittedBonuses?.Total == 1000 &&
+                                row.Character.Inventory.Gold == initial.Inventory.Gold + (i + 1) * (40 + i) / 2)).All(ok => ok),
+                                "波内跨级、失效福利与直拾逐只实得及版本连续");
                             current = results[^1].Character;
                             run.ConfirmCommittedGrowthWave(preparedWave);
                             for (int index = 0; index < inputs.Length; index++)
@@ -201,6 +209,13 @@ internal static partial class DungeonGrowthRepositoryTests
                     readback.Inventory.Gold - initial.Inventory.Gold == size * (39 + size) / 2 && readback.Inventory.VariousBuffs.IsEmpty,
                     "任务物品数量封顶、直拾金币及药水耗尽一致");
                 // IDs of the two runs intentionally differ. Compare the ledger payload rather than instance/event IDs.
+                if (combined)
+                {
+                    That(Scalar("SELECT COUNT(*) FROM character_dungeon_drop_pickups") == size &&
+                        Scalar("SELECT COUNT(*) FROM character_quest_drop_receipts") == size &&
+                        Scalar("SELECT COUNT(*) FROM guild_experience_receipts") == size,
+                        "每次直拾、任务与权益复核各有原事件回执");
+                }
                 string snapshot = JsonSerializer.Serialize(new { readback.Revision, readback.Level, readback.Learning, readback.Skills,
                     readback.DungeonState, Quests = readback.ActiveMainQuests.Select(q => new { q.Slot, q.QuestId, q.ConditionState }).ToArray() });
                 string receipts = Rows("SELECT monster_key,amount,before_experience,after_experience,proficiency_gain FROM character_dungeon_growth_receipts ORDER BY monster_key");

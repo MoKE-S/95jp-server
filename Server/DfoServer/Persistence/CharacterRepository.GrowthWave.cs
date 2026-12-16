@@ -1,3 +1,4 @@
+using MySqlConnector;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -17,6 +18,9 @@ internal sealed partial class CharacterRepository : IDungeonGrowthWaveStore
         var steps = new GrowthWaveStep[wave.Deaths.Length];
         var (committed, finalInventory, itemRead) = database.RunReplayableWrite("CharacterRepository.CommitDungeonGrowthWave", (db, tx) =>
         {
+            using var candidate = db is MySqlConnection maria && !run.Entry.IsAltar
+                ? new MariaWave(maria, (MySqlTransaction)tx, baseline) : null;
+            var batch = candidate?.Begin(owner, wave) == true ? candidate : null;
             var rows = new DungeonGrowthCommit[steps.Length];
             var expected = baseline;
             for (int index = 0; index < steps.Length; index++)
@@ -24,8 +28,9 @@ internal sealed partial class CharacterRepository : IDungeonGrowthWaveStore
                 var death = wave.Deaths[index];
                 var step = steps[index] = plan(expected, death, index);
                 expected = (rows[index] = CommitDungeonGrowthInTransaction(db, tx, owner, expected, run, death,
-                    step.Reward, catalog, step.Loot, step.Quest, null, null, step.Pickup, null, wave)).Character;
+                    step.Reward, catalog, step.Loot, step.Quest, null, null, step.Pickup, null, wave, batch)).Character;
             }
+            batch?.Flush(owner, expected);
             var read = PrepareInventoryItemRead(db, tx, owner.Account, expected.Id, baseline.Inventory, expected.Inventory);
             return (rows, expected.Inventory, read);
         }, deferred: true);

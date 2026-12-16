@@ -452,7 +452,7 @@ internal sealed partial class CharacterRepository
     // 复用调用方在同一事务内刚读取的完整角色，避免联合提交重复装载。
     Character CommitInventoryInTransaction(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
         Character current, Character expected, InventoryPlan plan, IReadOnlySet<long>? retained = null,
-        IReadOnlyDictionary<long, InventoryItem>? incoming = null)
+        IReadOnlyDictionary<long, InventoryItem>? incoming = null, MariaWave? waveBatch = null)
     {
         // GM进度修改不递增revision；库存和规划资格都必须在写事务内重新核对。
         ValidateCurrentInventoryPlan(current, expected, plan);
@@ -513,7 +513,8 @@ internal sealed partial class CharacterRepository
             DirectoryBind(command, "@equipmentSlots", plan.EquipmentSlotFlagsAfter ?? current.EquipmentSlotFlags);
             DirectoryBind(command, "@cloneTitle", plan.CloneTitleItemIdAfter ?? current.CloneTitleItemId);
         }
-        if (command.ExecuteNonQuery() != 1)
+        // 波内只有任务、拾取与次数效果；主行金币和版本由已锁定的波尾 CAS 一次落地。
+        if (waveBatch is null && command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("Character revision or owner changed");
         if (plan.Before.CubeContract != plan.After.CubeContract)
         {
@@ -560,7 +561,7 @@ internal sealed partial class CharacterRepository
                 quests, plan);
             if (!active.AsSpan().SequenceEqual(refreshed.AsSpan()))
             {
-                WriteQuestConditions(db, transaction, current.Id, active, refreshed);
+                WriteQuestConditions(db, transaction, current.Id, active, refreshed, waveBatch?.Writes);
                 active = refreshed.ToArray();
             }
         }

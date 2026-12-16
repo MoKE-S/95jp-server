@@ -13,7 +13,7 @@ internal sealed partial class CharacterRepository
 {
     // 与死亡、成长及全部库存共用原事务；每件只写来源收据，不另开逐件拾取事务。
     static DungeonDirectPickupCommit SaveDirectPickupCommit(DbConnection db, DbTransaction tx,
-        AccountOwners.Lease owner, Character committed, DungeonDirectPickupPlan? plan)
+        AccountOwners.Lease owner, Character committed, DungeonDirectPickupPlan? plan, MariaDbRowCountWrites? writes = null)
     {
         if (plan is null || plan.Entries.IsEmpty) return DungeonDirectPickupCommit.Empty;
         foreach (var entry in plan.Entries)
@@ -30,7 +30,7 @@ internal sealed partial class CharacterRepository
                     committed.Inventory.AccountWallet.Material(ground.Core.ItemId).Balance,
                     committed.Inventory.AccountWallet.Revision) : null;
             SaveFrozenPickup(db, tx, owner, committed, prepared, entry.Destination, item?.Uid ?? 0, item?.Core,
-                entry.Currency, entry.Amount, piece, material);
+                entry.Currency, entry.Amount, piece, material, writes);
         }
         return new(plan.Entries.Select(entry => entry.Ground.Reservation.GroundKey).ToImmutableArray(),
             plan.Entries.Where(entry => entry.Currency is null && entry.EpicPieceIndex is null && !entry.AccountMaterial)
