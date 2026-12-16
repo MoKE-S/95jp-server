@@ -25,7 +25,12 @@ internal sealed partial class PartyDungeonInstance
                 prepared.Add((member, candidate));
             }
             freezing = true;
-            return prepared.Select(row => (row.Member, row.Member.Actor.Session.FreezeFormalKillWave(row.Candidate))).ToArray();
+            var rows = prepared.Select(row => (row.Member, Wave: row.Member.Actor.Session.FreezeFormalKillWave(row.Candidate))).ToArray();
+            // 任一成员尚有不确定掉落时，全队都不能先看到该只或越过它。
+            int prefix = rows.Min(row => row.Wave.PrefixCount);
+            for (int i = 0; i < rows.Length; i++)
+                if (rows[i].Wave.PrefixCount != prefix) rows[i].Wave = rows[i].Wave with { PrefixCount = prefix };
+            return rows;
         }
         finally
         {

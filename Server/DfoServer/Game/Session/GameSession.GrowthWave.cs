@@ -16,7 +16,20 @@ internal sealed partial class GameSession
         (Character Before, DungeonExperienceReward Reward, DateTimeOffset At)[] Rewards);
 
     internal sealed record DungeonDeathWave(DungeonDeathWaveCandidate Candidate, FormalDungeonReceipt Scene,
-        bool Direct, bool Deferred, GrowthWaveStep[] Inputs);
+        bool Direct, int PrefixCount, GrowthWaveStep[] Inputs)
+    {
+        internal bool Deferred => PrefixCount < Inputs.Length;
+    }
+
+    // 仅在冻结完成时求一次。未规划的步骤和已规划但没有地面预留的步骤不是同一件事。
+    internal static int EmptyDeathPrefix(GrowthWaveStep[] inputs, bool questUncertain)
+    {
+        if (questUncertain) return 0;
+        int count = 0;
+        while (count < inputs.Length && inputs[count] is { Quest: null, Pickup: null } step &&
+            (step.Loot is null || step.Loot is { Grounds.IsEmpty: true, OrdinaryLukeDaily: null })) count++;
+        return count;
+    }
 
     internal bool InFormalKillWaveContext => Phase == SessionPhase.Dungeon && formalDungeon is not null;
 
@@ -94,8 +107,8 @@ internal sealed partial class GameSession
         var dungeon = RequireCurrentKillWave(candidate);
         bool direct = HelperDirectPickupEnabled && items is not null && pieces is not null;
         // 任务抽样与普通掉落共用随机序列；跨级可能改变掉率。直拾只延迟发布，不依赖新入包的普通材料。
-        bool ordered = dungeon.QuestDrops?.Items.Count > 0 || candidate.Rewards.Any(x => x.Before.Level != candidate.Baseline.Level);
-        bool deferred = direct || ordered;
+        bool questUncertain = dungeon.QuestDrops?.Items.Count > 0;
+        bool ordered = questUncertain || candidate.Rewards.Any(x => x.Before.Level != candidate.Baseline.Level);
         var inputs = new GrowthWaveStep[candidate.Rewards.Length];
         var transient = transientVariousBuffs;
         var saved = candidate.Baseline.Inventory.VariousBuffs;
@@ -111,7 +124,7 @@ internal sealed partial class GameSession
             saved = ConsumeWaveEffects(saved, applied);
             transient = ConsumeWaveEffects(transient, applied);
         }
-        return new DungeonDeathWave(candidate, FormalReceipt(), direct, deferred, inputs);
+        return new DungeonDeathWave(candidate, FormalReceipt(), direct, EmptyDeathPrefix(inputs, questUncertain), inputs);
     });
 
     static ImmutableArray<VariousBuffState> ConsumeWaveEffects(ImmutableArray<VariousBuffState> rows, ImmutableArray<int> applied) =>

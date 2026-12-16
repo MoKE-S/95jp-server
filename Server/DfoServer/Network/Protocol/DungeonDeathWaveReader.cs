@@ -43,9 +43,10 @@ internal sealed class DungeonDeathWaveReader(ConnectionContext connection)
                 long wait = DirectoryMetrics.StartScheduling();
                 var completed = await Task.WhenAny(pending, deadline).ConfigureAwait(false);
                 DirectoryMetrics.Scheduled("wave.readWait", wait);
-                if (completed != pending || Stopwatch.GetElapsedTime(start) >= Window) break;
+                if (completed != pending) break;
             }
-            if (!pending.IsCompletedSuccessfully) break;
+            // 同步读也可能耗尽窗口；不要解析、取消或清空下一轮仍需消费的帧。
+            if (Stopwatch.GetElapsedTime(start) >= Window || !pending.IsCompletedSuccessfully) break;
             Packet next;
             try { next = GameFrame.ParseClient(pending.Result); }
             catch (InvalidDataException) { break; } // 原收包循环处理坏帧，已缓存有效请求先按序执行。

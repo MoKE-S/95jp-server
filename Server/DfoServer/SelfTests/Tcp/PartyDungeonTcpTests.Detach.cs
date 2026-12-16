@@ -25,7 +25,7 @@ internal static partial class PartyDungeonTcpTests
             Path.Combine(root, "detach"), resources: resources) { DungeonRooms = rooms };
         var instances = new System.Collections.Concurrent.ConcurrentQueue<(PartyDungeonInstance Dungeon, PartySnapshot Party)>();
         var previous = DungeonHandler.KillInterleave.Value;
-        DungeonHandler.KillInterleave.Value = session =>
+        DungeonHandler.KillInterleave.Value = (session, _) =>
         {
             instances.Enqueue((session.PartyDungeon!, session.CurrentParty!()!));
             return Task.CompletedTask;

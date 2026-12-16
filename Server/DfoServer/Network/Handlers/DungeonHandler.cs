@@ -806,7 +806,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 "formal_special_child_retired", () => context.Session.CanPublishFormalDungeon(receipt));
             return CommandResult.Handled;
         }
-        if (!waveGrowthOnly && KillInterleave.Value is { } probe) await probe(context.Session);
+        if (!waveGrowthOnly && KillInterleave.Value is { } probe) await probe(context.Session, null);
         bool Guard() => context.Session.CanPublishFormalDungeon(receipt, kill: true);
         if (context.Session.RecordLukeNamedDeath(result) is { } namedChange) context.Session.PublishRaidCombat(namedChange);
         // 02B0FA96读取第二个u16作为可见性过滤；普通掉落显式为0，位置由客户端死亡对象散落链确定。

@@ -139,6 +139,12 @@ internal static class DeathWaveSchedulingTests
         var second = await reader.ReadAsync();
         That(second.Sequence == 2 && await reader.CollectAsync(second, _ => true) is null &&
             (await reader.ReadAsync()).Sequence == 3, "回退按原顺序逐包续读，不二次收集或吞屏障");
+        using var slow = new SlowSynchronousPacket();
+        var sync = new DungeonDeathWaveReader(new ConnectionContext(3, IPAddress.Loopback, slow, stop));
+        var expired = await sync.CollectAsync(first, _ => true).WaitAsync(Deadline);
+        That(expired is { Count: 1 } && slow.Reads == 2, "同步完成的超窗帧不并入本波");
+        var retained = await sync.ReadAsync().WaitAsync(Deadline);
+        That(retained.Sequence == 5 && retained.Body is [7] && slow.Reads == 2, "超窗同步帧由下一轮完整消费且不重读");
         using var paused = new PartialPacket();
         var delayed = new DungeonDeathWaveReader(new ConnectionContext(2, IPAddress.Loopback, paused, stop));
         var single = await delayed.CollectAsync(first, _ => true).WaitAsync(Deadline);
@@ -146,6 +152,23 @@ internal static class DeathWaveSchedulingTests
         paused.Resume.TrySetResult();
         That((await delayed.ReadAsync().WaitAsync(Deadline)).Sequence == 4 && paused.Reads == 2,
             "同一在途读续完后按原序交回命令循环");
+    }
+
+    static byte[] ClientDeath()
+    {
+        byte[] frame = [1, 39, 0, 14, 0, 0, 0, 0, 0, 0, 0, 5, 0, 7];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(7), GameFrame.Crc(frame.AsSpan(11)));
+        return frame;
+    }
+
+    sealed class SlowSynchronousPacket() : MemoryStream(ClientDeath())
+    {
+        internal int Reads;
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (++Reads == 2) Thread.Sleep(10);
+            return new(Read(buffer.Span));
+        }
     }
 
     sealed class PartialPacket() : MemoryStream(GameFrame.Build(1, 39, 4, [1]))

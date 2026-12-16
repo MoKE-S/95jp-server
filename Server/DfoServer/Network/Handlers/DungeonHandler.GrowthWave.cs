@@ -13,7 +13,7 @@ namespace DfoServer.Network.Handlers;
 internal sealed partial class DungeonHandler
 {
     // TCP隔离夹具在死亡可视批与提交之间，或逐怪提交与发布之间插入会籍变更。
-    internal static readonly AsyncLocal<Func<GameSession, Task>?> KillInterleave = new();
+    internal static readonly AsyncLocal<Func<GameSession, GameSession.DungeonDeathWave[]?, Task>?> KillInterleave = new();
 
     async Task<CommandResult?> TryDeathWaveAsync(GameConnectionContext context, IReadOnlyList<Packet> packets)
     {
@@ -37,10 +37,10 @@ internal sealed partial class DungeonHandler
             var candidate = context.Session.PrepareFormalKillWave(inputs, rewards, growth, 1);
             if (candidate is null) return null;
             var wave = context.Session.FreezeFormalKillWave(candidate);
-            try { if (!wave.Deferred) await PublishWaveVisualsAsync(context, wave); }
+            try { if (wave.PrefixCount > 0) await PublishWaveVisualsAsync(context, wave); }
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { context.Disconnect(); }
             FormalDungeonDeathResult result;
-            if (KillInterleave.Value is { } probe) await probe(context.Session);
+            if (KillInterleave.Value is { } probe) await probe(context.Session, [wave]);
             try
             {
                 using var commit = DirectoryMetrics.Begin("wave.commit", false);
@@ -62,9 +62,9 @@ internal sealed partial class DungeonHandler
             waves = instance.PrepareMemberDeathWaves(context.Session, inputs, rewards, growth);
             if (waves.Length == 0) return null;
             members = waves.Select(row => row.Member).ToArray();
-            await PartyDungeonProjection.PublishAsync(waves.Where(row => !row.Wave.Deferred).Select(row => new PartyDungeonNotice(PartyDungeonNoticeKind.Death,
+            await PartyDungeonProjection.PublishAsync(waves.Where(row => row.Wave.PrefixCount > 0).Select(row => new PartyDungeonNotice(PartyDungeonNoticeKind.Death,
                 row.Member, members) { WaveVisual = row.Wave }));
-            if (KillInterleave.Value is { } probe) await probe(context.Session);
+            if (KillInterleave.Value is { } probe) await probe(context.Session, waves.Select(row => row.Wave).ToArray());
             using var commit = DirectoryMetrics.Begin("wave.commit", false);
             long queued = DirectoryMetrics.StartScheduling();
             results = waveScheduler is null ? instance.CommitMemberDeathWaves(waves, growth, queued)
@@ -94,17 +94,33 @@ internal sealed partial class DungeonHandler
     {
         int dungeon = checked((int)wave.Scene.Entry.DungeonId);
         bool Guard() => context.Session.CanPublishFormalDungeon(committed?.Receipt ?? wave.Scene, kill: true);
-        var picked = committed?.DirectPickup.GroundKeys.ToHashSet();
-        var frames = new GameConnectionSender.BatchFrame[wave.Inputs.Length];
-        for (int i = 0; i < frames.Length; i++)
+        int start = committed is null ? 0 : wave.PrefixCount;
+        int end = committed is null ? wave.PrefixCount : wave.Inputs.Length;
+        if (start == end) return;
+        // 只用本成员已提交的回执。冻结时未生成的后缀到这里已经完成规划与落库。
+        var picked = committed is { DirectPickup.GroundKeys.IsEmpty: false } ? committed.DirectPickup.GroundKeys.ToHashSet() : null;
+        var frames = new GameConnectionSender.BatchFrame[end - start];
+        for (int i = start; i < end; i++)
         {
-            var death = wave.Candidate.Wave.Deaths[i];
-            var drops = wave.Inputs[i].Loot?.Grounds ?? [];
-            var rows = drops.Where(drop => picked?.Contains(drop.Reservation.GroundKey) != true).Select(drop => new DungeonDropPacketItem(drop.Reservation.GroundKey, drop.Reservation.RecordSlot,
-                drop.Content.Item, 0, 0) { GoldAmount = drop.GoldAmount }).ToArray();
-            frames[i] = new(0, (ushort)NotiPacketType.DIE_MONSTER, ExclusiveDropPackets.MonsterDeath(death.Death.MonsterKey, rows, dungeon),
-                "formal_wave_monster_death");
+            ushort key = wave.Candidate.Wave.Deaths[i].Death.MonsterKey;
+            var rows = VisibleWaveDrops(wave.Inputs[i].Loot?.Grounds ?? [], picked);
+            frames[i - start] = new(0, (ushort)NotiPacketType.DIE_MONSTER,
+                ExclusiveDropPackets.MonsterDeath(key, rows, dungeon), "formal_wave_monster_death");
         }
-        await context.Sender.SendBatchConfirmedAsync(frames, Guard, Guard);
+        // 部分写入不能由后缀补发，也不能跨代次继续发送。原冻结提交与清场仍由调用方负责。
+        if (!await context.Sender.SendBatchConfirmedAsync(frames, Guard, Guard)) context.Disconnect();
+    }
+
+    internal static IReadOnlyList<DungeonDropPacketItem> VisibleWaveDrops(ImmutableArray<DungeonGroundObject> grounds, HashSet<uint>? picked)
+    {
+        List<DungeonDropPacketItem>? visible = null;
+        foreach (var drop in grounds)
+        {
+            var reservation = drop.Reservation;
+            if (picked?.Contains(reservation.GroundKey) == true) continue;
+            (visible ??= new(grounds.Length)).Add(new(reservation.GroundKey, reservation.RecordSlot,
+                drop.Content.Item, 0, 0) { GoldAmount = drop.GoldAmount });
+        }
+        return visible is null ? Array.Empty<DungeonDropPacketItem>() : visible;
     }
 }
