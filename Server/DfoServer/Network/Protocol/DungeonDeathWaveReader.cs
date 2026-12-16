@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using DfoServer.Game;
 using DfoServer.Game.Dungeons;
 
@@ -26,12 +27,24 @@ internal sealed class DungeonDeathWaveReader(ConnectionContext connection)
     {
         if (lastWasBuffered || !isOrdinary(first)) return null;
         using var collect = DirectoryMetrics.Begin("wave.collect", false);
-        var deadline = Task.Delay(Window, connection.Stop);
+        long start = Stopwatch.GetTimestamp();
+        Task? deadline = null;
+        DirectoryMetrics.SamplePool();
         var wave = new List<Packet> { first };
         while (wave.Count < SinglePlayerDungeonRun.MaximumGrowthWaveSize)
         {
             pending ??= connection.ReadAsync();
-            if (!pending.IsCompleted && await Task.WhenAny(pending, deadline) != pending) break;
+            if (!pending.IsCompleted)
+            {
+                // 连续已到的帧不挂定时器。仅第一次等待按原起点的剩余时间设闹钟；不取消半包。
+                var remaining = Window - Stopwatch.GetElapsedTime(start);
+                if (remaining <= TimeSpan.Zero) break;
+                deadline ??= Task.Delay((int)Math.Ceiling(remaining.TotalMilliseconds), connection.Stop);
+                long wait = DirectoryMetrics.StartScheduling();
+                var completed = await Task.WhenAny(pending, deadline).ConfigureAwait(false);
+                DirectoryMetrics.Scheduled("wave.readWait", wait);
+                if (completed != pending || Stopwatch.GetElapsedTime(start) >= Window) break;
+            }
             if (!pending.IsCompletedSuccessfully) break;
             Packet next;
             try { next = GameFrame.ParseClient(pending.Result); }
@@ -43,8 +56,9 @@ internal sealed class DungeonDeathWaveReader(ConnectionContext connection)
                 break;
             }
             wave.Add(next);
-            if (deadline.IsCompleted) break;
+            if (Stopwatch.GetElapsedTime(start) >= Window) break;
         }
+        DirectoryMetrics.SamplePool();
         return wave;
     }
 

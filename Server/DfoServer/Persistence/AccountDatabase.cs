@@ -91,6 +91,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
     internal int BusinessVersion { get; }
     internal int PhysicalRevision { get; }
     internal bool IsFullGameSchema { get; }
+    internal uint BusinessPoolSize { get; }
 
     internal static string RuntimeWriterLockName(string schema) => AccountSchemaDefinition.RuntimeWriterLockName(schema);
     internal override bool UsesUpdateReturning => false;
@@ -100,7 +101,9 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         this.runtime = runtime;
         (connectionString, writerLeaseConnectionString) = CreateConnectionStrings(selectedConnectionString);
         businessDataSource = businessDataSources.GetOrAdd(connectionString, CreateBusinessDataSource);
-        Schema = new MySqlConnectionStringBuilder(connectionString).Database;
+        var poolSettings = new MySqlConnectionStringBuilder(connectionString);
+        Schema = poolSettings.Database;
+        BusinessPoolSize = poolSettings.MaximumPoolSize;
         using var db = Open();
         using var metadata = db.CreateCommand();
         metadata.CommandText = "SELECT physical_revision,business_version,scope,phase,mapping_sha256 FROM __r95_account_schema WHERE id=1";

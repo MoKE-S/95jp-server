@@ -41,7 +41,12 @@ internal sealed partial class DungeonHandler
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { context.Disconnect(); }
             FormalDungeonDeathResult result;
             if (KillInterleave.Value is { } probe) await probe(context.Session);
-            try { using var commit = DirectoryMetrics.Begin("wave.commit", false); result = context.Session.CommitFormalKillWave(wave, growth); }
+            try
+            {
+                using var commit = DirectoryMetrics.Begin("wave.commit", false);
+                result = waveScheduler is null ? context.Session.CommitFormalKillWave(wave, growth)
+                    : await waveScheduler.CommitAsync(false, _ => context.Session.CommitFormalKillWave(wave, growth));
+            }
             catch (Exception error) { return AbortWave(context, error, packets.Count); }
             if (wave.Deferred) await PublishWaveVisualsAsync(context, wave, result);
             return await PublishDeathAsync(context, result, candidate.Baseline, result.MonsterKey, new { Wave = packets.Count }, waveGrowthOnly: true);
@@ -61,7 +66,9 @@ internal sealed partial class DungeonHandler
                 row.Member, members) { WaveVisual = row.Wave }));
             if (KillInterleave.Value is { } probe) await probe(context.Session);
             using var commit = DirectoryMetrics.Begin("wave.commit", false);
-            results = instance.CommitMemberDeathWaves(waves, growth);
+            long queued = DirectoryMetrics.StartScheduling();
+            results = waveScheduler is null ? instance.CommitMemberDeathWaves(waves, growth, queued)
+                : await waveScheduler.CommitAsync(true, limit => instance.CommitMemberDeathWaves(waves, growth, queued, limit));
         }
         catch (Exception error)
         {

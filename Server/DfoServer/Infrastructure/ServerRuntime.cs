@@ -883,7 +883,9 @@ internal static class ServerRuntime
                 strongwayRoute: strongwayRoutes, strongwayMatching: strongwayMatching,
                 strongwayProjection: strongwayProjection, strongwayRewards: strongwayRewards, altarProjectionBusy: SqliteBusyRetry.IsBusy,
                 secretShop: secretShop, announcementOnline: online,
-                partyLoadingTimeout: TimeSpan.FromMilliseconds(options.PartyLoadingTimeoutMilliseconds), partyLoadingClock: clock);
+                partyLoadingTimeout: TimeSpan.FromMilliseconds(options.PartyLoadingTimeoutMilliseconds), partyLoadingClock: clock,
+                waveScheduler: options.DungeonKillWaveEnabled && database is MariaDbAccountDatabase waveDatabase
+                    ? new DeathWaveScheduler(waveDatabase.BusinessPoolSize, Environment.ProcessorCount) : null);
             strongwayProjection.Depart = (context, holds) => ((DungeonHandler)dungeon).DepartStrongway2019Async(context, holds);
             strongwayHandler = new(strongwayMatching, strongwayProjection,
                 new Strongway2019MatchingEntryService(strongwayMatching, parties, repository, repository, clock),

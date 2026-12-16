@@ -16,7 +16,7 @@ internal static partial class DirectoryMetrics
     internal sealed class HotSelection(object connectionKey)
     {
         readonly long start = Stopwatch.GetTimestamp();
-        long ack, executions, sqlTicks, afterAckSql, queueTicks, writeTicks, rentTicks, afterAckRent;
+        long ack, executions, sqlTicks, afterAckSql, queueTicks, occupiedTicks, writeTicks, rentTicks, afterAckRent;
         // 连接重置时 Open 内部也会 Execute SET，计算总耗时时剔除重复区间。
         internal readonly struct Rent(HotSelection? sample) : IDisposable
         {
@@ -32,6 +32,7 @@ internal static partial class DirectoryMetrics
         }
         int inventory;
         internal object ConnectionKey => connectionKey;
+        internal (long Total, long Occupied, long Wakeup) QueueTimes => (queueTicks, occupiedTicks, queueTicks - occupiedTicks);
         internal bool Acknowledged => Volatile.Read(ref ack) != 0;
         internal void Sql(long ticks)
         {
@@ -52,8 +53,13 @@ internal static partial class DirectoryMetrics
             Add(key + ".sql", (int)(Interlocked.Read(ref executions) - read.Sql));
         }
 
+        // FIFO 单读者：前项完成前不能消费当前项。其余为可消费到取出，包括续体调度和读队列开销。
+        internal static (long Total, long Occupied) Split(long queued, long previousCompleted, long dequeued) =>
+            (Stopwatch.GetElapsedTime(queued, dequeued).Ticks,
+             Stopwatch.GetElapsedTime(queued, Math.Clamp(previousCompleted, queued, dequeued)).Ticks);
+
         // 由该连接唯一写泵在成功后调用；不让发布到别的连接的消息参与归因。
-        internal void Confirm(long queued, long dequeued, bool selected, bool barrier)
+        internal void Confirm(long queued, long previousCompleted, long dequeued, bool selected, bool barrier)
         {
             long now = Stopwatch.GetTimestamp();
             if (selected)
@@ -63,7 +69,10 @@ internal static partial class DirectoryMetrics
                 return;
             }
             if (ack == 0) return;
-            queueTicks += Stopwatch.GetElapsedTime(queued, dequeued).Ticks;
+            var (total, occupied) = Split(queued, previousCompleted, dequeued);
+            queueTicks += total;
+            occupiedTicks += occupied;
+            SamplePool();
             writeTicks += Stopwatch.GetElapsedTime(dequeued, now).Ticks;
             if (!barrier) return;
             Record("hot.ackToBarrier", Stopwatch.GetElapsedTime(ack, now).Ticks);
@@ -72,6 +81,8 @@ internal static partial class DirectoryMetrics
             Record("hot.sqlTotal", Interlocked.Read(ref sqlTicks));
             Record("hot.sqlAfterAck", Interlocked.Read(ref afterAckSql));
             Record("hot.queue", queueTicks);
+            Record("hot.queue.occupied", occupiedTicks);
+            Record("hot.queue.wakeup", queueTicks - occupiedTicks);
             Record("hot.confirm", writeTicks);
         }
     }

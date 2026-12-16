@@ -32,6 +32,39 @@ internal static partial class DirectoryMetrics
         AppDomain.CurrentDomain.ProcessExit += (_, _) => Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(Snapshot()));
     }
 
+    // 事件采样，不建轮询定时器。直方图按待办数量分桶，峰值为采样峰值。
+    internal static void SamplePool()
+    {
+        if (!Enabled) return;
+        long pending = ThreadPool.PendingWorkItemCount;
+        var counter = Get("pool.pending");
+        Interlocked.Increment(ref counter.Count);
+        int bucket = pending == 0 ? 0 : Math.Min(19, 1 + System.Numerics.BitOperations.Log2((ulong)pending));
+        Interlocked.Increment(ref counter.Histogram[bucket]);
+        var peak = Get("pool.pendingPeak");
+        long seen = Volatile.Read(ref peak.Count);
+        while (seen < pending)
+        {
+            long actual = Interlocked.CompareExchange(ref peak.Count, pending, seen);
+            if (actual == seen) break;
+            seen = actual;
+        }
+    }
+
+    internal static long StartScheduling()
+    {
+        if (!Enabled) return 0;
+        SamplePool();
+        return Stopwatch.GetTimestamp();
+    }
+
+    internal static void Scheduled(string key, long start)
+    {
+        if (!Enabled) return;
+        Record(key, Stopwatch.GetElapsedTime(start).Ticks);
+        SamplePool();
+    }
+
     internal static string Source => origin.Value ?? "other";
     static Counter Get(string key) => counters.GetOrAdd(key, static _ => new());
     internal static void Add(string key, int delta = 1)

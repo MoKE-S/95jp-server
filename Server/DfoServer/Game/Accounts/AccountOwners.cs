@@ -188,14 +188,14 @@ internal sealed class AccountOwners
             => ExecuteFixedGroup(members, action, 1, 4);
 
         // 调用线程保留原组锁，直到所有工作项返回。每项只可在本成员的锁保护下同步执行。
-        internal static void ExecuteReservedMembers(IReadOnlyList<Lease> members, Action<int> action)
+        internal static void ExecuteReservedMembers(IReadOnlyList<Lease> members, Action<int> action, int? parallelism = null)
         {
             if (executingReservedMember is not null || executingGroup is not { } group ||
                 members.Select(member => member.State).Distinct().Count() != members.Count ||
                 members.Any(member => !group.Contains(member.State) || !member.IsCurrent))
                 throw new InvalidOperationException("并行成员必须属于当前已锁定的不同账号");
 
-            Parallel.For(0, members.Count, index =>
+            void Run(int index)
             {
                 var previous = executing;
                 executingReservedMember = members[index];
@@ -206,7 +206,11 @@ internal sealed class AccountOwners
                     executing = previous;
                     executingReservedMember = null;
                 }
-            });
+            }
+            if (parallelism is { } limit)
+                Parallel.For(0, members.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(limit, members.Count) }, Run);
+            else
+                Parallel.For(0, members.Count, Run);
         }
 
         // 攻坚开战固定全团；普通副本的 ExecuteGroup 仍只接受一至四人，不能循环分队提交。

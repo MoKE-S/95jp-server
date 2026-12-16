@@ -510,6 +510,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
     async Task Run()
     {
         Message? active = null;
+        long previousCompleted = 0;
         Exception? failure = null;
         try
         {
@@ -535,7 +536,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                             if (own.Written is { } written) owner.Execute(() => { written(); return true; });
                             own.AfterWritten?.Invoke();
                             if (message.Timing is { } timing)
-                                timing.Selection.Confirm(timing.Enqueued, dequeued,
+                                timing.Selection.Confirm(timing.Enqueued, previousCompleted, dequeued,
                                     own is { Kind: 1, Opcode: 4, Action: "select_character" },
                                     own is { Kind: 1, Opcode: 1347, Action: "scene_event_ack" });
                         }
@@ -563,7 +564,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                                 if (!CurrentFrame()) { batchWritten = false; break; }
                             }
                             if (batchWritten && message.Timing is { } timing)
-                                timing.Selection.Confirm(timing.Enqueued, dequeued, false, false);
+                                timing.Selection.Confirm(timing.Enqueued, previousCompleted, dequeued, false, false);
                         }
                     }
                     else if (message.IsClear)
@@ -594,6 +595,7 @@ internal sealed class GameConnectionSender : IAsyncDisposable
                 message.Batch?.Done?.TrySetResult(batchWritten);
                 message.Barrier?.TrySetResult();
                 active = null;
+                if (DirectoryMetrics.Enabled) previousCompleted = System.Diagnostics.Stopwatch.GetTimestamp();
             }
         }
         catch (Exception ex)

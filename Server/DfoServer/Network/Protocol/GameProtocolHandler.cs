@@ -372,7 +372,8 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         context.PartyDirectory = partyDirectory;
         await using var eventProjection = serverEvents is null ? null : new ServerEventProjection(context, serverEvents, projection, log, time ?? TimeProvider.System);
         context.ServerEvents = eventProjection;
-        await using var arenaDirectory = arena is null ? null : new PvpArenaDirectoryProjection(context, arena, log);
+        await using var arenaDirectory = arena is not null && PvpArenaDirectoryProjection.Supports(session.ChannelEntry?.Type)
+            ? new PvpArenaDirectoryProjection(context, arena, log) : null;
         long directoryEpoch = sender.Epoch;
         var directoryPhase = session.Phase;
         NativeChannel.Registration? nativeRegistration = null;
@@ -461,6 +462,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             while (!connection.Stop.IsCancellationRequested)
             {
                 var request = await readAhead.ReadAsync();
+                DirectoryMetrics.SamplePool();
                 var wave = options.DungeonKillWaveEnabled && commands.SupportsDeathWave && session.InFormalKillWaveContext && DungeonDeathWaveReader.IsDeath(request)
                     ? await readAhead.CollectAsync(request, next => DungeonRequests.TryParseDeath(next.Body, out var death) &&
                         death?.SinglePlayerStatistics is not null && session.CanBufferOrdinaryKill(death.ObjectKey)) : null;

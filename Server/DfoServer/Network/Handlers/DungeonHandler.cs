@@ -46,7 +46,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
     DfoServer.Game.Raids.AntonRaidStart? raidStart = null,
     Func<Exception,bool>? altarProjectionBusy = null, SecretShopService? secretShop = null,
     OnlineSessionDirectory? announcementOnline = null, TimeSpan? partyLoadingTimeout = null,
-    TimeProvider? partyLoadingClock = null) : IGameCommandModule
+    TimeProvider? partyLoadingClock = null, DeathWaveScheduler? waveScheduler = null) : IGameCommandModule
 {
     // 进入次数耗尽必须走客户端已核对的 ACK16 246 提示分支。
     // EntryCost 统一返回 exhausted 原因，日/周及账号/角色账本都不能退化为静默 ACK。

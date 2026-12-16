@@ -460,6 +460,7 @@ internal static class TcpRegressionTests
             DungeonGrowthRepositoryTests.Run(resources.Towns, resources.Archive, resources.Characters);
             await FormalDungeonSessionTests.RunAsync(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
         }),
+        ("death-wave-scheduling", (_, _, _) => DeathWaveSchedulingTests.RunAsync()),
         ("dungeon-growth-wave-storage", (_, root, resources) => DungeonGrowthRepositoryTests.RunWaveTransactionFixtureAsync(root, resources)),
         ("dungeon-growth-wave-wire", PartyDungeonTcpTests.RunGrowthWaveAsync),
         ("grief-tower", FormalDungeonTcpTests.RunGriefAsync),
@@ -1011,7 +1012,7 @@ internal static class TcpRegressionTests
         "raid-clear-anton",
         "internal-avatar-display",
         "battle-outfits",
-        "sender-batch", "town-crowd", "town-slow",
+        "death-wave-scheduling", "sender-batch", "town-crowd", "town-slow",
         "sql-batch-storage", "mariadb-concurrency-100",
         "premium-contract-rules",
         "premium-login",
