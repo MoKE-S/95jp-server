@@ -1,3 +1,4 @@
+using DfoServer.Game;
 using DfoServer.Game.Dungeons;
 
 namespace DfoServer.Network.Protocol;
@@ -24,6 +25,7 @@ internal sealed class DungeonDeathWaveReader(ConnectionContext connection)
     internal async Task<IReadOnlyList<Packet>?> CollectAsync(Packet first, Func<Packet, bool> isOrdinary)
     {
         if (lastWasBuffered || !isOrdinary(first)) return null;
+        using var collect = DirectoryMetrics.Begin("wave.collect", false);
         var deadline = Task.Delay(Window, connection.Stop);
         var wave = new List<Packet> { first };
         while (wave.Count < SinglePlayerDungeonRun.MaximumGrowthWaveSize)

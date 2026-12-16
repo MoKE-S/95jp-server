@@ -243,6 +243,7 @@ internal static class TcpRegressionTests
         ("raid-npc-travel", RaidChannelLandingTcpTests.RunNpcTravelAsync),
         ("raid-scene-isolation", RaidChannelLandingTcpTests.RunSceneIsolationAsync),
         ("raid-street-publication", RaidChannelLandingTcpTests.RunStreetPublicationAsync),
+        ("party-directory", async (_, _, _) => await PartyFramePublicationTests.RunAsync()),
         ("party-dungeon", PartyDungeonTcpTests.RunAsync),
         ("party-detach-stale-gen", PartyDungeonTcpTests.RunDetachStressAsync),
         ("party-relay-auto-wire", PartyDungeonTcpTests.RunAutoRelayAsync),

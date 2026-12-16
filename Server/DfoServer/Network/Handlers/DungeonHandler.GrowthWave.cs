@@ -1,3 +1,4 @@
+using DfoServer.Game;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using DfoServer.Game.Dungeons;
@@ -16,6 +17,7 @@ internal sealed partial class DungeonHandler
 
     async Task<CommandResult?> TryDeathWaveAsync(GameConnectionContext context, IReadOnlyList<Packet> packets)
     {
+        using var batch = DirectoryMetrics.Begin("wave.total", false);
         var inputs = new NativeDungeonDeathObservation[packets.Count];
         for (int i = 0; i < packets.Count; i++)
         {
@@ -39,7 +41,7 @@ internal sealed partial class DungeonHandler
             catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException) { context.Disconnect(); }
             FormalDungeonDeathResult result;
             if (KillInterleave.Value is { } probe) await probe(context.Session);
-            try { result = context.Session.CommitFormalKillWave(wave, growth); }
+            try { using var commit = DirectoryMetrics.Begin("wave.commit", false); result = context.Session.CommitFormalKillWave(wave, growth); }
             catch (Exception error) { return AbortWave(context, error, packets.Count); }
             if (wave.Deferred) await PublishWaveVisualsAsync(context, wave, result);
             return await PublishDeathAsync(context, result, candidate.Baseline, result.MonsterKey, new { Wave = packets.Count }, waveGrowthOnly: true);
@@ -58,6 +60,7 @@ internal sealed partial class DungeonHandler
             await PartyDungeonProjection.PublishAsync(waves.Where(row => !row.Wave.Deferred).Select(row => new PartyDungeonNotice(PartyDungeonNoticeKind.Death,
                 row.Member, members) { WaveVisual = row.Wave }));
             if (KillInterleave.Value is { } probe) await probe(context.Session);
+            using var commit = DirectoryMetrics.Begin("wave.commit", false);
             results = instance.CommitMemberDeathWaves(waves, growth);
         }
         catch (Exception error)

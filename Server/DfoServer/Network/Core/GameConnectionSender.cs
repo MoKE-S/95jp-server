@@ -1,3 +1,4 @@
+using DfoServer.Game;
 using DfoServer.Game.Accounts;
 using DfoServer.Network.Builders;
 using System.Threading.Channels;
@@ -309,6 +310,10 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         if (closed || connection.IsCancellationRequested || bytes > MaxPendingBytes - pendingBytes)
             return false;
         pendingBytes += bytes;
+        if (DirectoryMetrics.Enabled) DirectoryMetrics.Add(queue.Reader.Count switch
+        {
+            0 => "queue.empty", < 64 => "queue.low", < 192 => "queue.medium", _ => "queue.high"
+        });
         if (queue.Writer.TryWrite(message))
             return true;
         pendingBytes -= bytes;
@@ -347,7 +352,10 @@ internal sealed class GameConnectionSender : IAsyncDisposable
         byte[] frame = protectedFrame ? GameFrame.BuildProtected(kind, opcode, body.Span) : GameFrame.Build(kind, opcode, sequence++, body.Span);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(connection.Token);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        using var writeSample = DirectoryMetrics.Begin("pump.write", false);
         await stream.WriteAsync(frame, timeout.Token);
+        if (DirectoryMetrics.Enabled && action.StartsWith("party_directory_", StringComparison.Ordinal))
+            DirectoryMetrics.Add("directory.frames");
         capture?.Invoke(frame);
         owner.Execute(() =>
         {

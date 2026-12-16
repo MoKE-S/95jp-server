@@ -1,3 +1,4 @@
+using DfoServer.Game;
 using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
@@ -52,7 +53,12 @@ internal sealed class SqliteAccountDatabase(string path) : AccountDatabase
 {
     readonly SqliteGameDatabase database = new(path);
     internal ImmediateConnection OpenImmediate() => database.OpenImmediate();
-    internal override DbConnection Open() => database.Open();
+    internal override DbConnection Open()
+    {
+        if (!DirectoryMetrics.Enabled) return database.Open();
+        using var measurement = DirectoryMetrics.Begin(DirectoryMetrics.Source + ".lease", false);
+        return database.Open();
+    }
     internal override object AccountValue(string account) => account;
     internal override AccountWriteLease BeginWrite(DbConnection connection, string action)
     {
@@ -214,7 +220,12 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
 
     internal override DbConnection Open()
     {
-        try { return businessDataSource.OpenConnection(); }
+        try
+        {
+            if (!DirectoryMetrics.Enabled) return businessDataSource.OpenConnection();
+            using var measurement = DirectoryMetrics.Begin(DirectoryMetrics.Source + ".lease", false);
+            return businessDataSource.OpenConnection();
+        }
         catch (MySqlException error)
         { throw new InvalidDataException("MariaDB account connection failed, provider code " + error.Number); }
     }

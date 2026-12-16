@@ -1,3 +1,4 @@
+using DfoServer.Game;
 using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Towns;
@@ -280,6 +281,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     }
     public async Task<TownCharacterProjection> EnterAsync(GameConnectionContext context, bool resumeTown = false)
     {
+        using var entering = DirectoryMetrics.Begin("selection.enter", false);
         marriage?.PrepareInitialization(context);
         if (devil is not null) context.Session.InitializeDevilContract(devil, timer.GetUtcNow());
         titles?.PrepareInitialization(context);
@@ -289,6 +291,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         var c = context.Session.Selected ?? throw new InvalidOperationException("No selected character");
         await context.Reply(CmdPacketType.SELECT_CHARACTER, TownPackets.Select(c, context.Session.FatigueForClient(c),
             settingReceipt?.Settings.QuestNotify ?? default), "select_character");
+        using var postAck = DirectoryMetrics.Begin("selection.afterAck", false);
         byte[] hoverPermission = DungeonPackets.Permission(WorldMapHoverDungeons.DungeonIds(towns));
         if (hoverPermission.Length > 2)
             await context.Notify(NotiPacketType.DUNGEON_PERMISSION, hoverPermission, "worldmap_hover_dungeon_permission");

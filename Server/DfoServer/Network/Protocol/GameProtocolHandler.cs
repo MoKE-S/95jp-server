@@ -1,3 +1,4 @@
+using DfoServer.Game;
 using DfoServer.Network.Parsers;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Towns;
@@ -367,7 +368,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         }
         long partyEpoch = session.SelectionEpoch;
         DfoServer.Game.Trade.TradeParticipant? tradeParticipant = null;
-        await using var partyDirectory = parties is null ? null : new PartyDirectoryProjection(context, parties, towns, log);
+        await using var partyDirectory = parties is null ? null : new PartyDirectoryProjection(context, parties, log);
         context.PartyDirectory = partyDirectory;
         await using var eventProjection = serverEvents is null ? null : new ServerEventProjection(context, serverEvents, projection, log, time ?? TimeProvider.System);
         context.ServerEvents = eventProjection;
@@ -401,7 +402,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             parties?.Detach(session, session.Ready ? session.SelectionEpoch : null);
             if (arena is not null) arena.Publish(await arena.DetachAsync(session));
             if (departedSocial != 0) social?.PresenceChanged(departedSocial, login.Owner.Account, departed: true);
-            parties?.PresenceChanged();
+            partyDirectory?.PresenceChanged();
             arenaDirectory?.Request();
             return true;
         }
@@ -475,6 +476,11 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     log.Write("recv", new { Connection = connection.Id, request.Kind, request.Opcode, Name = name, Body = body });
                 // 任务日周期与命令分派作为同一个重试单元：忙锁表示本次写事务未提交，重放不会把已提交结果记成成功；
                 // 成功应答在提交之后才发送，重试期间客户端不会先收到成功。
+                using var commandSample = DirectoryMetrics.Enabled ? DirectoryMetrics.Begin(request.Opcode switch
+                {
+                    4 => "selection", 10 or 11 or 12 or 13 or 1404 => "party",
+                    19 or 24 => "trade", 39 => "growth", _ => "command"
+                }) : default;
                 var beforeTrade = session.CapturePlayerTrade(requireEligible: false);
                 tradeParticipant = beforeTrade?.Participant ?? tradeParticipant;
                 var beforeTradeView = tradeParticipant is { } capturedTrade ? trade?.Find(capturedTrade) : null;
@@ -573,7 +579,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     directoryEpoch = sender.Epoch;
                     directoryPhase = session.Phase;
                     // 选图会移除城镇实体，也必须让其他观察者移除招募行；不能只刷新本人列表。
-                    parties?.PresenceChanged();
+                    partyDirectory?.PresenceChanged();
                     arenaDirectory?.Request();
                 }
                 // 提交后的自动刷新单独重试，不与已完成的命令一起重放。
@@ -587,6 +593,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                             log.Write("quest_mail_arrived",new {Connection=context.Id,Character=invitation.Character.Id,Timing="first-eligible"});
                             mailbox?.Alarm(context,invitation);
                         }
+                        using var benefitSample = DirectoryMetrics.Begin("benefit");
                         await dailyFatigue.RefreshAsync();
                         if (AdventurerBenefitProjection.Post(context) && session.Selected is { } benefitCharacter &&
                             session.PublicCharacter(benefitCharacter.Id) is { } benefitIdentity)

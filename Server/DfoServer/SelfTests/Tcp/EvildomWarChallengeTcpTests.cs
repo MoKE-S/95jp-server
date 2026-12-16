@@ -55,6 +55,7 @@ internal static class EvildomWarChallengeTcpTests
         That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, "infinite-fatigue off", out _),
             "英雄TCP使用实际疲劳，不借开发无限疲劳放行");
         var endpoints = ChannelTcpTests.Endpoints(fixture);
+        SplitDirectory(fixture, endpoints[56], resources);
         int sequence = 0;
         foreach (var (count, returnToSelection) in new[] { (1, false), (4, false), (4, true) })
         {
@@ -536,5 +537,84 @@ internal static class EvildomWarChallengeTcpTests
             finally { foreach (var peer in peers) peer.Dispose(); }
         }
         Console.WriteLine($"PASS evildom war challenge TCP {Count - before}");
+    }
+
+    static void SplitDirectory(TcpTestFixture fixture, int port, TcpTestResources resources)
+    {
+        TcpPeer Login(string suffix)
+        {
+            string account = "herolist" + suffix.ToLowerInvariant();
+            using var lease = new AccountOwners().Acquire(account, () => { });
+            var role = CharacterCreation.Prepare("HeroList" + suffix, resources.Characters.Get(0),
+                resources.Towns.InitialReturn, resources.Towns.InitialReturn, resources.Learning.Get);
+            var learning = SkillPointLedger.Synchronize(0, 0, 95, role.InitialLearning with
+                { Experience = resources.Growth.GetLevelStartExperience(95) }, resources.Learning);
+            var slot = new CharacterRepository(fixture.Database).Create(lease, role with
+                { Level = 95, AcceptedStoryLevel = 95, InitialLearning = learning }).Slot;
+            var peer = Open(fixture, account, gamePort: port, channelNumber: 56);
+            peer.Select(slot, prepared: true, room: false);
+            return peer;
+        }
+        using var a = Login("A"); using var b = Login("B"); using var c = Login("C");
+        using var d = Login("D"); using var e = Login("E"); using var f = Login("F");
+        foreach (var peer in new[] { a, b, c, d, e, f }) Drain(peer);
+        static void Create(TcpPeer p)
+        {
+            p.Send(12, Convert.FromHexString("000304000000000500000000000007"));
+            That(Drain(p).Any(x => x is { Kind: 0, Opcode: 9 }), "英雄目录建队");
+        }
+        Create(a);
+        foreach (var peer in new[] { b, c, d })
+        {
+            a.Send(10, Build(w => { w.Write(peer.Id); w.Write((byte)0); w.Write(0u); w.Write(new byte[6]); }));
+            Drain(a); Drain(peer);
+            peer.Send(11, Build(w => { w.Write(a.Id); w.Write((byte)0); w.Write(0u); }));
+            That(Drain(peer).Any(x => x is { Kind: 0, Opcode: 9 }), "英雄目录组满四人");
+            Drain(a);
+        }
+        Create(e);
+        Drain(f);
+        void Query(ushort page = 0, string keyword = "")
+        {
+            byte[] request = new byte[58]; request[2] = 1; request[24] = 6; request[25] = 7;
+            BinaryPrimitives.WriteUInt16LittleEndian(request.AsSpan(15), f.Id);
+            BinaryPrimitives.WriteUInt16LittleEndian(request.AsSpan(18), page);
+            System.Text.Encoding.ASCII.GetBytes(keyword).CopyTo(request, 26);
+            f.Send(1404, request);
+        }
+        byte[] Response(string step)
+        {
+            for (int i = 0; i < 20; i++)
+                foreach (var frame in Drain(f))
+                {
+                    if (step.StartsWith("B跨域", StringComparison.Ordinal))
+                        That(frame is not { Kind: 0, Opcode: 2 }, "F 不得收到跨隔离域补资料");
+                    if (frame is { Kind: 0, Opcode: 9 } && U16(frame.Body, 2) != 9999) return frame.Body;
+                }
+            throw new InvalidOperationException($"FAIL 英雄目录 {step} 连续20次屏障无响应");
+        }
+        Query();
+        var both = Response("分批前");
+        That(U16(both, 0) == 2 && U16(both, 2) == 1, "初始两队同页，含满员队");
+        Query(keyword: "HeroListE");
+        var onlyE = Response("E基准");
+        That(U16(onlyE, 0) == 1 && U16(onlyE, 2) == 1, "单队E基准");
+        Query(); Bytes(Response("恢复订阅"), both, "订阅全部队伍");
+        void Move(byte to, byte from)
+        {
+            var spot = ChannelAreaLanding.DecideArea(resources.Towns, 124, to, 95, new HashSet<int>()).Spot!;
+            b.Send(36, Area(124, to, spot.X, spot.Y, 124, from));
+            That(Drain(b).Any(p => p is { Kind: 0, Opcode: 24 } && p.Body[0] == 124 && p.Body[1] == to), "普通队员单独切区");
+        }
+        Move(2, 1);
+        Bytes(Response("B跨域自动刷新"), onlyE, "普通成员跨域主动唤醒F，逐字节仅E");
+        Query(); Bytes(Response("B跨域查全部"), onlyE, "A队不连坐E队");
+        Query(1); Bytes(Response("越页"), [0,0,1,0], "只有一页");
+        Query(keyword: "HeroListA"); Bytes(Response("仅A"), [0,0,0,0], "无可见结果返回零页");
+        Query(); Bytes(Response("再查全部"), onlyE, "恢复订阅只见E");
+        Move(1, 2);
+        Bytes(Response("B退回自动刷新"), both, "同域自动恢复两队");
+        Query(); Bytes(Response("同域复查"), both, "恢复后两队与初始一致");
+        Console.WriteLine("PASS Hero directory: 6 peers, 2 -> 1 -> 2, paging and empty");
     }
 }

@@ -88,6 +88,7 @@ internal sealed partial class PartyService
             foreach (var member in previous.Members)
                 if (!value.Members.Any(row => row.Actor == member.Actor) || previous.PreyBattleId != value.PreyBattleId)
                     member.Actor.Session.InvalidateNativeScenePublication();
+        IndexDirectory(value.Id, value);
         parties.Set(value.Id, value);
         // 申请人和受邀者必须仍是散人；主动邀请要求队长，申请则由被点名的在队成员审批。
         if (invitations.Count != 0)
@@ -113,6 +114,7 @@ internal sealed partial class PartyService
         Volatile.Write(ref nativeParties, nativeParties.Remove(id));
         if (previous is not null)
             foreach (var member in previous.Members) member.Actor.Session.InvalidateNativeScenePublication();
+        IndexDirectory(id, null);
         parties.Remove(id);
         relayRoster?.Invoke(id, 0, []);
     }
@@ -622,6 +624,10 @@ internal sealed partial class PartyService
     {
         foreach (var notice in notices)
             if (notice.Recipient.Actor.IsCurrent()) notice.Recipient.Actor.Session.PartyNoticeArrived?.Invoke(notice);
-        if (presenceChanged) PresenceChanged();
+        if (presenceChanged)
+        {
+            FlushDirectory();
+            PresenceChanged();
+        }
     }
 }
