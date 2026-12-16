@@ -93,8 +93,9 @@ internal sealed partial class GameSession
     {
         var dungeon = RequireCurrentKillWave(candidate);
         bool direct = HelperDirectPickupEnabled && items is not null && pieces is not null;
-        // 直拾必须等实际入包结果；任务抽样与普通掉落共享随机序列，跨级也可能改变掉率。
-        bool deferred = direct || dungeon.QuestDrops?.Items.Count > 0 || candidate.Rewards.Any(x => x.Before.Level != candidate.Baseline.Level);
+        // 任务抽样与普通掉落共用随机序列；跨级可能改变掉率。直拾只延迟发布，不依赖新入包的普通材料。
+        bool ordered = dungeon.QuestDrops?.Items.Count > 0 || candidate.Rewards.Any(x => x.Before.Level != candidate.Baseline.Level);
+        bool deferred = direct || ordered;
         var inputs = new GrowthWaveStep[candidate.Rewards.Length];
         var transient = transientVariousBuffs;
         var saved = candidate.Baseline.Inventory.VariousBuffs;
@@ -102,7 +103,8 @@ internal sealed partial class GameSession
         {
             var death = candidate.Wave.Deaths[i];
             death.FreezeBattlePassActivity(dungeon.Run, timeProvider ?? TimeProvider.System);
-            if (deferred) continue;
+            // 首只前没有任务抽样或等级演进；后续依赖事务内状态时仍逐只交错冻结。
+            if (ordered && i != 0) continue;
             var (before, reward, at) = candidate.Rewards[i];
             inputs[i] = FreezeStep(dungeon, death, before, reward, at, saved, transient);
             var applied = inputs[i].Reward.AppliedVariousBuffs;

@@ -796,8 +796,12 @@ internal sealed partial class CharacterRepository
         var written = new Dictionary<long, (InventoryItem Item, string Hash)>();
         using var command = db.CreateCommand();
         command.Transaction = transaction;
+        // 仅省略不变的映射。实例归属校验、核心/详情更新及逐槽审计仍遍历原变化集合。
+        bool MappingChanged(InventorySlot slot) => after.Items != plan.After.Items ||
+            plan.BeforeIndex.Find(slot) is not { Uid: > 0 } old || plan.AfterIndex.Find(slot)?.Uid != old.Uid;
+
         // 每批2个归属参数加至多399对位置参数，严格不超过800。
-        foreach (var group in slots.GroupBy(slot => (Table: PositionTable(slot), Shared: SharedSlot(slot))))
+        foreach (var group in slots.Where(MappingChanged).GroupBy(slot => (Table: PositionTable(slot), Shared: SharedSlot(slot))))
         foreach (var batch in group.Chunk(399))
         {
             BindOwner(group.Key.Shared);
@@ -902,7 +906,7 @@ internal sealed partial class CharacterRepository
         }
 
         // UID生成、详情回写及逐实例所有权检查完成后再安装位置；每行5参数，160行封顶。
-        foreach (var group in written.Values.GroupBy(row => PositionTable(row.Item.Position)))
+        foreach (var group in written.Values.Where(row => MappingChanged(row.Item.Position)).GroupBy(row => PositionTable(row.Item.Position)))
         foreach (var batch in group.Chunk(160))
         {
             command.Parameters.Clear();

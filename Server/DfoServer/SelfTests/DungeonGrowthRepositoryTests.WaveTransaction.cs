@@ -20,7 +20,7 @@ namespace DfoServer;
 internal static partial class DungeonGrowthRepositoryTests
 {
     sealed record MariaWaveFixture(string Purpose, string ConnectionString);
-    enum WaveFault { None, TailWrite, StaleRevision }
+    enum WaveFault { None, TailWrite, StaleRevision, RetryOnce }
 
     // 验证原成长公式、逐怪回执和冻结掉落在旧入口及波次入口的事务行为。
     internal static Task RunWaveTransactionFixtureAsync(string root, TcpTestResources resources)
@@ -45,6 +45,12 @@ internal static partial class DungeonGrowthRepositoryTests
             That(ordinary.Character == wave.Character && ordinary.Growth == wave.Growth && ordinary.Loot == wave.Loot,
                 "同一批逐怪公式在单事务与逐笔提交下得到相同经验、等级、SP、任务、熟练度和冻结掉落");
             That(ordinary.Commits == size && wave.Commits == 1, "每波只提交一次事务");
+            if (maria is not null && size == 16)
+            {
+                var retry = Run(size, true, WaveFault.RetryOnce);
+                That(retry.Commits == 1 && retry.Character == wave.Character && retry.Growth == wave.Growth && retry.Loot == wave.Loot,
+                    "真库波尾重试复用冻结掉落，跨级、任务上限、直拾和计次效果与一次成功完全一致");
+            }
             Console.WriteLine(JsonSerializer.Serialize(new { Size = size, PerDeathMs = ordinary.Milliseconds,
                 Provider = maria is null ? "SQLite" : "MariaDB", WaveMs = wave.Milliseconds,
                 PerDeathCommits = ordinary.Commits, WaveCommits = wave.Commits }));
@@ -112,7 +118,18 @@ internal static partial class DungeonGrowthRepositoryTests
                 run!.CompleteLoading(run.Snapshot.Identity, Guid.NewGuid());
                 var ground = new DungeonGroundState(run, [monsterPlan], monsters.Select((m, index) =>
                     new DungeonGroundReservation(m.ObjectKey, (uint)(400 + index), map, 100, 100, 0)).ToArray(), "wave-fixture");
-                if (fault != WaveFault.None)
+                MySqlException? retryError = null;
+                if (fault == WaveFault.RetryOnce)
+                {
+                    // 在业务事务外取得真实驱动错误；在第一轮最后一只规划时注入，不依赖竞争时序。
+                    using var signal = database.Open();
+                    using var command = signal.CreateCommand();
+                    command.CommandText = "SIGNAL SQLSTATE '40001' SET MYSQL_ERRNO=1213, MESSAGE_TEXT='wave retry fixture'";
+                    try { command.ExecuteNonQuery(); }
+                    catch (MySqlException error) when (error.Number == 1213) { retryError = error; }
+                    That(retryError is not null, "真库生成可重放的 1213");
+                }
+                else if (fault != WaveFault.None)
                 {
                     using var db = database.Open();
                     using var cmd = db.CreateCommand();
@@ -162,8 +179,15 @@ internal static partial class DungeonGrowthRepositoryTests
                             var inputs = preparedWave!.Deaths.Select(Input).ToArray();
                             That(inputs.All(input => ground.FindAvailable(identity, input.Loot.Grounds.Single().Reservation.GroundKey) is null),
                                 "波尾提交之前冻结物仍不可取");
+                            int attempts = 0;
                             var results = repository.CommitDungeonGrowthWave(owner, initial, run, preparedWave,
-                                growth, (actor, death, i) => Plan(actor, death, inputs[i].Reward, inputs[i].Loot));
+                                growth, (actor, death, i) =>
+                                {
+                                    if (i == 0) attempts++;
+                                    if (retryError is not null && attempts == 1 && i == size - 1) throw retryError;
+                                    return Plan(actor, death, inputs[i].Reward, inputs[i].Loot);
+                                });
+                            if (retryError is not null) That(attempts == 2, "尾部失败仅重放一次完整事务");
                             That(results.Length == size && results.Select((row, i) => !row.Duplicate && row.Character.Revision == initial.Revision + i + 1 &&
                                 row.GainedExperience == 1000 && (!combined || row.CommittedBonuses?.Total == 1000 &&
                                 row.Character.Inventory.Gold == initial.Inventory.Gold + (i + 1) * (40 + i) / 2)).All(ok => ok),
@@ -195,7 +219,7 @@ internal static partial class DungeonGrowthRepositoryTests
                 var readback = repository.LoadCharacter(owner, initial.Slot);
                 var count = Scalar("SELECT COUNT(*) FROM character_dungeon_growth_receipts");
                 var drops = Scalar("SELECT COUNT(*) FROM character_dungeon_drop_objects");
-                if (fault != WaveFault.None)
+                if (fault is WaveFault.TailWrite or WaveFault.StaleRevision)
                 {
                     That(count == 0 && drops == 0 && SkillRepositoryTests.Equal(beforeWrites, readback) &&
                         preparedWave is not null && run.IsPendingGrowthWave(preparedWave) && run.Snapshot.LivingMonsters.Count == size + 1,

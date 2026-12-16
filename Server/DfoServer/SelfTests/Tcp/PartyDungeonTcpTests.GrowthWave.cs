@@ -98,6 +98,9 @@ internal static partial class PartyDungeonTcpTests
             {
                 var owner = await frozen.Task.WaitAsync(timeout.Token);
                 if (batch) That(fixture.Query("SELECT count(*) FROM character_dungeon_growth_receipts") is [[0L]], $"批次屏障前不能已有逐怪提交 {size}/{mode}");
+                if (batch && mode == "pickup")
+                    That(fixture.Events().All(row => row.GetProperty("Kind").GetString() != "send" ||
+                        row.GetProperty("Detail").GetProperty("Opcode").GetInt32() != 38), "直拾提前冻结不提前发布死亡帧");
                 if (batch && mode != "pickup") foreach (var peer in party.Peers)
                 {
                     ReadVisuals(peer, keys, Stopwatch.GetTimestamp(), out int growth);
