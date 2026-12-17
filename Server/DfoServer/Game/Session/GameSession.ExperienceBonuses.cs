@@ -5,7 +5,8 @@ namespace DfoServer.Game.Session;
 
 internal sealed partial class GameSession
 {
-    ExperienceBonuses PlanExperience(Character character, ExperienceEvent kind, uint basis, uint rank, long now, uint dungeonId, string equipmentModule = "dungeon")
+    ExperienceBonuses PlanExperience(Character character, ExperienceEvent kind, uint basis, uint rank, long now, uint dungeonId, string equipmentModule = "dungeon",
+        ExperienceBonusContext? captured = null)
     {
         ExperienceBonuses Complete(ExperienceBonuses reward) => DfoServer.Game.PcRoom.FatigueAccelerationRules.Apply(FatigueBattery.Apply(
             ApplyAdventurerExperience(character, kind, basis, now, reward), basis,
@@ -16,7 +17,7 @@ internal sealed partial class GameSession
             (kind is ExperienceEvent.Kill or ExperienceEvent.Clear) && formalDungeon is { } dungeon && dungeon.Entry.DungeonId == dungeonId
                 ? dungeon.Run.FatigueAccelerationPercent : 0);
         if (experienceBonuses is not null)
-            return Complete(experienceBonuses.Plan(new(character, kind, dungeonId, now, PremiumPcRoom, equipmentModule), basis, rank, contracts?.Growth));
+            return Complete(experienceBonuses.Plan(new(character, kind, dungeonId, now, PremiumPcRoom, equipmentModule), basis, rank, contracts?.Growth, captured));
         // 无资源用例和显式未装配调用保留既有契约/秘药能力，不伪造装备或外部系统资格。
         var rates = new List<ExperienceBonusRate>();
         if (GrowthContractPolicy.Active(character, contracts?.Growth, now))

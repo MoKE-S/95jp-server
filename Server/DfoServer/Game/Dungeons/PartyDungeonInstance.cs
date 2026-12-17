@@ -24,6 +24,7 @@ internal sealed record PartyDungeonNotice(PartyDungeonNoticeKind Kind, PartyMemb
     internal (string Error, int Code)? FiendwarClearFailure { get; init; }
     internal GameSession.DungeonDeathWave? WaveVisual { get; init; }
     internal bool WaveGrowthOnly { get; init; }
+    internal int WaveCount { get; init; }
 }
 
 internal sealed record AntonHpDisplay(ushort Squad, ImmutableArray<ushort> Members, uint UsedCoins, uint Context, ImmutableArray<uint> Values);

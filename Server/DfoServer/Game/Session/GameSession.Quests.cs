@@ -341,10 +341,19 @@ internal sealed partial class GameSession
             // 不明提交结果保留这份冻结计划；精确查询同接取receipt，不生成新的领奖身份。
             // 范围子任务的补归档前活动表必须在父提交之前写上，异常把局部回执冲掉之后精确重试还拿得到。
             var remembered = rangePreviousQuests ?? captured.Pending?.RangePreviousQuests;
-            pendingQuestCompletion = new(plan, captured.SelectionEpoch, captured.Phase, captured.Identity)
+            var request = new PendingQuestCompletion(plan, captured.SelectionEpoch, captured.Phase, captured.Identity)
                 { RangePreviousQuests = remembered };
+            pendingQuestCompletion = request;
             DfoServer.Game.Quests.QuestCompletionCommit commit;
             try { commit = repository.CommitQuestCompletion(owner, plan); }
+            catch (Exception error) when (DfoServer.Game.Characters.ConfirmedWriteRollback.Matches(error))
+            {
+                // 不覆盖先前未明的提交，也不能丢掉已独立归档子任务的 574 恢复基准。
+                if (remembered is not { Count: > 0 } && ReferenceEquals(pendingQuestCompletion, request) &&
+                    SelectionEpoch == request.SelectionEpoch && ReferenceEquals(Selected, plan.Expected))
+                    pendingQuestCompletion = captured.Pending;
+                throw;
+            }
             catch (QuestTicketExpiredException error) when (plan.Coupon is not null)
             {
                 pendingQuestCompletion=null;

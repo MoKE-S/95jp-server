@@ -14,6 +14,11 @@ internal sealed record ServerOptions
     public string ListenAddress { get; init; } = "127.0.0.1";
     public string AdvertisedAddress { get; init; } = "127.0.0.1";
     public int ChannelPort { get; init; } = 23100;
+    public int MaxGameConnections
+    {
+        get;
+        init => field = value is >= 1 and <= 2048 ? value : throw new InvalidDataException("--max-game-connections 必须在 1..2048 之间");
+    } = 1024;
     public int GamePort { get; init; } = 23101;
     // Native 独立传输监听；0 由系统分配，实际端口通过 LOGIN 端点返回。
     public int NativePort { get; init; }
@@ -137,6 +142,7 @@ internal sealed record ServerOptions
                     "--logical-root" => value with { LogicalRoot = StoragePath(argument, name) },
                     "--listen-ip" => value with { ListenAddress = argument },
                     "--channel-port" => value with { ChannelPort = Number(argument, name) },
+                    "--max-game-connections" => value with { MaxGameConnections = Number(argument, name) },
                     "--game-port" => value with { GamePort = Number(argument, name) },
                     "--native-port" => value with { NativePort = Number(argument, name) },
                     "--channel-entry-port-base" => value with { ChannelEntryPortBase = Number(argument, name) },

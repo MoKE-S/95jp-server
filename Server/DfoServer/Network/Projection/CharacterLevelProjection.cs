@@ -15,7 +15,7 @@ internal sealed class CharacterLevelProjection(CharacterStatComputer stats, Ques
 
     public Task PlayerAsync(GameConnectionContext context, Character committed, string action, Func<bool> canSend) =>
         context.Notify(NotiPacketType.USERINFO,
-            TownPackets.Player(committed, stats.Compute(committed), context.Session.ReadAdventureLevel(), context.Channel), action, canSend);
+            TownPackets.Player(committed, stats.Compute(committed), context.Session.DisplayAdventureLevel(), context.Channel), action, canSend);
 
     public async Task RefreshAsync(GameConnectionContext context, Character committed, byte previousLevel,
         string action, Func<bool> canSend, byte? previousGrowType = null, bool restoreCompletedQuests = true,
@@ -33,7 +33,7 @@ internal sealed class CharacterLevelProjection(CharacterStatComputer stats, Ques
         bool professionChanged = previousGrowType is { } grow && grow != committed.GrowType;
         if (professionChanged || phase is SessionPhase.Town or SessionPhase.MapSelect)
             await context.Notify(NotiPacketType.USERINFO,
-                TownPackets.Actor(committed, context.Session.ReadPvpGrade(committed), context.Channel, adventureName: context.Session.ReadAdventureName(),
+                TownPackets.Actor(committed, context.Session.ReadPvpGrade(committed), context.Channel, adventureName: context.Session.DisplayAdventureName(),
                     premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), action + "_actor", canSend);
         await PlayerAsync(context,committed,action + "_player",canSend);
         // 图内完整19会清除技能31的临时武器，但其原生效果对象仍在，无法重新挂载。

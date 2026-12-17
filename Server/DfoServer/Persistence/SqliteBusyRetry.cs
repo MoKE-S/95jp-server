@@ -8,6 +8,8 @@ namespace DfoServer.Persistence;
 // 只对这两类错误做有界重试；约束冲突、损坏等其它 SqliteException 仍按原语义向上抛出。
 internal static class SqliteBusyRetry
 {
+    // 只在可重放事务体最终一次忙锁且 ROLLBACK 已确认时标记，提交结果未知不能当作业务失败。
+    internal static readonly object RolledBackAttempts = DfoServer.Game.Characters.ConfirmedWriteRollback.Attempts;
     const int SqliteBusy = 5;
     const int SqliteLocked = 6;
 
@@ -56,7 +58,7 @@ internal static class SqliteBusyRetry
         {
             // 事务栈已退出并回滚。Maria只跳过本包，不自动重放含运行态变更的整笔业务；
             // 网络/COMMIT结果未知不属于1205/1213，继续交原恢复链处理。
-            exhausted?.Invoke(error, 1);
+            exhausted?.Invoke(error, error.Data[RolledBackAttempts] is int attempts ? attempts : 1);
             return (false, default!);
         }
     }

@@ -171,7 +171,7 @@ internal static class GuildCargoTcpTests
                 U16(packet.Body, 1) == id && packet.Body[3] == 0 ||
             packet is { Kind: 0, Opcode: 22, Body.Length: 9 } && U16(packet.Body, 0) == id ||
             packet is { Kind: 0, Opcode: 23, Body.Length: 10 } && U16(packet.Body, 0) == id,
-            "入厅屏障仅接收指定同会角色的Actor、状态、地区和位置，不跳过其他通知");
+            $"入厅屏障仅接收指定同会角色的Actor、状态、地区和位置，不跳过其他通知；预期同会角色={id}，实际={packet.Kind}/{packet.Opcode} {Convert.ToHexString(packet.Body)}");
     }
 
     static HashSet<ushort> EnterResumed(TcpPeer peer, TcpTestFixture fixture)
@@ -181,7 +181,7 @@ internal static class GuildCargoTcpTests
         var actors = new HashSet<ushort>();
         for (int guard = 0; guard < 256; guard++)
         {
-            var packet = peer.Read();
+            var packet = peer.ReadGuildEntryPacket();
             if (packet is { Kind: 0, Opcode: 2, Body.Length: > 122 } && packet.Body[0] == 0 && U16(packet.Body, 1) == 1)
                 actors.Add(U16(packet.Body, 121));
             if (packet is { Kind: 0, Opcode: 124 })

@@ -193,7 +193,19 @@ internal sealed partial class GameSession
             var stored = pending ?? new PendingQuestScene(plan);
             current.QuestSceneEvents[key] = stored;
             bool clearCondition = current.Run.IsPassiveClearCondition(scene.Identity, (int)templateId, plan.SceneEvent!.SourceOrdinal);
-            var commit = repository.CommitQuestLifecycle(owner,plan);
+            DfoServer.Game.Quests.QuestLifecycleCommit commit;
+            try { commit = repository.CommitQuestLifecycle(owner, plan); }
+            catch (Exception error) when (DfoServer.Game.Characters.ConfirmedWriteRollback.Matches(error))
+            {
+                if (pending is null && !stored.Committed && SelectionEpoch == capture.SelectionEpoch &&
+                    ReferenceEquals(Selected, expected) && ReferenceEquals(formalDungeon, current) &&
+                    current.QuestSceneEvents.TryGetValue(key, out var installed) && ReferenceEquals(installed, stored))
+                {
+                    current.QuestSceneEvents.Remove(key);
+                    if (plan.SceneClear is { } clear) current.Run.CancelUncommittedPassiveClear(clear);
+                }
+                throw;
+            }
             if (commit.ProjectionCurrent)
             {
                 Selected = commit.Character;

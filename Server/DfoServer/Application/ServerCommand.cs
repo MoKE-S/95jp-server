@@ -55,6 +55,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
           --server-ip <IPv4|auto|connection> 返回服务端地址；connection 按连接选址，默认 127.0.0.1
           --listen-ip <IPv4>         监听地址；指定非回环 server-ip 时默认 0.0.0.0
           --channel-port <端口>      频道端口，默认 23100
+          --max-game-connections <数量> 游戏连接总额，默认 1024，范围 1..2048
           --game-port <端口>         游戏端口，默认 23101
           --native-port <端口>       Native 独立传输端口，默认 0（自动分配）
           --channel-entry-port-base <端口> 分类入口连续端口起点，默认 0（自动分配）
@@ -245,7 +246,7 @@ internal sealed record ServerCommand(ServerCommandKind Kind, string[] Arguments,
         int index = 0;
         var options = new Dictionary<string, string>(StringComparer.Ordinal);
         while (index < args.Length && args[index] is "--server-ip" or "--listen-ip" or
-            "--channel-port" or "--game-port" or "--native-port" or "--channel-entry-port-base" or "--gm-port" or "--gm-web-port" or "--packet-http-port" or "--session-ttl" or "--party-loading-timeout-ms" or "--party-relay" or "--party-relay-ip" or "--party-relay-ports" or "--native-pump-diagnostics" or "--log-dir" or "--file-logs" or "--resources-dir" or "--launcher-session" or "--logical-root" or "--display-world-path" or
+            "--channel-port" or "--max-game-connections" or "--game-port" or "--native-port" or "--channel-entry-port-base" or "--gm-port" or "--gm-web-port" or "--packet-http-port" or "--session-ttl" or "--party-loading-timeout-ms" or "--party-relay" or "--party-relay-ip" or "--party-relay-ports" or "--native-pump-diagnostics" or "--log-dir" or "--file-logs" or "--resources-dir" or "--launcher-session" or "--logical-root" or "--display-world-path" or
             "--dungeon-entry-probe" or "--auction-probe" or "--auction-seed" or "--teleport-potion-gates" or "--adventure-weekly" or "--promotion-page" or "--epic-road-2019" or "--hosted-dungeon-eligibility" or "--hosted-dungeon-eligibility-host" or "--battle-pass-season" or "--battle-pass-start" or "--recharge-web-port" or "--pvf-path" or "--data-dir" or "--pvf-server-salt" or "--pvf-allow-plaintext")
         {
             string name = args[index++];

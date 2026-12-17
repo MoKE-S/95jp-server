@@ -17,6 +17,7 @@ namespace DfoServer.Testing;
 internal sealed class TcpTestFixture : IAsyncDisposable
 {
     public string Root { get; }
+    internal MariaDbAccountDatabase? MariaFixture { get; init; }
     public string Database => Path.Combine(Options.DataDirectory, "game.db");
     public ServerOptions Options { get; private set; }
     public DateTimeOffset UtcNow => (clock ?? TimeProvider.System).GetUtcNow();
@@ -154,6 +155,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
     internal bool DefaultSecretShopSuppressed => resources is not null && secretShopRules is null;
     int cliSequence;
     internal DfoServer.GameWorld.Dungeons.DungeonRoomCatalog? DungeonRooms { get; init; }
+    internal Func<DfoServer.Game.Dungeons.DungeonPlannedMonster, DfoServer.Game.Dungeons.DungeonDropGenerationPlan>? MonsterDrops { get; init; }
     readonly string pvfSource;
     string? previousPhase;
     public TcpTestFixture(ServerOptions source, string root, bool gm = false, TcpTestResources? resources = null,
@@ -350,7 +352,35 @@ internal sealed class TcpTestFixture : IAsyncDisposable
         return File.ReadAllText(prefix + ".stdout.txt").Trim();
     }
 
-    public async Task StartAsync(string phase = "initial", bool packetCapture = false, bool isolatedProcess = false, TimeSpan? startupTimeout = null)
+    // 正式 Serve 强制 MariaDB。仅让 shop 的独立自测子进程重开本轮 SQLite，复用父进程预留的回环端口。
+    internal const string ShopReopenRoot = "DFO_TCP_SHOP_REOPEN_ROOT";
+
+    internal static async Task RunShopReopenAsync(ServerOptions options, string root)
+    {
+        if (!Path.GetFullPath(root).Equals(Directory.GetCurrentDirectory(), StringComparison.OrdinalIgnoreCase) ||
+            Path.GetFileName(root) != "shop-target-batch" || !File.Exists(Path.Combine(root, "Data", "game.db")))
+            throw new InvalidOperationException("商店重启必须使用父夹具原目录和已有账本");
+        using var resources = new TcpTestResources(options);
+        await using var fixture = new TcpTestFixture(options, root, resources: resources);
+        fixture.Options = fixture.Options with
+        {
+            ChannelPort = options.ChannelPort, GamePort = options.GamePort, RechargeWebPort = options.RechargeWebPort
+        };
+        await fixture.StartAsync();
+        string request = Path.Combine(fixture.Options.LogDirectory, "stop.request");
+        while (!File.Exists(request))
+        {
+            if (fixture.hosted!.IsCompleted)
+            {
+                await fixture.hosted;
+                throw new InvalidOperationException("商店重启子进程提前退出");
+            }
+            await Task.Delay(50);
+        }
+    }
+
+    public async Task StartAsync(string phase = "initial", bool packetCapture = false, bool isolatedProcess = false, TimeSpan? startupTimeout = null,
+        bool reopenShop = false)
     {
         var startup = Stopwatch.StartNew();
         if (process is not null || hosted is not null)
@@ -391,7 +421,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
         // 业务夹具显式关闭无关活动；gm-events使用无配置实例验证线上默认值，重启保留各用例的既有开关。
         if (!useDefaultActivities)
         {
-            var eventStore = new ServerEventRepository(Database);
+            var eventStore = MariaFixture is null ? new ServerEventRepository(Database) : new ServerEventRepository(MariaFixture);
             foreach (ushort id in new ushort[] { 64, 312, 10005, 2257, 228, 2370, 2208, 2514, 2522 }
                 .Concat(Options.BattlePassSeasonKey is null ? [DfoServer.Game.Events.ServerEventService.BattlePassId] : Array.Empty<ushort>()))
                 if (eventStore.Read(id) is { Revision: 0 } initial)
@@ -419,7 +449,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
                 using var databaseLock = new FileStream(Path.Combine(options.DataDirectory, "server.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
                 using var log = new ServerLog(options.LogDirectory);
                 // 与正式启动装配相同的成长及冒险团目录，不能把TCP中的账号经验默默禁用。
-                var repository=new CharacterRepository(Database,quests,resources.Adventure,resources.Growth,
+                var repository=new CharacterRepository((AccountDatabase?)MariaFixture ?? new SqliteAccountDatabase(Database),quests,resources.Adventure,resources.Growth,
                     guildDungeonMileage: resources.ItemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions,
                     promotionClock: clock, rewardItems: resources.ItemResources.Items, epicCollection: resources.ItemResources.EpicCollection);
                 // 旧测试允许先种角色再由原生登录自动注册；正式账本要求账号先存在。
@@ -437,7 +467,8 @@ internal sealed class TcpTestFixture : IAsyncDisposable
                     resources.Characters, resources.Learning, resources.ItemResources, log, quests, resources.Tutorials,
                     options.DevelopmentDungeonEntryProbe == DungeonEntryProbeMode.Disabled ? resources.TutorialScenes : null, resources.Adventure, resources.Expeditions, clock,resources.Growth,lukeStartPolicy,evildomHiddenDraw, promotions: CurrentPromotions, enablePromotionPage: enablePromotionPage, fiendwarMazeRandom: fiendwarMazeRandom, promotionItemResolver: promotionItemResolver, epicRoad2019Enabled: options.EpicRoad2019Enabled, dungeonCatalog: resources.Dungeons, enableMonsterMockBattle: monsterMockBattle,
                     // 无关业务隔离随机商人支线，专项显式提供出现表；生产Runtime不使用此缺省。
-                    secretShopRules: secretShopRules ?? Inventory.SecretShopTests.Silent(), dungeonRooms: DungeonRooms);
+                    secretShopRules: secretShopRules ?? Inventory.SecretShopTests.Silent(), dungeonRooms: DungeonRooms, database: MariaFixture,
+                    monsterDropPlans: MonsterDrops is { } prepare ? _ => prepare : null);
                 Volatile.Write(ref runtimeHost, runtime);
                 try { await runtime.RunAsync(hostStop.Token); }
                 finally { Volatile.Write(ref runtimeHost, null); }
@@ -452,7 +483,14 @@ internal sealed class TcpTestFixture : IAsyncDisposable
             if (promotions is not null) throw new InvalidOperationException("合成促销目录不能由真实子进程悄然替换");
             if (questCatalog is not null) throw new InvalidOperationException("合成任务目录不能由真实子进程悄然替换");
             if (townCatalog is not null) throw new InvalidOperationException("合成城镇目录不能由真实子进程悄然替换");
-            process = Process.Start(StartInfo(packetCapture ? ["--packet-capture"] : [])) ?? throw new IOException("Server process did not start");
+            var start = StartInfo(packetCapture ? ["--packet-capture"] : []);
+            if (reopenShop)
+            {
+                start.ArgumentList.Add("--selftest-tcp");
+                start.ArgumentList.Add("shop");
+                start.Environment[ShopReopenRoot] = Root;
+            }
+            process = Process.Start(start) ?? throw new IOException("Server process did not start");
             output = CopyOutputAsync(process.StandardOutput, Path.Combine(Options.LogDirectory, "stdout.txt"));
             errors = CopyOutputAsync(process.StandardError, Path.Combine(Options.LogDirectory, "stderr.txt"));
             process.StandardInput.Close();

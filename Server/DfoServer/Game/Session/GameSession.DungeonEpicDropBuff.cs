@@ -25,7 +25,7 @@ internal sealed partial class GameSession
     internal int CurrentDungeonEpicBuffId => DisplayVariousBuffs((timeProvider ?? TimeProvider.System).GetUtcNow().ToUnixTimeMilliseconds())
         .FirstOrDefault()?.BuffId ?? 0;
 
-    ImmutableArray<DungeonEpicDropBuffDefinition> ActiveCompositeDropBuffs(long now) => DisplayVariousBuffs(now)
+    ImmutableArray<DungeonEpicDropBuffDefinition> ActiveCompositeDropBuffs(long now, ImmutableArray<VariousBuffState>? live = null) => DisplayVariousBuffs(now, live)
         .Where(row => formalDungeon is { } run &&
             (row.Lifetime != VariousBuffLifetime.DungeonEntries || run.VariousBuffEntryEffects.Any(active => active.BuffId == row.BuffId)) &&
             VariousBuffApplies(row, run.Entry)).Select(row =>

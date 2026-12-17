@@ -128,6 +128,12 @@ internal sealed class AccountOwners
 
         internal GameCacheScope RuntimeCache { get; } = owner.memory.CreateScope();
         public string Account => account;
+        internal sealed class StaleGenerationException(Lease lease) : InvalidOperationException("Stale account generation")
+        {
+            internal bool Matches(Lease expected) => ReferenceEquals(lease, expected) && !expected.IsCurrent;
+        }
+
+        internal PublicDisplayFacts Display { get; } = new();
         public long Generation => generation;
         internal GameCacheScope CreateCacheScope() => owner.memory.CreateScope();
         // 仅供发布可见性查询；业务写入仍必须使用 Execute，不可用此快照代替锁。
@@ -182,14 +188,14 @@ internal sealed class AccountOwners
             => ExecuteFixedGroup(members, action, 1, 4);
 
         // 调用线程保留原组锁，直到所有工作项返回。每项只可在本成员的锁保护下同步执行。
-        internal static void ExecuteReservedMembers(IReadOnlyList<Lease> members, Action<int> action)
+        internal static void ExecuteReservedMembers(IReadOnlyList<Lease> members, Action<int> action, int? parallelism = null)
         {
             if (executingReservedMember is not null || executingGroup is not { } group ||
                 members.Select(member => member.State).Distinct().Count() != members.Count ||
                 members.Any(member => !group.Contains(member.State) || !member.IsCurrent))
                 throw new InvalidOperationException("并行成员必须属于当前已锁定的不同账号");
 
-            Parallel.For(0, members.Count, index =>
+            void Run(int index)
             {
                 var previous = executing;
                 executingReservedMember = members[index];
@@ -200,7 +206,11 @@ internal sealed class AccountOwners
                     executing = previous;
                     executingReservedMember = null;
                 }
-            });
+            }
+            if (parallelism is { } limit)
+                Parallel.For(0, members.Count, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(limit, members.Count) }, Run);
+            else
+                Parallel.For(0, members.Count, Run);
         }
 
         // 攻坚开战固定全团；普通副本的 ExecuteGroup 仍只接受一至四人，不能循环分队提交。
@@ -309,21 +319,29 @@ internal sealed class AccountOwners
         internal Action? BeforeReplacement { get; set; }
 
         internal void Disconnect() => disconnect();
-        public T Execute<T>(Func<T> action)
+        public T Execute<T>(Func<T> action) => ExecuteCore(action, false, default!);
+
+        // 仅供无需确认的连接投影准入。原租约已失效时不执行回调；业务执行仍严格拒绝。
+        internal T ExecuteForPublication<T>(Func<T> action, T expired) => ExecuteCore(action, true, expired);
+
+        T ExecuteCore<T>(Func<T> action, bool publication, T expired)
         {
             if (executingReservedMember is { } member)
             {
                 if (!ReferenceEquals(member, this))
                     throw new InvalidOperationException("并行成员不能访问其他账号租约");
                 if (!IsCurrent)
-                    throw new InvalidOperationException("Stale account generation");
+                    throw new StaleGenerationException(this);
                 return action();
             }
             CheckLockOrder(state);
             lock (state.Gate)
             {
                 if (!IsCurrent)
-                    throw new InvalidOperationException("Stale account generation");
+                {
+                    if (publication) return expired;
+                    throw new StaleGenerationException(this);
+                }
                 var previous = executing;
                 executing = state;
                 try { return action(); }

@@ -25,7 +25,12 @@ internal sealed partial class PartyDungeonInstance
                 prepared.Add((member, candidate));
             }
             freezing = true;
-            return prepared.Select(row => (row.Member, row.Member.Actor.Session.FreezeFormalKillWave(row.Candidate))).ToArray();
+            var rows = prepared.Select(row => (row.Member, Wave: row.Member.Actor.Session.FreezeFormalKillWave(row.Candidate))).ToArray();
+            // 任一成员尚有不确定掉落时，全队都不能先看到该只或越过它。
+            int prefix = rows.Min(row => row.Wave.PrefixCount);
+            for (int i = 0; i < rows.Length; i++)
+                if (rows[i].Wave.PrefixCount != prefix) rows[i].Wave = rows[i].Wave with { PrefixCount = prefix };
+            return rows;
         }
         finally
         {
@@ -35,25 +40,37 @@ internal sealed partial class PartyDungeonInstance
     });
 
     internal FormalDungeonDeathResult[] CommitMemberDeathWaves((PartyMember Member, GameSession.DungeonDeathWave Wave)[] rows,
-        CharacterGrowthCatalog growth) => Execute(current =>
+        CharacterGrowthCatalog growth, long queued, int parallelism = 4) => Execute(current =>
     {
         if (current.Length != rows.Length || !current.SequenceEqual(rows.Select(row => row.Member)))
             throw new InvalidOperationException("死亡波次与当前队伍名册不一致");
-        var results = new FormalDungeonDeathResult[rows.Length];
-        var failures = new ExceptionDispatchInfo?[rows.Length];
-        if (store.SupportsConcurrentDeathWrites && rows.Length > 1 && !SharesMarriageLedger(current) &&
-            rows.Select(row => row.Member.Actor.Owner.Account).Distinct(StringComparer.Ordinal).Count() == rows.Length)
-            AccountOwners.Lease.ExecuteReservedMembers(rows.Select(row => row.Member.Actor.Owner).ToArray(), CommitAt);
-        else
-            for (int i = 0; i < rows.Length; i++) CommitAt(i);
-        foreach (var failure in failures) failure?.Throw();
+        bool concurrent = store.SupportsConcurrentDeathWrites && rows.Length > 1 && !SharesMarriageLedger(current) &&
+            rows.Select(row => row.Member.Actor.Owner.Account).Distinct(StringComparer.Ordinal).Count() == rows.Length;
+        var results = CommitWaveMembers(rows.Select(row => row.Member.Actor.Owner).ToArray(), concurrent, parallelism,
+            index => rows[index].Member.Actor.Session.CommitFormalKillWave(rows[index].Wave, growth), queued);
         foreach (var death in rows[0].Wave.Candidate.Wave.Deaths) deaths.Add(death.Death.MonsterKey);
+        return results;
+    });
+
+    // 所有独立事务均返回后才按原名册顺序传播首个异常；不能把一位的失败变成其余人的取消。
+    internal static FormalDungeonDeathResult[] CommitWaveMembers(AccountOwners.Lease[] owners, bool concurrent,
+        int parallelism, Func<int, FormalDungeonDeathResult> commit, long queued)
+    {
+        int count = owners.Length;
+        long scheduled = DirectoryMetrics.StartScheduling();
+        var results = new FormalDungeonDeathResult[count];
+        var failures = new ExceptionDispatchInfo?[count];
+        if (concurrent) AccountOwners.Lease.ExecuteReservedMembers(owners, CommitAt, parallelism);
+        else for (int i = 0; i < count; i++) CommitAt(i);
+        foreach (var failure in failures) failure?.Throw();
         return results;
 
         void CommitAt(int index)
         {
-            try { results[index] = rows[index].Member.Actor.Session.CommitFormalKillWave(rows[index].Wave, growth); }
+            DirectoryMetrics.Scheduled("wave.memberStart", scheduled);
+            DirectoryMetrics.Scheduled("wave.dispatchToMember", queued);
+            try { results[index] = commit(index); }
             catch (Exception error) { failures[index] = ExceptionDispatchInfo.Capture(error); }
         }
-    });
+    }
 }

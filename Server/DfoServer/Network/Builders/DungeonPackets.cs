@@ -550,6 +550,14 @@ internal static class DungeonPackets
     public static byte[] MonsterDeath(ushort monsterKey, IReadOnlyList<DungeonDropPacketItem> drops, DungeonPoint? bossPositionUpdate = null)
     {
         ArgumentNullException.ThrowIfNull(drops);
+        // 无地面行且无 Boss 坐标：原 u16 key、u16 零行、死亡尾部。直拾成功后的常见路径只分配最终包体。
+        if (drops.Count == 0 && bossPositionUpdate is null)
+        {
+            byte[] empty = new byte[9];
+            BinaryPrimitives.WriteUInt16LittleEndian(empty, monsterKey);
+            empty[6] = 255;
+            return empty;
+        }
         const int dropSize = 4 + ItemListProtocolWriter.EntrySize + 4;
         if (bossPositionUpdate is { } point && (point.X is < 0 or > byte.MaxValue || point.Y is < 0 or > byte.MaxValue))
             throw new InvalidDataException("死亡通知的Boss目标坐标超出单字节范围");

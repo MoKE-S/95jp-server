@@ -6,6 +6,7 @@ namespace DfoServer.Game.Session;
 internal sealed partial class GameSession
 {
     public string ReadAdventureName() => repository.ReadAdventureName(owner);
+    internal string DisplayAdventureName() => owner.Execute(() => owner.Display.Name(() => repository.ReadAdventureName(owner)));
     public bool AdventureNameExists(string name) => repository.AdventureNameExists(owner, name);
 
     public AdventureNameResult ChangeAdventureName(AdventureNameService service, string name, bool initial,

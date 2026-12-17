@@ -270,7 +270,8 @@ internal sealed partial class CharacterRepository
 
     static void SaveFrozenPickup(DbConnection db, DbTransaction tx, AccountOwners.Lease owner,
         Character committed, DungeonGroundPickupPreparation prepared, InventorySlot destination, long uid, ItemCore? core,
-        CurrencyKind? currency, int amount, EpicPiecePickup? epicPiece = null, AccountMaterialPickup? accountMaterial = null)
+        CurrencyKind? currency, int amount, EpicPiecePickup? epicPiece = null, AccountMaterialPickup? accountMaterial = null,
+        MariaDbRowCountWrites? writes = null)
     {
         using var command = db.CreateCommand();
         command.Transaction = tx;
@@ -298,6 +299,7 @@ internal sealed partial class CharacterRepository
         DirectoryBind(command, "@revision", committed.Revision);
         DirectoryBind(command, "@epic", epicPiece is null ? DBNull.Value : JsonSerializer.Serialize(epicPiece));
         DirectoryBind(command, "@material", accountMaterial is null ? DBNull.Value : JsonSerializer.Serialize(accountMaterial));
-        command.ExecuteNonQuery();
+        if (writes is null) command.ExecuteNonQuery();
+        else writes.Add(command, "直拾回执行数异常");
     }
 }

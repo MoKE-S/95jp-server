@@ -96,7 +96,10 @@ internal static class AdventureNameTests
             That(!initial.State.NameInitialized && repository.ReadAdventureName(owner) == "",
                 "新账号保留独立首次命名资格，不将回退名称投影为已命名昵称");
             var first = service.Prepare(initial, null, "FirstGroup", true, 0, 0, now).Plan!;
+            string DisplayName() => owner.Execute(() => owner.Display.Name(() => repository.ReadAdventureName(owner)));
+            That(DisplayName() == "", "未设置的展示名称也参与缓存");
             var committed = repository.CommitAdventureName(owner, first, catalog, now);
+            That(DisplayName() == "FirstGroup", "首次提交后展示名称即时更新");
             That(committed.Accepted && committed.Snapshot!.State is { Name: "FirstGroup", NameInitialized: true, Revision: 1 },
                 "首次命名与资格消耗同事务，不选择角色或推进角色状态");
             That(repository.ReadAdventureName(owner) == "FirstGroup" && repository.ReadAdventureName(other) == "",
@@ -146,7 +149,9 @@ internal static class AdventureNameTests
             That(JsonSerializer.Serialize(repository.LoadCharacter(owner, actor.Slot)) == original &&
                 repository.ReadAdventure(owner, catalog, now).State.Name == "FirstGroup", "失败不留下扣券、名称或角色revision");
             Execute(db, "DROP TRIGGER reject_name_audit");
+            That(DisplayName() == "FirstGroup", "失败回滚不改变展示名");
             var renamed = repository.CommitAdventureName(owner, rename, catalog, now);
+            That(DisplayName() == "Renamed", "改名后不复用旧名");
             That(renamed.Accepted && renamed.Character!.Inventory.Items.Single() is { Core.Count: 1 } retained &&
                 retained.Uid == actor.Inventory.Items.Single().Uid && renamed.Snapshot!.State.Name == "Renamed",
                 "实际消费一张，剩余券保留完整UID，名称与费用原子提交");

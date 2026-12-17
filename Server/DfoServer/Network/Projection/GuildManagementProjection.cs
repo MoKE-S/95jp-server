@@ -57,7 +57,7 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
             context.Sender.Post(0, (ushort)NotiPacketType.AREA_USERS,
                 TownPackets.Transition(character), "guild_hall_departure_transition", Current);
             context.Owner.Execute(() => { if (Current()) presence?.Join(context.Owner, context.Sender, character, context.Channel,
-                context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character),
+                context.Session.DisplayAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character),
                 scope: context.Session.CaptureRaidTownScope(character)); return true; });
         }
         if (receipt.State is null)
@@ -76,8 +76,9 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
         bool ActorCurrent() => Current() && context.Session.Phase == SessionPhase.Town && ReferenceEquals(context.Session.Selected, character);
         if (receipt.ActorChanged && ActorCurrent())
         {
+            var display = context.Owner.Execute(() => (Name: context.Session.DisplayAdventureName(), Grade: context.Session.ReadPvpGrade(character)));
             context.Sender.Post(0, (ushort)NotiPacketType.USERINFO,
-                TownPackets.Actor(character, context.Session.ReadPvpGrade(character), context.Channel, adventureName: context.Session.ReadAdventureName(),
+                TownPackets.Actor(character, display.Grade, context.Channel, adventureName: display.Name,
                     premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "guild_member_actor",
                 ActorCurrent);
             if (receipt.AuraChanged)
@@ -86,7 +87,7 @@ internal sealed class GuildManagementProjection(GuildManagementService service, 
                     ActorCurrent);
             context.Owner.Execute(() =>
             {
-                if (ActorCurrent()) presence?.Refresh(context.Owner, context.Sender, character, pvpGrade: context.Session.ReadPvpGrade(character));
+                if (ActorCurrent()) presence?.Refresh(context.Owner, context.Sender, character, display.Name, pvpGrade: display.Grade);
                 return true;
             });
         }

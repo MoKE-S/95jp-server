@@ -31,6 +31,7 @@ internal readonly record struct PartyInviteDisplay(ushort Fatigue, ushort Stamin
 internal sealed record PartyNotice(PartyNoticeKind Kind, PartyMember Recipient, PartyMember? Peer = null,
     PartySnapshot? Party = null, uint PeerId = 0, Func<bool>? Guard = null, PartyDungeonInstance? Dungeon = null)
 {
+    internal Func<PartyMember, PublicCharacterSnapshot?>? RoundProfile { get; init; }
     public ImmutableArray<DungeonCardView?> CardEvent { get; init; }
     public PartyRemovalReason RemovalReason { get; init; }
     internal GameSession.StreetArrival? TownReturn { get; init; }
@@ -88,6 +89,7 @@ internal sealed partial class PartyService
             foreach (var member in previous.Members)
                 if (!value.Members.Any(row => row.Actor == member.Actor) || previous.PreyBattleId != value.PreyBattleId)
                     member.Actor.Session.InvalidateNativeScenePublication();
+        IndexDirectory(value.Id, value);
         parties.Set(value.Id, value);
         // 申请人和受邀者必须仍是散人；主动邀请要求队长，申请则由被点名的在队成员审批。
         if (invitations.Count != 0)
@@ -113,6 +115,7 @@ internal sealed partial class PartyService
         Volatile.Write(ref nativeParties, nativeParties.Remove(id));
         if (previous is not null)
             foreach (var member in previous.Members) member.Actor.Session.InvalidateNativeScenePublication();
+        IndexDirectory(id, null);
         parties.Remove(id);
         relayRoster?.Invoke(id, 0, []);
     }
@@ -620,8 +623,26 @@ internal sealed partial class PartyService
     }
     public void Publish(IEnumerable<PartyNotice> notices, bool presenceChanged = true)
     {
+        // 仅同步发布期间复用，绝不把角色快照挂到长期名册。每次取用复核选角与展示版本。
+        Dictionary<PartyMember, PublicCharacterSnapshot>? round = null;
+        PublicCharacterSnapshot? Profile(PartyMember member)
+        {
+            if (!member.Actor.IsCurrent()) return null;
+            round ??= new(ReferenceEqualityComparer.Instance);
+            if (round.TryGetValue(member, out var previous) && previous.IsUnchanged() && previous.ProfileCurrent?.Invoke() != false)
+                return previous;
+            var current = member.Actor.Session.PublicCharacter(member.Actor.Character.Id);
+            if (current is null || !member.Actor.IsCurrent()) return null;
+            return round[member] = current;
+        }
         foreach (var notice in notices)
-            if (notice.Recipient.Actor.IsCurrent()) notice.Recipient.Actor.Session.PartyNoticeArrived?.Invoke(notice);
-        if (presenceChanged) PresenceChanged();
+            if (notice.Recipient.Actor.IsCurrent()) notice.Recipient.Actor.Session.PartyNoticeArrived?.Invoke(
+                notice.Kind is PartyNoticeKind.Updated or PartyNoticeKind.SceneChanged or PartyNoticeKind.LeaderChanged
+                    ? notice with { RoundProfile = Profile } : notice);
+        if (presenceChanged)
+        {
+            FlushDirectory();
+            PresenceChanged();
+        }
     }
 }

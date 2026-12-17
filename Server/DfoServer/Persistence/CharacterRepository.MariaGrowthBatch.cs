@@ -117,6 +117,27 @@ internal sealed partial class CharacterRepository
 
         internal void RecordAdventureCredit(AdventureCreditPlan plan) => adventureCredit = plan;
 
+        // 上一只的写命令已冻结。下一只只继承实际到账的余额、进度和版本，不重复追加来源。
+        internal MariaGrowthBatchState NextDeath()
+        {
+            var nextAdventure = adventure;
+            if (adventure is { PrivateCharacter: false } && adventureCredit is { } credit)
+            {
+                bool changed = credit.After != credit.Before;
+                var state = changed ? credit.After with { Revision = checked(credit.Before.Revision + 1) }
+                    : adventure.State ?? AdventureState.Initial(account, credit.OccurredAt ?? DateTimeOffset.UtcNow);
+                nextAdventure = new(false, state, state.Month, true, credit.BaselineAfter, credit.PositionAfter);
+            }
+            var nextPass = battlePass is null ? null : battlePass with
+            {
+                SeasonExists = battlePass.SeasonExists || ensureBattlePassSeason,
+                Revision = checked(battlePass.Revision + (progressWrites.Count == 0 ? 0 : 1)),
+                Progress = progress
+            };
+            return new(account, accountParameter, characterId, nextAdventure, adventureCatalog, growthCatalog,
+                battlePassPolicy, nextPass);
+        }
+
         internal void AppendWrites(MySqlBatch batch, List<Action<Func<int>>> checks)
         {
             AppendAdventureWrites(batch, checks);

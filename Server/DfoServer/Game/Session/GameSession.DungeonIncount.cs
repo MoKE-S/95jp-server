@@ -93,12 +93,14 @@ internal sealed partial class GameSession
         if (incounts is null || Selected is not { } character) return (IReadOnlyList<DungeonEnterCount>)[];
         var now = IncountNow();
         var result = new List<DungeonEnterCount>();
+        var periods = incounts.Rows.Where(row => row.Limit > 0).Select(row => row.CountKey).Distinct()
+            .ToDictionary(key => key, key => DungeonIncountPolicy.Period(now, incounts.WeeklyResetDay(key)));
+        if (periods.Count == 0) return result;
+        var usageByKey = repository.LoadEntryDisplay(owner, character.Id, periods);
         foreach (var row in incounts.Rows)
             if (row.Limit > 0)
             {
-                // 追加券写在 character_dungeon_incount_extra，批量读只含已用次数；投影必须走含追加额度的单项读。
-                var usage = repository.LoadDungeonIncount(owner, character.Id, row.CountKey,
-                    DungeonIncountPolicy.Period(now, incounts.WeeklyResetDay(row.CountKey)));
+                var usage = usageByKey.GetValueOrDefault(row.CountKey);
                 // 两祭坛由专用入场账本投影；通用账本从不扣这两项，不能随后以满次数覆盖真实剩余。
                 var viewRow = repository.RaidLimits?.DungeonUnlimited(row.CountKey) == true ? row with { Unlimited = true } : incounts.Dimension?.Contains(row.CountKey) == true
                     ? row with { Limit = row.Limit + DimensionEntryTicketService.Extra(character.Inventory, IncountNow()) } : row;

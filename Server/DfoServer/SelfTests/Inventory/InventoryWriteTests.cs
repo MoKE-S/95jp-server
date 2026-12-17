@@ -50,6 +50,17 @@ internal static class InventoryWriteTests
                 InventoryListType.Avatar or InventoryListType.Pet => item with { Position = item.Position with { Index = 1 } },
                 _ => item
             }).ToImmutableArray() }, "move");
+            // 同槽核心、堆叠和详情都应写实例与审计；任何位置表删插均会触发整笔失败。
+            Sql("""
+                CREATE TRIGGER reject_slot_delete BEFORE DELETE ON character_inventory_slots
+                BEGIN SELECT RAISE(ABORT,'unexpected slot delete'); END;
+                CREATE TRIGGER reject_slot_insert BEFORE INSERT ON character_inventory_slots
+                BEGIN SELECT RAISE(ABORT,'unexpected slot insert'); END;
+                """);
+            Commit(current.Inventory with { Items = current.Inventory.Items.Select(item => item.Position == new InventorySlot(InventoryListType.Main, 121)
+                ? item with { Core = item.Core with { Value = item.Core.Value + 1 } } : item).ToImmutableArray() }, "stack_same_slot");
+            TestCheck.That(Scalar("SELECT count(*) FROM inventory_audit_log WHERE action_name='stack_same_slot' AND item_uid_before=item_uid_after AND count_delta=1") == 1,
+                "同槽叠加保留一次同 UID 净增审计");
             Commit(current.Inventory with { Items = current.Inventory.Items.Select(item => item.Position.List switch
             {
                 InventoryListType.Main => item with { Core = item.Core with { Rune = 6, SortLockFlag = 1 } },
@@ -57,6 +68,7 @@ internal static class InventoryWriteTests
                 InventoryListType.Pet => item with { Creature = item.Creature! with { Name = "改名\"<>", Satiety = 42 } },
                 _ => item
             }).ToImmutableArray() }, "attributes");
+            Sql("DROP TRIGGER reject_slot_delete; DROP TRIGGER reject_slot_insert;");
             Commit(current.Inventory with { Items = current.Inventory.Items.Select(item => item.Position == new InventorySlot(InventoryListType.Main, 121)
                 ? item with { Position = new(InventoryListType.AccountCargo, 0) } : item).ToImmutableArray() }, "transfer");
             current = current with { Inventory = VerifyReadReuse(db, current) };

@@ -9,7 +9,7 @@ namespace DfoServer.Persistence;
 
 internal sealed partial class CharacterRepository
 {
-    static void SaveQuestDrops(DbConnection db, DbTransaction tx, string account, QuestDropPlan plan, InventorySnapshot actual)
+    static void SaveQuestDrops(DbConnection db, DbTransaction tx, string account, QuestDropPlan plan, InventorySnapshot actual, MariaDbRowCountWrites? writes = null)
     {
         using var command = db.CreateCommand(); command.Transaction = tx;
         command.CommandText = """
@@ -20,7 +20,8 @@ internal sealed partial class CharacterRepository
         DirectoryBind(command, "@event",plan.EventId.ToString("N")); DirectoryBind(command, "@before",plan.Expected.Revision);
         DirectoryBind(command, "@revision",plan.Expected.Revision + 1); DirectoryBind(command, "@snapshot",plan.Snapshot);
         DirectoryBind(command, "@items",JsonSerializer.Serialize(actual.Items.Where(item => plan.Inventory.ChangedSlots.Contains(item.Position)).ToImmutableArray()));
-        command.ExecuteNonQuery();
+        if (writes is null) command.ExecuteNonQuery();
+        else writes.Add(command, "任务掉落回执行数异常");
     }
 
     static void VerifyQuestDrops(DbConnection db, DbTransaction tx, string account, ushort characterId, Guid eventId, QuestDropPlan? plan)

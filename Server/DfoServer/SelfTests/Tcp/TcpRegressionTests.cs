@@ -243,7 +243,9 @@ internal static class TcpRegressionTests
         ("raid-npc-travel", RaidChannelLandingTcpTests.RunNpcTravelAsync),
         ("raid-scene-isolation", RaidChannelLandingTcpTests.RunSceneIsolationAsync),
         ("raid-street-publication", RaidChannelLandingTcpTests.RunStreetPublicationAsync),
+        ("party-directory", async (_, _, _) => await PartyFramePublicationTests.RunAsync()),
         ("party-dungeon", PartyDungeonTcpTests.RunAsync),
+        ("party-detach-stale-gen", PartyDungeonTcpTests.RunDetachStressAsync),
         ("party-relay-auto-wire", PartyDungeonTcpTests.RunAutoRelayAsync),
         ("party-relay-auto", (_, _, _) => PartyUdpRelayTests.RunAutoAsync()),
         ("party-udp-relay-core", (_, _, _) => PartyUdpRelayTests.RunAsync()),
@@ -458,6 +460,7 @@ internal static class TcpRegressionTests
             DungeonGrowthRepositoryTests.Run(resources.Towns, resources.Archive, resources.Characters);
             await FormalDungeonSessionTests.RunAsync(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);
         }),
+        ("death-wave-scheduling", (_, _, _) => DeathWaveSchedulingTests.RunAsync()),
         ("dungeon-growth-wave-storage", (_, root, resources) => DungeonGrowthRepositoryTests.RunWaveTransactionFixtureAsync(root, resources)),
         ("dungeon-growth-wave-wire", PartyDungeonTcpTests.RunGrowthWaveAsync),
         ("grief-tower", FormalDungeonTcpTests.RunGriefAsync),
@@ -900,6 +903,8 @@ internal static class TcpRegressionTests
         ("booster-selection", BoosterSelectionTcpTests.RunAsync),
         ("returning-adventurer-items", ReturningAdventurerItemTcpTests.RunAsync),
         ("booster-equipment", BoosterEquipmentTcpTests.RunAsync),
+        ("quest-write", QuestWriteTests.RunAsync),
+        ("connection-capacity", ConnectionCapacityTests.RunAsync),
         ("authentication", AuthenticationTcpTests.RunAsync),
         ("native-login", NativeLoginTcpTests.RunAsync),
         ("native-channel", NativeChannelTcpTests.RunAsync),
@@ -919,6 +924,14 @@ internal static class TcpRegressionTests
         ("settings", ClientSettingsTcpTests.RunAsync),
         ("settings-quick-chat", ClientSettingsTcpTests.RunQuickChatAsync),
         ("keepalive", KeepaliveTcpTests.RunAsync),
+        ("public-display", (_, _, _) =>
+        {
+            AdventureNameTests.RunCore();
+            AdventureGmTests.RunCore();
+            PvpRatingSettlementTests.RunCore();
+            PvpTotalRatingSettlementTests.RunCore();
+            return Task.CompletedTask;
+        }),
         ("emotion", EmotionTcpTests.RunAsync),
         ("chat", ChatTcpTests.RunAsync),
         ("chat-emoticon", ChatEmoticonTcpTests.RunAsync),
@@ -957,6 +970,8 @@ internal static class TcpRegressionTests
         ("raid-channel-events", RaidChannelLandingTcpTests.RunEventsAsync),
         ("special-channel-landing", RaidChannelLandingTcpTests.RunSpecialAsync),
         ("xian-village-door", RaidChannelLandingTcpTests.RunXianDoorAsync),
+        ("town-slow", (_, _, resources) => TownPresenceIndexTests.SlowAsync(resources.Towns)),
+        ("town-crowd", (_, _, resources) => TownPresenceIndexTests.CrowdAsync(resources.Towns)),
         ("presence", async (options, root, resources) =>
         {
             await TownPresenceTests.Run(resources.Towns);
@@ -997,7 +1012,7 @@ internal static class TcpRegressionTests
         "raid-clear-anton",
         "internal-avatar-display",
         "battle-outfits",
-        "sender-batch",
+        "death-wave-scheduling", "sender-batch", "town-crowd", "town-slow",
         "sql-batch-storage", "mariadb-concurrency-100",
         "premium-contract-rules",
         "premium-login",
@@ -1073,6 +1088,12 @@ internal static class TcpRegressionTests
 
     public static async Task RunAsync(ServerOptions options, string? selection = null)
     {
+        if (selection == "shop" && Environment.GetEnvironmentVariable(TcpTestFixture.ShopReopenRoot) is { } shopRoot)
+        {
+            Environment.SetEnvironmentVariable(TcpTestFixture.ShopReopenRoot, null);
+            await TcpTestFixture.RunShopReopenAsync(options, shopRoot);
+            return;
+        }
         if (selection is not null && !IsValidSelection(selection))
             throw new InvalidDataException("未知或重复的 TCP 测试组");
         string[] selected = Expand(selection?.Split(',') ?? DefaultGroupNames);

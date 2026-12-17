@@ -124,7 +124,7 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
     void PublishMarriage(Member source, Member target, bool clear = false)
     {
         if (marriage is null || !clear && source.Character.Marriage?.Active != true) return;
-        target.Sender.Post(0, 1016, marriage.Body(source.Character), "town_peer_marriage", CaptureVisibility(source, target));
+        target.Sender.PostScene(1016, marriage.Body(source.Character), "town_peer_marriage", CaptureVisibility(source, target));
     }
 
     void RemoveCore(GameConnectionSender sender, byte[]? departureEffect = null, byte[]? prepareEffect = null, byte[]? destinationArea = null,
@@ -176,7 +176,7 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
                 if (expertStores?.TryGet(peer.Character.Id, out var store) == true)
                 {
                     var visible = CaptureVisibility(peer, joined);
-                    sender.Post(0, (ushort)NotiPacketType.CREATE_EXPERT_JOB_STORE,
+                    sender.PostScene((ushort)NotiPacketType.CREATE_EXPERT_JOB_STORE,
                         ExpertJobPackets.CreateStoreNotice(store), "expert_job_existing_store",
                         () => visible() && expertStores.TryGet(store.OwnerId, out var live) && live.Instance == store.Instance);
                 }
@@ -303,7 +303,7 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
             if (expertStores?.TryGet(peer.Character.Id, out var store) == true)
             {
                 var visible = CaptureVisibility(peer, source);
-                source.Sender.Post(0, (ushort)NotiPacketType.CREATE_EXPERT_JOB_STORE,
+                source.Sender.PostScene((ushort)NotiPacketType.CREATE_EXPERT_JOB_STORE,
                     ExpertJobPackets.CreateStoreNotice(store), "expert_job_existing_store",
                     () => visible() && expertStores.TryGet(store.OwnerId, out var live) && live.Instance == store.Instance);
             }

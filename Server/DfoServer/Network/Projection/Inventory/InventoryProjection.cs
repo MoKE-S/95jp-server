@@ -36,14 +36,14 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
     {
         character=context.Session.ReadSkillCharacter(character);
         var pvpGrade = context.Session.ReadPvpGrade(character);
-        var adventureName = context.Session.ReadAdventureName();
+        var adventureName = context.Session.DisplayAdventureName();
         bool inDungeon = context.Session.Phase is SessionPhase.Dungeon or SessionPhase.Settlement;
         await context.Notify(NotiPacketType.USERINFO,
             TownPackets.Actor(character, pvpGrade, context.Channel, adventureName: adventureName,
                 sceneState: inDungeon ? ActorSceneState.Dungeon : ActorSceneState.Town,
                 premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), action + "_actor", canSend);
         await context.Notify(NotiPacketType.USERINFO,
-            TownPackets.Player(character, stats.Compute(character), context.Session.ReadAdventureLevel(), context.Channel),
+            TownPackets.Player(character, stats.Compute(character), context.Session.DisplayAdventureLevel(), context.Channel),
             action + "_player", canSend);
         context.Owner.Execute(() =>
         {
@@ -348,7 +348,7 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
                 (appearanceChanged || weaponSkinChanged) && receipt.Phase is SessionPhase.Dungeon or SessionPhase.Settlement))
             {
                 pvpGrade = context.Session.ReadPvpGrade(current);
-                adventureName = context.Session.ReadAdventureName();
+                adventureName = context.Session.DisplayAdventureName();
                 await context.Notify(NotiPacketType.USERINFO,
                     TownPackets.Actor(skillCharacter, pvpGrade.Value, context.Channel, adventureName: adventureName,
                         sceneState: receipt.Phase is SessionPhase.Dungeon or SessionPhase.Settlement
@@ -358,7 +358,7 @@ internal sealed partial class InventoryProjection(CharacterStatComputer stats, T
             // 登记配置下的纯移动由上面的完整差量和Actor完成；其它装备/开栏变更仍同步完整本人属性。
             if (equipmentChanged && !preserveSkillSwitch || cloneTitleChanged || plan.EquipmentSlotFlagsAfter is not null)
                 await context.Notify(NotiPacketType.USERINFO,
-                    TownPackets.Player(skillCharacter, stats.Compute(skillCharacter), context.Session.ReadAdventureLevel(), context.Channel), "equipment_player", CanSend);
+                    TownPackets.Player(skillCharacter, stats.Compute(skillCharacter), context.Session.DisplayAdventureLevel(), context.Channel), "equipment_player", CanSend);
             context.Owner.Execute(() =>
             {
                 if ((equipmentChanged || weaponSkinChanged || cloneTitleChanged) && CanSend() && context.Session.Phase == SessionPhase.Town)

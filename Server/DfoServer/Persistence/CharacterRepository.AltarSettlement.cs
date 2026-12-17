@@ -137,6 +137,7 @@ internal sealed partial class CharacterRepository
             bestRounds = checked((int)reader.GetInt64(1));
         }
         tx.Commit();
+        if (adventureCommit is not null) owner.Display.GrowthCommitted();
         return new DungeonAltarSettlementCommit(current, duplicate, gained, proficiency,
             new(expected.Inventory, current.Inventory, "altar_clear_reward", overflowItems: prepared.Inventory.OverflowItems), bestTime, bestRounds) { Adventure = adventureCommit };
     });

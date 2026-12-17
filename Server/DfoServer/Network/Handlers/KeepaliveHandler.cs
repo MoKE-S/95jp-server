@@ -43,11 +43,9 @@ internal sealed class KeepaliveHandler(ServerLog log) : IGameCommandModule
             await context.Reply(CmdPacketType.CHECK_USER_CONNECTION, KeepalivePackets.SuccessAck(), "keepalive_ack");
             tracker.CheckConnections++;
         }
-        catch (Exception error)
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
         {
-            // 这里吞掉的是保活自身的发送/编码失败；连接若真的坏了，下一轮 ReadAsync 会按原语义收尾。
-            Reject(context, tracker, request, "send_failed", error);
-            return CommandResult.Handled;
+            return EndConnection(context, error);
         }
         Summarize(context, tracker);
         return CommandResult.Handled;
@@ -67,17 +65,29 @@ internal sealed class KeepaliveHandler(ServerLog log) : IGameCommandModule
             Reject(context, tracker, request, "invalid_ping_body", error);
             return CommandResult.Handled;
         }
-        catch (Exception error)
+        catch (Exception error) when (error is IOException or OperationCanceledException or ObjectDisposedException)
         {
-            Reject(context, tracker, request, "send_failed", error);
-            return CommandResult.Handled;
+            return EndConnection(context, error);
         }
         Summarize(context, tracker);
         return CommandResult.Handled;
     }
 
+    internal static string ExitReason(GameConnectionContext context) => !context.Owner.IsCurrent ? "stale_generation" :
+        context.Sender.WriterFailed || !context.Stop.IsCancellationRequested ? "writer_failed" : "connection_stopping";
+
+    CommandResult EndConnection(GameConnectionContext context, Exception error)
+    {
+        if (!context.Owner.IsCurrent) throw new DfoServer.Game.Accounts.AccountOwners.Lease.StaleGenerationException(context.Owner);
+        string reason = ExitReason(context);
+        DfoServer.Game.DirectoryMetrics.Add(reason);
+        log.Write("keepalive_exit", new { Connection = context.Id, Reason = reason, Error = error.GetType().Name });
+        return CommandResult.CloseConnection;
+    }
+
     void Reject(GameConnectionContext context, Tracker tracker, Packet request, string reason, Exception error)
     {
+        DfoServer.Game.DirectoryMetrics.Add(reason);
         tracker.Rejected++;
         // kind 以 _rejected 结尾，控制台按 WARN 显示；Accepted=false 供日志侧过滤。
         log.Write("keepalive_rejected", new

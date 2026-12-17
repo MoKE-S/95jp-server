@@ -63,7 +63,9 @@ internal static class PvpTotalRatingSettlementTests
                 repository.ReadPvpRating(first, row.Id) is null && repository.ReadPvpRatingClaim(first, row.Id, match.MatchId)!.Receipt is null),
                 "三角色经验、个人版本、队伍分及来源消费同事务全部回滚");
             Sql("DROP TRIGGER fail_total_receipt");
+            long displayVersion = first.Display.Version;
             var receipt = totals.Settle(first, match.MatchId);
+            That(first.Display.Version > displayVersion, "总力整笔提交使账号下的个人评分展示失效");
             That(receipt is { Revision: 1, BeforeRevision: 0, Characters.Length: 3 } && receipt.Change == change &&
                 a.All(row => repository.ReadPvpRating(first, row.Id) is { Revision: 1 } rating &&
                     rating.State == calculator.CalculateTotalCharacterExperience(calculator.Initial(), PvpArenaOutcome.Win).After) &&

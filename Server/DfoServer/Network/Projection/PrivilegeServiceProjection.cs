@@ -37,7 +37,7 @@ internal static class PrivilegeServiceProjection
             await context.Notify(NotiPacketType.USERINFO,
                 TownPackets.Actor(context.Session.ReadSkillCharacter(snapshot.Receipt.Character),
                     context.Session.ReadPvpGrade(snapshot.Receipt.Character), context.Channel,
-                    utcSeconds: snapshot.At.ToUnixTimeSeconds(), adventureName: context.Session.ReadAdventureName(),
+                    utcSeconds: snapshot.At.ToUnixTimeSeconds(), adventureName: context.Session.DisplayAdventureName(),
                     sceneState: snapshot.Receipt.Phase is DfoServer.Game.Session.SessionPhase.Dungeon or
                         DfoServer.Game.Session.SessionPhase.Settlement ? ActorSceneState.Dungeon : ActorSceneState.Town,
                     premiumPcRoom: context.Session.PremiumPcRoom,

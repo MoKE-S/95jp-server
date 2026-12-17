@@ -33,12 +33,16 @@ internal static class AdventureGmTests
             var now = DateTimeOffset.UtcNow;
             repo.InitializeAdventure(owner, catalog, now); repo.InitializeAdventure(other, catalog, now);
             var before = repo.ReadAdventure(owner, catalog, now).State;
+            int DisplayLevel() => owner.Execute(() => owner.Display.Level(() => repo.ReadAdventureLevel(owner)));
+            That(DisplayLevel() == 1, "展示初始化读取当前等级");
             var raised = repo.SetAdventure(owner, before.Revision, 3, null, now);
+            That(DisplayLevel() == 3, "已提交升级立即使展示等级失效");
             That(raised.Level == 3 && raised.Experience == 0 && raised.ExcludedExperience == -30 && raised.OpeningExperience == before.OpeningExperience &&
                 raised.Points.SequenceEqual(before.Points) && raised.CapsuleExperience == before.CapsuleExperience, "升级只调精确账本，不赠送余额/胶囊或改写开启事实");
             var credit = AdventureCredit.Apply(raised, AdventureCreditSource.Earned, 100, 100, 100, 5, 1000, catalog, 50, 50);
             That(AdventureCredit.ExactTotal(credit.After, catalog) == 35, "GM设置后自然经验仅加本次5，不恢复旧总量");
             var lowered = repo.SetAdventure(owner, raised.Revision, 1, null, now);
+            That(DisplayLevel() == 1, "已提交降级不保留高等级展示");
             That(lowered.Level == 1 && lowered.ExcludedExperience == 0 && lowered.Remainder == 0, "降级按相同恒等式回调账本");
             var renamed = repo.SetAdventure(owner, lowered.Revision, null, new string('测', 16), now);
             That(renamed.NameInitialized && renamed.Name.Length == 16 && renamed.Level == lowered.Level && renamed.Revision == lowered.Revision + 1,

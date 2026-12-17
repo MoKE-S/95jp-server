@@ -9,6 +9,7 @@ internal static partial class GameSenderBudgetTests
 {
     static async Task RunBatchAsync()
     {
+        await SceneBoundariesAsync();
         await BatchFifoAsync();
         await BatchGuardsAsync();
         await PartyRosterBatchAsync();
@@ -21,12 +22,47 @@ internal static partial class GameSenderBudgetTests
         foreach (string failure in new[] { "write", "sent", "capture", "scope", "cancel", "owner" })
             await BatchFailureAsync(failure);
         await BatchEdgeFailuresAsync();
+        foreach (string mode in new[] { "takeover", "io", "message", "foreign" })
+            await KeepaliveWriterBarrierAsync(mode);
         await PublishedAdmissionAsync();
         await Testing.Inventory.InventorySynchronizationBatchTests.RunAsync();
     }
 
     static GameConnectionSender.BatchFrame BatchFrame(byte value, bool protectedFrame = false) =>
         new(0, 100, new byte[] { value }, "batch_test", protectedFrame);
+
+    static async Task SceneBoundariesAsync()
+    {
+        using var owner = new AccountOwners().Acquire("scene-fifo", () => { });
+        using var stop = new CancellationTokenSource();
+        using var stream = new BatchOutput { HoldAt = 1 };
+        await using var sender = new GameConnectionSender(owner, stream, stop, 0, (_, _, _, _, _) => { });
+        var held = sender.Send(1, 1347, [0], "held");
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        RemoteTownActor Role(byte value) => new(1, 3, new byte[] { value }, new byte[] { 2 }, new byte[] { value }, () => true);
+        sender.Enter(Role(1));
+        sender.Move(Role(3));
+        sender.Move(Role(4));
+        sender.Refresh(Role(5));
+        sender.Refresh(Role(6));
+        sender.PostScene(1016, [7], "marriage", () => true);
+        sender.Move(Role(8));
+        sender.Refresh(Role(9) with { GuildAura = new byte[] { 10 } });
+        sender.Refresh(Role(11));
+        var reliable = sender.Send(1, 1347, [12], "business");
+        sender.Refresh(Role(13));
+        sender.Move(Role(14));
+        sender.PostScene(1016, [15], "obsolete", () => false);
+        sender.Leave(1, 3);
+        sender.Enter(Role(16) with { Membership = 4 });
+        TestCheck.That(sender.PendingMoves == 3 && sender.PendingMessages == 3,
+            "场景通知、业务应答和重新入场不被替换穿越");
+        stream.Release.TrySetResult();
+        await Task.WhenAll(held, reliable, sender.DrainAsync()).WaitAsync(TimeSpan.FromSeconds(5));
+        TestCheck.Bytes(stream.Frames.Select(f => f[16]).ToArray(),
+            [0,1,2,1,4,6,7,8,9,10,11,12,13,14,1,16,2,16], "旧移动/外观只在相同可靠边界内合并，光环及离场保序");
+        TestCheck.That(sender.PendingBytes == 0 && sender.PendingMoves == 0, "场景混合发送归还全部预算");
+    }
 
     static async Task BatchFifoAsync()
     {
@@ -274,8 +310,42 @@ internal static partial class GameSenderBudgetTests
         await BatchFailedTaskAsync(ordinary);
         await sender.DisposeAsync();
         TestCheck.That(stop.IsCancellationRequested && sender.PendingBytes == 0 && stream.Frames.Count is 1 or 2 &&
-            stream.Frames.All(frame => frame[16] is 1 or 2) && reports == (failure == "cancel" ? 0 : 1),
+            stream.Frames.All(frame => frame[16] is 1 or 2) && reports == (failure is "cancel" or "owner" ? 0 : 1),
             "中途" + failure + "不继续第三帧或后置消息，所有确认终结；在途帧不回滚");
+    }
+
+    // 第一帧已经进入流，第二帧仍在队列。只认本租约的专用异常，不按文案消音。
+    static async Task KeepaliveWriterBarrierAsync(string mode)
+    {
+        var owners = new AccountOwners();
+        using var old = owners.Acquire("ping-barrier", () => { });
+        using var foreign = owners.Acquire("other", () => { });
+        using var successor = owners.Acquire("other", () => { });
+        using var stop = new CancellationTokenSource();
+        using var stream = new BatchOutput
+        {
+            HoldAt = 1, FailAt = mode == "io" ? 1 : 0,
+            AfterWrite = _ =>
+            {
+                if (mode == "message") throw new InvalidOperationException("Stale account generation");
+                if (mode == "foreign") foreign.Execute(() => true);
+            }
+        };
+        int reports = 0, sent = 0;
+        await using var sender = new GameConnectionSender(old, stream, stop, 0, (_, _, _, _, _) => sent++,
+            failed: (_, _) => reports++);
+        var active = sender.Send(1, 1278, [1], "keepalive_ack");
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var queued = sender.Send(1, 1723, [1, 2, 3, 4, 5], "keepalive_ack");
+        TestCheck.That(!active.IsCompleted && !queued.IsCompleted, "第一帧在途且第二帧未写");
+        using var replacement = owners.Acquire(old.Account, () => { });
+        stream.Release.TrySetResult();
+        await BatchFailedTaskAsync(active);
+        await BatchFailedTaskAsync(queued);
+        await sender.DisposeAsync();
+        TestCheck.That(reports == (mode == "takeover" ? 0 : 1) && sent == 0 && sender.PendingBytes == 0 &&
+            stream.Frames.Count == (mode == "io" ? 0 : 1) && replacement.Execute(() => true) && successor.IsCurrent,
+            "接管不补发保活，真实故障只报一次且不误断新租约：" + mode);
     }
 
     static async Task BatchEdgeFailuresAsync()

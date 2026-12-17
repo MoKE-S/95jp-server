@@ -356,13 +356,16 @@ internal sealed partial class CharacterRepository
         if (!plan.Changed)
         {
             // 免费保留源等零资产变化计划仍需验证真实角色与当前期限，不启动writer。
+            var sample = DfoServer.Game.DirectoryMetrics.Selection;
+            var started = sample?.BeforeRead() ?? default;
             using var unchangedDb = database.Open();
             using var read = AccountDatabase.ReadSnapshot(unchangedDb);
-            var current = Require(unchangedDb, read, owner.Account, expected.Name);
+            var current = ReadInventoryValidation(unchangedDb, read, owner.Account, expected, plan);
             ValidateCurrentInventoryPlan(current, expected, plan);
             if (plan.RequiredEvent is { } required && !required.Matches(ServerEventRepository.Read(unchangedDb, read, required.Schedule.EventId)))
                 throw new InventoryEventRejectedException();
             if (plan.CharacterPrecondition?.IsExpired() == true) throw new InventoryQualificationExpiredException();
+            sample?.Unchanged(started, cycle: false);
             return expected;
         }
         using var db = database.Open();
@@ -426,6 +429,20 @@ internal sealed partial class CharacterRepository
             throw new InvalidOperationException("业务不能修改账号皮肤仓");
     }
 
+    // 零变更计划只消费 ValidateCurrentInventoryPlan 的字段，不把这个局部视图安装为角色。
+    // 每次仍在新快照里实读全部库存、账号共享资产、职业技能与婚姻资格。
+    static Character ReadInventoryValidation(DbConnection db, DbTransaction tx, string account, Character expected, InventoryPlan plan)
+    {
+        var row = RequireRow(db, tx, account, expected.Name);
+        return row with
+        {
+            Inventory = ReadInventory(db, row.Id, tx),
+            Skills = ReadCharacterSkills(db, row.Id, tx),
+            Marriage = ReadMarriage(db, tx, row.Id),
+            Learning = plan.UnlockSkillTree ? ReadLearning(db, row.Id, tx) : row.Learning
+        };
+    }
+
     static void ValidateCurrentInventoryPlan(Character current, Character expected, InventoryPlan plan)
     {
         if (current.Id != expected.Id || current.Revision != expected.Revision ||
@@ -452,7 +469,7 @@ internal sealed partial class CharacterRepository
     // 复用调用方在同一事务内刚读取的完整角色，避免联合提交重复装载。
     Character CommitInventoryInTransaction(DbConnection db, DbTransaction transaction, AccountOwners.Lease owner,
         Character current, Character expected, InventoryPlan plan, IReadOnlySet<long>? retained = null,
-        IReadOnlyDictionary<long, InventoryItem>? incoming = null)
+        IReadOnlyDictionary<long, InventoryItem>? incoming = null, MariaWave? waveBatch = null)
     {
         // GM进度修改不递增revision；库存和规划资格都必须在写事务内重新核对。
         ValidateCurrentInventoryPlan(current, expected, plan);
@@ -513,7 +530,8 @@ internal sealed partial class CharacterRepository
             DirectoryBind(command, "@equipmentSlots", plan.EquipmentSlotFlagsAfter ?? current.EquipmentSlotFlags);
             DirectoryBind(command, "@cloneTitle", plan.CloneTitleItemIdAfter ?? current.CloneTitleItemId);
         }
-        if (command.ExecuteNonQuery() != 1)
+        // 波内只有任务、拾取与次数效果；主行金币和版本由已锁定的波尾 CAS 一次落地。
+        if (waveBatch is null && command.ExecuteNonQuery() != 1)
             throw new InvalidOperationException("Character revision or owner changed");
         if (plan.Before.CubeContract != plan.After.CubeContract)
         {
@@ -560,7 +578,7 @@ internal sealed partial class CharacterRepository
                 quests, plan);
             if (!active.AsSpan().SequenceEqual(refreshed.AsSpan()))
             {
-                WriteQuestConditions(db, transaction, current.Id, active, refreshed);
+                WriteQuestConditions(db, transaction, current.Id, active, refreshed, waveBatch?.Writes);
                 active = refreshed.ToArray();
             }
         }
@@ -795,8 +813,12 @@ internal sealed partial class CharacterRepository
         var written = new Dictionary<long, (InventoryItem Item, string Hash)>();
         using var command = db.CreateCommand();
         command.Transaction = transaction;
+        // 仅省略不变的映射。实例归属校验、核心/详情更新及逐槽审计仍遍历原变化集合。
+        bool MappingChanged(InventorySlot slot) => after.Items != plan.After.Items ||
+            plan.BeforeIndex.Find(slot) is not { Uid: > 0 } old || plan.AfterIndex.Find(slot)?.Uid != old.Uid;
+
         // 每批2个归属参数加至多399对位置参数，严格不超过800。
-        foreach (var group in slots.GroupBy(slot => (Table: PositionTable(slot), Shared: SharedSlot(slot))))
+        foreach (var group in slots.Where(MappingChanged).GroupBy(slot => (Table: PositionTable(slot), Shared: SharedSlot(slot))))
         foreach (var batch in group.Chunk(399))
         {
             BindOwner(group.Key.Shared);
@@ -901,7 +923,7 @@ internal sealed partial class CharacterRepository
         }
 
         // UID生成、详情回写及逐实例所有权检查完成后再安装位置；每行5参数，160行封顶。
-        foreach (var group in written.Values.GroupBy(row => PositionTable(row.Item.Position)))
+        foreach (var group in written.Values.Where(row => MappingChanged(row.Item.Position)).GroupBy(row => PositionTable(row.Item.Position)))
         foreach (var batch in group.Chunk(160))
         {
             command.Parameters.Clear();

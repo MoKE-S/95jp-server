@@ -21,6 +21,9 @@ internal sealed class PvpArenaDirectoryProjection : IAsyncDisposable
     long version;
     long epoch = -1;
 
+    // 频道类型随连接固定。非目录频道不订阅全服房间变化，不占用续体去判定必然无结果的查询。
+    internal static bool Supports(int? type) => type is 4 or 5 or 13 or 24;
+
     public PvpArenaDirectoryProjection(GameConnectionContext context, PvpArenaService arena, ServerLog log)
     {
         this.context = context;
@@ -45,7 +48,7 @@ internal sealed class PvpArenaDirectoryProjection : IAsyncDisposable
             {
                 long requested = Volatile.Read(ref version);
                 var session = context.Session;
-                if (session.ChannelEntry?.Type is not (4 or 5 or 13 or 24) || session.Phase != SessionPhase.Town ||
+                if (!Supports(session.ChannelEntry?.Type) || session.Phase != SessionPhase.Town ||
                     session.CaptureSocialActor() is not { } actor) continue;
                 long sendEpoch = context.Sender.Epoch;
                 if (epoch != actor.Epoch)

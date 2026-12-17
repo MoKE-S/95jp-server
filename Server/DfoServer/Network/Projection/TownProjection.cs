@@ -1,3 +1,4 @@
+using DfoServer.Game;
 using DfoServer.GameWorld.Items;
 using DfoServer.GameWorld.Characters;
 using DfoServer.GameWorld.Towns;
@@ -248,7 +249,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         // 复用登录后的既有恢复时序；仅等级变化时更新本人Actor，不推进评分或替换角色引用。
         await context.Notify(NotiPacketType.USERINFO,
             TownPackets.Actor(context.Session.ReadSkillCharacter(expected), grade, context.Channel,
-                timer.GetUtcNow().ToUnixTimeSeconds(), context.Session.ReadAdventureName(),
+                timer.GetUtcNow().ToUnixTimeSeconds(), context.Session.DisplayAdventureName(),
                 premiumPcRoom: context.Session.PremiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "pvp_grade_recovered", Current);
     }
 
@@ -280,6 +281,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     }
     public async Task<TownCharacterProjection> EnterAsync(GameConnectionContext context, bool resumeTown = false)
     {
+        using var entering = DirectoryMetrics.Begin("selection.enter", false);
         marriage?.PrepareInitialization(context);
         if (devil is not null) context.Session.InitializeDevilContract(devil, timer.GetUtcNow());
         titles?.PrepareInitialization(context);
@@ -289,30 +291,53 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         var c = context.Session.Selected ?? throw new InvalidOperationException("No selected character");
         await context.Reply(CmdPacketType.SELECT_CHARACTER, TownPackets.Select(c, context.Session.FatigueForClient(c),
             settingReceipt?.Settings.QuestNotify ?? default), "select_character");
+        using var postAck = DirectoryMetrics.Begin("selection.afterAck", false);
+        // ACK 单发；仅相邻、无独立准入/写后回调的初始化帧合批，不跨事务或其它投影。
+        long epoch = context.Session.SelectionEpoch;
+        bool Current() => context.Session.SelectionEpoch == epoch && context.Session.Selected?.Id == c.Id;
+        var pending = new List<GameConnectionSender.BatchFrame>();
+        void Add(NotiPacketType opcode, byte[] body, string action) => pending.Add(new(0, (ushort)opcode, body, action));
+        async Task FlushAsync()
+        {
+            // 每帧仍由写泵构造原线帧和序号。即使各帧均为 65520 B，8 帧也至多占预算的四分之一。
+            const int limit = 8;
+            for (int start = 0; start < pending.Count; start += limit)
+            {
+                var batch = pending.GetRange(start, Math.Min(limit, pending.Count - start));
+                if (!await context.Sender.SendBatchConfirmedAsync(batch, Current, Current))
+                    throw new OperationCanceledException("选角初始化批次已失效", context.Stop);
+            }
+            pending.Clear();
+        }
+
         byte[] hoverPermission = DungeonPackets.Permission(WorldMapHoverDungeons.DungeonIds(towns));
         if (hoverPermission.Length > 2)
-            await context.Notify(NotiPacketType.DUNGEON_PERMISSION, hoverPermission, "worldmap_hover_dungeon_permission");
+            Add(NotiPacketType.DUNGEON_PERMISSION, hoverPermission, "worldmap_hover_dungeon_permission");
         if (c.AcceptedStoryLevel > 0)
-            await context.Notify(NotiPacketType.STORY_DIGEST_INFO, TownPackets.StoryLevel(c), "accepted_story_level");
-        await context.Notify(NotiPacketType.CREATURE_ITEM_LIST, InventoryPackets.Creatures(c.Inventory), "creature_details_initialize");
+            Add(NotiPacketType.STORY_DIGEST_INFO, TownPackets.StoryLevel(c), "accepted_story_level");
+        Add(NotiPacketType.CREATURE_ITEM_LIST, InventoryPackets.Creatures(c.Inventory), "creature_details_initialize");
+        await FlushAsync();
         // 首次创建本人UI前先初始化主设置；地区绑定后仍回放完整设置，补齐依赖角色实体的应用。
         if (settings is not null && settingReceipt is not null)
             await settings.PreloadGameOptionsAsync(context, settingReceipt);
         var appearanceTime = timer.GetUtcNow();
+        var displayCharacter = context.Session.ReadSkillCharacter(c);
         bool premiumPcRoom = context.Session.PremiumPcRoom;
         // 原生Player初始化消费幸运名单，必须先于本人Actor及技能表建立资格。
         AdventurerBenefitProjection.PostLucky(context);
-        await context.Notify(NotiPacketType.USERINFO,
-            TownPackets.Actor(context.Session.ReadSkillCharacter(c), context.Session.ReadPvpGrade(c), context.Channel, appearanceTime.ToUnixTimeSeconds(), context.Session.ReadAdventureName(),
+        Add(NotiPacketType.USERINFO,
+            TownPackets.Actor(displayCharacter, context.Session.ReadPvpGrade(c), context.Channel, appearanceTime.ToUnixTimeSeconds(), context.Session.DisplayAdventureName(),
                 premiumPcRoom: premiumPcRoom, returningAdventurerType: context.Session.ReturningAdventurerType, marriage: context.MarriageAppearance), "actor");
         if (c.Guild?.Appearance.HasAura == true)
-            await context.Notify(NotiPacketType.USERINFO, TownPackets.GuildAura(c), "guild_aura");
+            Add(NotiPacketType.USERINFO, TownPackets.GuildAura(c), "guild_aura");
+        await FlushAsync();
         context.Premiums?.RecordPremiumAppearance(c, appearanceTime.ToUnixTimeSeconds(), premiumPcRoom);
         // Actor先建立本人对象；穿戴表装载前恢复装备准入技能，避免光剑、拳套、扫把被客户端按空技能树卸下。
         if (c.Learning.Initialized)
-            await context.Notify(NotiPacketType.SKILLINFO, SkillPackets.Initialized(context.Session.ReadSkillLearning(c)), "skill_info");
-        await context.Notify(NotiPacketType.USERINFO,
-            TownPackets.Player(context.Session.ReadSkillCharacter(c), stats.Compute(context.Session.ReadSkillCharacter(c)), context.Session.ReadAdventureLevel(), context.Channel, appearanceTime), "player");
+            Add(NotiPacketType.SKILLINFO, SkillPackets.Initialized(context.Session.ReadSkillLearning(c)), "skill_info");
+        Add(NotiPacketType.USERINFO,
+            TownPackets.Player(displayCharacter, stats.Compute(displayCharacter), context.Session.DisplayAdventureLevel(), context.Channel, appearanceTime), "player");
+        await FlushAsync();
         await PrivilegeServiceProjection.PostAsync(context, initialization: true);
         await PcRoomBuffProjection.PostAsync(context);
         AdventurerBenefitProjection.Post(context, clear: true, force: true);
@@ -324,46 +349,50 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         // 本人Actor初始职位为6；成员名单和70均不会设置它，必须由127独立安装权限索引。
         await context.Notify(NotiPacketType.GUILD_MEMBER_INFO, [c.Guild?.Grade ?? (byte)100], "guild_member_grade_initialize");
         await DazzlementTowerProjection.StateAsync(context, catalog: dungeons?.DazzlementTower);
-        await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.Full(c.Inventory), "main_inventory_initialize");
+        Add(NotiPacketType.ITEM_LIST, InventoryPackets.Full(c.Inventory), "main_inventory_initialize");
         foreach (var set in EchonEquipmentPackets.Snapshot(c))
-            await context.Notify(NotiPacketType.CUSTOM_ABILITY_PART_SET_OPTION, set, "echon_set_initialize");
-        await context.Notify(NotiPacketType.TOTAL_ITEM_MAKING_SKILL_POINT, CompoundPackets.MakingSkills(c.Inventory.ItemMakingSkills), "item_making_skills_initialize");
+            Add(NotiPacketType.CUSTOM_ABILITY_PART_SET_OPTION, set, "echon_set_initialize");
+        Add(NotiPacketType.TOTAL_ITEM_MAKING_SKILL_POINT, CompoundPackets.MakingSkills(c.Inventory.ItemMakingSkills), "item_making_skills_initialize");
+        await FlushAsync();
         long consumableNow = timer.GetUtcNow().ToUnixTimeMilliseconds();
         if (ConsumableStatePackets.Restore(c.Inventory, DfoServer.Game.Inventory.Models.ConsumableStateKind.Cooldown, consumableNow) is { } cooldowns)
             await context.Notify(NotiPacketType.LOAD_COOLTIME_ITEM_INFO, cooldowns, "consumable_cooldowns_initialize");
         if (ConsumableStatePackets.Restore(c.Inventory, DfoServer.Game.Inventory.Models.ConsumableStateKind.Effect, consumableNow) is { } effects)
             await context.Notify(NotiPacketType.LOAD_EFFECT_ITEM_INFO, effects, "consumable_effects_initialize");
         if (context.BoosterUses is { } boosterUses) await boosterUses.InitializeAsync(c);
-        await context.Notify(NotiPacketType.EQUIPMENT_RENTAL_LIST, RentalPackets.State(c.Inventory, DateTimeOffset.UtcNow), "rental_state_initialize");
+        Add(NotiPacketType.EQUIPMENT_RENTAL_LIST, RentalPackets.State(c.Inventory, DateTimeOffset.UtcNow), "rental_state_initialize");
         // 空历史也须初始化月轮山显示标记；后续所有356均由同一Builder保留它。
-        await context.Notify(NotiPacketType.CLEAR_QUEST_LIST, TownPackets.CompletedQuests(c), "completed_quests");
+        Add(NotiPacketType.CLEAR_QUEST_LIST, TownPackets.CompletedQuests(c), "completed_quests");
         // 本人Player已建立后再发送，023D0060要求当前角色及盾牌UI对象均存在。
         if (c.Job == DfoServer.Game.Inventory.Services.InventoryKnightShieldService.Job)
-            await context.Notify(NotiPacketType.SEND_DECK_INFO, KnightShieldPackets.Deck(KnightShieldDeck(c)),
+            Add(NotiPacketType.SEND_DECK_INFO, KnightShieldPackets.Deck(KnightShieldDeck(c)),
                 "knight_shield_deck_initialize");
         if (c.Learning.ExpertContractExpiresAt > 0)
-            await context.Notify(NotiPacketType.CERA_SPECIALITEM, SkillPackets.ExpertContract(c.Learning.ExpertContractExpiresAt,
+            Add(NotiPacketType.CERA_SPECIALITEM, SkillPackets.ExpertContract(c.Learning.ExpertContractExpiresAt,
                 DateTimeOffset.UtcNow.ToUnixTimeSeconds()), "expert_contract_initialize");
-        await context.Notify(NotiPacketType.ITEM_LIST, CargoPackets.Full(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.PersonalCargo), "personal_cargo_initialize");
-        await context.Notify(NotiPacketType.ITEM_LIST, CargoPackets.Full(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.AccountCargo), "account_cargo_initialize");
-        await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.Avatar), "avatar_inventory_initialize");
-        await context.Notify(NotiPacketType.SRC_AVATAR_INFO_OF_CLONE, ClearAvatarPackets.Sources(c.Inventory), "clear_avatar_sources_initialize");
-        await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.Pet), "pet_inventory_initialize");
-        await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.GuildMedal), "medal_inventory_initialize");
-        await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.Talisman), "talisman_inventory_initialize");
-        await context.Notify(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.AccountCommon), "account_common_inventory_initialize");
+        Add(NotiPacketType.ITEM_LIST, CargoPackets.Full(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.PersonalCargo), "personal_cargo_initialize");
+        Add(NotiPacketType.ITEM_LIST, CargoPackets.Full(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.AccountCargo), "account_cargo_initialize");
+        Add(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.Avatar), "avatar_inventory_initialize");
+        Add(NotiPacketType.SRC_AVATAR_INFO_OF_CLONE, ClearAvatarPackets.Sources(c.Inventory), "clear_avatar_sources_initialize");
+        Add(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.Pet), "pet_inventory_initialize");
+        Add(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.GuildMedal), "medal_inventory_initialize");
+        Add(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.Talisman), "talisman_inventory_initialize");
+        Add(NotiPacketType.ITEM_LIST, InventoryPackets.SpecialFull(c.Inventory, DfoServer.Game.Inventory.Models.InventoryListType.AccountCommon), "account_common_inventory_initialize");
+        await FlushAsync();
         if (Math.Max(c.TeleportCooldowns.PartyAuraUntil, Math.Max(c.TeleportCooldowns.AuraUntil, c.TeleportCooldowns.UpgradeAuraUntil)) >
             timer.GetUtcNow().ToUnixTimeMilliseconds())
             await context.Notify(NotiPacketType.AURA_TYPE_COOLTIME, TeleportPackets.Cooldown(c, timer.GetUtcNow().ToUnixTimeMilliseconds()),
                 "teleport_aura_cooldown_initialize");
         await InventoryProjection.RestoreLocksAsync(context, c.Inventory, c.Inventory.Items.Select(item => item.Position));
-        await context.Notify(NotiPacketType.UPGRADE_CARRY_GOLD, CurrencyPackets.GoldLimit(c.Inventory), "gold_limit_initialize");
-        await context.Notify(NotiPacketType.CERA, CurrencyPackets.Cera(c.Inventory.AccountWallet), "account_cera_initialize");
+        Add(NotiPacketType.UPGRADE_CARRY_GOLD, CurrencyPackets.GoldLimit(c.Inventory), "gold_limit_initialize");
+        Add(NotiPacketType.CERA, CurrencyPackets.Cera(c.Inventory.AccountWallet), "account_cera_initialize");
+        await FlushAsync();
         await DungeonCardMembershipProjection.RefreshAsync(context, frozenAt: appearanceTime);
         await AccountMaterialsAsync(context, c);
-        await context.Notify(NotiPacketType.MILEAGE_DATA, MileagePackets.State(c.Inventory.AccountWallet), "account_mileage_initialize");
-        await context.Notify(NotiPacketType.EPIC_BOOK_INFO, EpicBookPackets.Info(c.Inventory.EpicPieces, pieces), "epic_book_initialize");
-        await context.Notify(NotiPacketType.WISH_ITEM_INFO, EpicWishPackets.Info(c.EpicWishes), "epic_wish_initialize");
+        Add(NotiPacketType.MILEAGE_DATA, MileagePackets.State(c.Inventory.AccountWallet), "account_mileage_initialize");
+        Add(NotiPacketType.EPIC_BOOK_INFO, EpicBookPackets.Info(c.Inventory.EpicPieces, pieces), "epic_book_initialize");
+        Add(NotiPacketType.WISH_ITEM_INFO, EpicWishPackets.Info(c.EpicWishes), "epic_wish_initialize");
+        await FlushAsync();
         if (epicProduction is not null)
             await epicProduction.InitializeAsync(context);
         if (collectBoxes is not null)
@@ -372,8 +401,9 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         await context.Notify(NotiPacketType.ASSAULT_MODE_DAILY_INFO, AssaultModePackets.Today(timer, context.Session.AssaultDailyCounts(timer.GetLocalNow())), "assault_mode_daily_info");
         // DungeonIncountInfo 表内全部限次副本：入城时按已持久的日/周使用量逐个下发 NOTI 550（日剩余→+0x6C68，周剩余→+0x6C7C）。
         foreach (var count in context.Session.EnterCounts())
-            await context.Notify(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Info(count.Dungeon, count.Daily, count.Weekly),
+            Add(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Info(count.Dungeon, count.Daily, count.Weekly),
                 "dungeon_enter_count_initialize");
+        await FlushAsync();
         await DimensionEntranceProjection.RefreshAsync(context);
         await DimensionEntranceProjection.AncientAsync(context);
         await RiftDailyProjection.RefreshParticularHellAsync(context);
@@ -386,9 +416,10 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         if (adventure is not null)
             await adventure.InformationAsync(context, initialization: true);
         // 拍卖行服务开启通知：本服尚未实现拍卖行玩法，先按已确认的 183 包体发送，用于确认客户端是否以它作为拍卖行 UI 的前置。
-        await context.Notify(NotiPacketType.AUCTION_NOTIFY_AUCTION_SERVICE, AuctionPackets.ServiceNotice(AuctionPackets.ServiceTypeZero), "auction_service_notice_0");
-        await context.Notify(NotiPacketType.AUCTION_NOTIFY_AUCTION_SERVICE, AuctionPackets.ServiceNotice(AuctionPackets.ServiceTypeOne), "auction_service_notice_1");
-        await context.Notify(NotiPacketType.USER_STATE, TownPackets.ActorState(c.Id), "actor_town_state");
+        Add(NotiPacketType.AUCTION_NOTIFY_AUCTION_SERVICE, AuctionPackets.ServiceNotice(AuctionPackets.ServiceTypeZero), "auction_service_notice_0");
+        Add(NotiPacketType.AUCTION_NOTIFY_AUCTION_SERVICE, AuctionPackets.ServiceNotice(AuctionPackets.ServiceTypeOne), "auction_service_notice_1");
+        Add(NotiPacketType.USER_STATE, TownPackets.ActorState(c.Id), "actor_town_state");
+        await FlushAsync();
         // NOTI1153：技能窗职业变更菜单的已变更次数(报价索引)与等级(012A6DAA 等级>=50拒绝)。
         await context.Notify(NotiPacketType.CHARACTER_MANAGE_INFO,
             GrowUpChangePackets.ManageInfo(context.Session.GrowUpChangeCount(), c.Level), "growup_change_info");
@@ -406,8 +437,9 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         if (resumeTown)
         {
             // 124会恢复换频道前的地图；最终24必须在它之后绑定本人，不能在恢复前宣布场景完成。
-            await context.Notify(NotiPacketType.ENTER_GAMEWORLD_COMPLETE, [], "channel_reentry_world_complete");
-            await context.Notify(NotiPacketType.AREA_USERS, TownPackets.Transition(c), "channel_reentry_transition");
+            Add(NotiPacketType.ENTER_GAMEWORLD_COMPLETE, [], "channel_reentry_world_complete");
+            Add(NotiPacketType.AREA_USERS, TownPackets.Transition(c), "channel_reentry_transition");
+            await FlushAsync();
         }
         // 显式恢复资源默认指令，不能只重发缺省field4并假定按住方向已经注册。
         if (c.Learning.Initialized)
@@ -551,7 +583,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         bool joined = context.Owner.Execute(() =>
         {
             if (!CanSend()) return false;
-            presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
+            presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.DisplayAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
             if (arrival is not null)
                 presence?.Publish(context.Owner, context.Sender, (ushort)NotiPacketType.SHOW_EFFECT, arrival, "teleport_aura_arrival_peer");
             return true;
@@ -616,7 +648,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             if (!query.IsCurrent() || !ReferenceEquals(context.Session.Selected, captured) || !(canJoin?.Invoke() ?? true)) return false;
             if (panel is not null)
                 GuildDungeons?.Post(context, panel, query.IsCurrent);
-            presence?.Join(context.Owner, context.Sender, captured, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(captured), scope: context.Session.CaptureRaidTownScope(captured));
+            presence?.Join(context.Owner, context.Sender, captured, context.Channel, context.Session.DisplayAdventureName(), pvpGrade: context.Session.ReadPvpGrade(captured), scope: context.Session.CaptureRaidTownScope(captured));
             GuildEconomy?.Post(context, force: true);
             return true;
         });
@@ -681,7 +713,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
     {
         context.Sender.Post(0, (ushort)NotiPacketType.USER_AREA, TownPackets.Position(character, true), "raid_waiting_area", current);
         context.Sender.Post(0, (ushort)NotiPacketType.AREA_USERS, TownPackets.Transition(character), "raid_waiting_transition", current);
-        presence?.Join(context.Owner, context.Sender, character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character), scope: context.Session.CaptureRaidTownScope(character));
+        presence?.Join(context.Owner, context.Sender, character, context.Channel, context.Session.DisplayAdventureName(), pvpGrade: context.Session.ReadPvpGrade(character), scope: context.Session.CaptureRaidTownScope(character));
     }
 
     public async Task ReturnToSelectionAsync(GameConnectionContext context, Func<bool>? canReturn = null)
@@ -752,7 +784,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         context.Owner.Execute(() =>
         {
             if (CanSend())
-                presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.ReadAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
+                presence?.Join(context.Owner, context.Sender, receipt.Character, context.Channel, context.Session.DisplayAdventureName(), pvpGrade: context.Session.ReadPvpGrade(receipt.Character), scope: context.Session.CaptureRaidTownScope(receipt.Character));
             return true;
         });
     }
@@ -900,7 +932,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         context.Owner.Execute(() =>
         {
             if (context.Session.Selected is { } c)
-                presence?.Refresh(context.Owner, context.Sender, c, adventureName ?? context.Session.ReadAdventureName(),
+                presence?.Refresh(context.Owner, context.Sender, c, adventureName ?? context.Session.DisplayAdventureName(),
                     marriageOnly: marriageOnly, pvpGrade: pvpGrade ?? context.Session.ReadPvpGrade(c),
                     scope: context.Session.CaptureRaidTownScope(c));
             return true;

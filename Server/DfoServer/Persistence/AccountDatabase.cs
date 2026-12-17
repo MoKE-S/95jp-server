@@ -1,3 +1,4 @@
+using DfoServer.Game;
 using System.Collections.Concurrent;
 using System.Data;
 using System.Data.Common;
@@ -52,7 +53,12 @@ internal sealed class SqliteAccountDatabase(string path) : AccountDatabase
 {
     readonly SqliteGameDatabase database = new(path);
     internal ImmediateConnection OpenImmediate() => database.OpenImmediate();
-    internal override DbConnection Open() => database.Open();
+    internal override DbConnection Open()
+    {
+        if (!DirectoryMetrics.Enabled) return database.Open();
+        using var measurement = DirectoryMetrics.Begin(DirectoryMetrics.Source + ".lease", false);
+        return database.Open();
+    }
     internal override object AccountValue(string account) => account;
     internal override AccountWriteLease BeginWrite(DbConnection connection, string action)
     {
@@ -85,6 +91,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
     internal int BusinessVersion { get; }
     internal int PhysicalRevision { get; }
     internal bool IsFullGameSchema { get; }
+    internal uint BusinessPoolSize { get; }
 
     internal static string RuntimeWriterLockName(string schema) => AccountSchemaDefinition.RuntimeWriterLockName(schema);
     internal override bool UsesUpdateReturning => false;
@@ -94,7 +101,9 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
         this.runtime = runtime;
         (connectionString, writerLeaseConnectionString) = CreateConnectionStrings(selectedConnectionString);
         businessDataSource = businessDataSources.GetOrAdd(connectionString, CreateBusinessDataSource);
-        Schema = new MySqlConnectionStringBuilder(connectionString).Database;
+        var poolSettings = new MySqlConnectionStringBuilder(connectionString);
+        Schema = poolSettings.Database;
+        BusinessPoolSize = poolSettings.MaximumPoolSize;
         using var db = Open();
         using var metadata = db.CreateCommand();
         metadata.CommandText = "SELECT physical_revision,business_version,scope,phase,mapping_sha256 FROM __r95_account_schema WHERE id=1";
@@ -214,7 +223,13 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
 
     internal override DbConnection Open()
     {
-        try { return businessDataSource.OpenConnection(); }
+        try
+        {
+            if (!DirectoryMetrics.Enabled) return businessDataSource.OpenConnection();
+            using var measurement = DirectoryMetrics.Begin(DirectoryMetrics.Source + ".lease", false);
+            using var rent = new DirectoryMetrics.HotSelection.Rent(DirectoryMetrics.Selection);
+            return businessDataSource.OpenConnection();
+        }
         catch (MySqlException error)
         { throw new InvalidDataException("MariaDB account connection failed, provider code " + error.Number); }
     }
@@ -296,7 +311,7 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
                 T result = default!;
                 code = 0;
                 try { result = body(db, tx); }
-                catch (MySqlException error) when (attempt < retries && error.Number is 1213 or 1205)
+                catch (MySqlException error) when (error.Number is 1213 or 1205)
                 {
                     // 1205 可能只回滚当前语句。必须收到整个事务的 ROLLBACK 成功响应。
                     // 1213 若服务器已撤销事务，ROLLBACK 仍可确认当前连接无原事务。
@@ -304,6 +319,11 @@ internal sealed class MariaDbAccountDatabase : AccountDatabase
                     catch (Exception rollbackError) when (rollbackError is DbException or InvalidOperationException)
                     {
                         System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(error);
+                    }
+                    if (attempt == retries)
+                    {
+                        error.Data[SqliteBusyRetry.RolledBackAttempts] = attempt + 1;
+                        throw;
                     }
                     code = error.Number;
                 }

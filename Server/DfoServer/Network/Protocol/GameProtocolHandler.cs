@@ -1,3 +1,4 @@
+using DfoServer.Game;
 using DfoServer.Network.Parsers;
 using DfoServer.Game.Session;
 using DfoServer.GameWorld.Towns;
@@ -367,11 +368,12 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         }
         long partyEpoch = session.SelectionEpoch;
         DfoServer.Game.Trade.TradeParticipant? tradeParticipant = null;
-        await using var partyDirectory = parties is null ? null : new PartyDirectoryProjection(context, parties, towns, log);
+        await using var partyDirectory = parties is null ? null : new PartyDirectoryProjection(context, parties, log);
         context.PartyDirectory = partyDirectory;
         await using var eventProjection = serverEvents is null ? null : new ServerEventProjection(context, serverEvents, projection, log, time ?? TimeProvider.System);
         context.ServerEvents = eventProjection;
-        await using var arenaDirectory = arena is null ? null : new PvpArenaDirectoryProjection(context, arena, log);
+        await using var arenaDirectory = arena is not null && PvpArenaDirectoryProjection.Supports(session.ChannelEntry?.Type)
+            ? new PvpArenaDirectoryProjection(context, arena, log) : null;
         long directoryEpoch = sender.Epoch;
         var directoryPhase = session.Phase;
         NativeChannel.Registration? nativeRegistration = null;
@@ -401,7 +403,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             parties?.Detach(session, session.Ready ? session.SelectionEpoch : null);
             if (arena is not null) arena.Publish(await arena.DetachAsync(session));
             if (departedSocial != 0) social?.PresenceChanged(departedSocial, login.Owner.Account, departed: true);
-            parties?.PresenceChanged();
+            partyDirectory?.PresenceChanged();
             arenaDirectory?.Request();
             return true;
         }
@@ -452,13 +454,15 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             // 忙锁重试耗尽只记录诊断并丢弃当前包；记录阶段、opcode 与尝试次数，便于和同连接其它包关联。
             void LogBusy(string stage, Packet request, string name, int attempts, System.Data.Common.DbException error) =>
                 log.Write("db_busy", new { Connection = connection.Id, Phase = session.Phase.ToString(), request.Kind, request.Opcode,
-                    Name = name, Stage = stage, Attempts = attempts, ProviderCode = error is SqliteException sqlite ? sqlite.SqliteErrorCode : error.ErrorCode });
+                    Name = name, Stage = stage, Attempts = attempts, ProviderCode = error is SqliteException sqlite ? sqlite.SqliteErrorCode : error is MySqlConnector.MySqlException maria ? maria.Number : error.ErrorCode });
 
             var clientSequence = new ClientRequestSequence();
             var readAhead = new DungeonDeathWaveReader(connection);
+            DirectoryMetrics.HotSelection? previousSelection = null;
             while (!connection.Stop.IsCancellationRequested)
             {
                 var request = await readAhead.ReadAsync();
+                DirectoryMetrics.SamplePool();
                 var wave = options.DungeonKillWaveEnabled && commands.SupportsDeathWave && session.InFormalKillWaveContext && DungeonDeathWaveReader.IsDeath(request)
                     ? await readAhead.CollectAsync(request, next => DungeonRequests.TryParseDeath(next.Body, out var death) &&
                         death?.SinglePlayerStatistics is not null && session.CanBufferOrdinaryKill(death.ObjectKey)) : null;
@@ -475,9 +479,24 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     log.Write("recv", new { Connection = connection.Id, request.Kind, request.Opcode, Name = name, Body = body });
                 // 任务日周期与命令分派作为同一个重试单元：忙锁表示本次写事务未提交，重放不会把已提交结果记成成功；
                 // 成功应答在提交之后才发送，重试期间客户端不会先收到成功。
+                using var commandSample = DirectoryMetrics.Enabled ? DirectoryMetrics.Begin(request.Opcode switch
+                {
+                    4 => "selection", 10 or 11 or 12 or 13 or 1404 => "party",
+                    19 or 24 => "trade", 39 => "growth", _ => "command"
+                }) : default;
+                using var hot = DirectoryMetrics.Enabled ? new DirectoryMetrics.SelectionScope(request.Opcode switch
+                {
+                    4 when context.HasEnteredWorld => previousSelection = new(sender.DiagnosticKey!),
+                    1347 when previousSelection?.Acknowledged == true => previousSelection,
+                    _ => null
+                }) : default;
+                if (DirectoryMetrics.Enabled && request.Opcode != 4) previousSelection = null;
                 var beforeTrade = session.CapturePlayerTrade(requireEligible: false);
                 tradeParticipant = beforeTrade?.Participant ?? tradeParticipant;
                 var beforeTradeView = tradeParticipant is { } capturedTrade ? trade?.Find(capturedTrade) : null;
+                long questReplies = context.QuestReplies;
+                long questEpoch = session.SelectionEpoch;
+                bool rolledBack = false;
                 var (dispatched, result) = await SqliteBusyRetry.TryExecuteAsync(async () =>
                 {
                     // 另一连接的副职业交易会保留本门禁到发布完成；日周期也不能绕过它替换 Selected。
@@ -510,10 +529,26 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                         wave = null;
                     }
                     return await commands.DispatchAsync(context, request);
-                }, connection.Stop, (error, attempts) => LogBusy("dispatch", request, name, attempts, error));
-                // 瞬时忙锁不是连接故障：丢掉这一包继续读下一帧，会话保持在线；其它数据库错误仍按原语义关闭连接。
+                }, connection.Stop, (error, attempts) =>
+                {
+                    rolledBack = error.Data[SqliteBusyRetry.RolledBackAttempts] is int;
+                    LogBusy("dispatch", request, name, attempts, error);
+                });
                 if (!dispatched)
+                {
+                    var opcode = (CmdPacketType)request.Opcode;
+                    // 31/32 与 33/34 分别沿用生命周期和条件/交付的中立拒绝，绝不重放分发。
+                    ushort refusal = opcode switch
+                    {
+                        CmdPacketType.ACCEPT_QUEST or CmdPacketType.GIVEUP_QUEST => 18,
+                        CmdPacketType.SET_QUEST_TRIGGER or CmdPacketType.FINISH_QUEST => 19,
+                        _ => 0
+                    };
+                    if (rolledBack && refusal != 0 && context.QuestReplies == questReplies)
+                        await context.Reply(opcode, QuestPackets.Rejected(refusal), "quest_busy_rejected",
+                            () => context.Owner.IsCurrent && session.SelectionEpoch == questEpoch && !connection.Stop.IsCancellationRequested);
                     continue;
+                }
                 if (result == CommandResult.CloseConnection)
                     return;
                 var afterTrade = session.CapturePlayerTrade(requireEligible: false);
@@ -554,7 +589,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     directoryEpoch = sender.Epoch;
                     directoryPhase = session.Phase;
                     // 选图会移除城镇实体，也必须让其他观察者移除招募行；不能只刷新本人列表。
-                    parties?.PresenceChanged();
+                    partyDirectory?.PresenceChanged();
                     arenaDirectory?.Request();
                 }
                 // 提交后的自动刷新单独重试，不与已完成的命令一起重放。
@@ -568,6 +603,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                             log.Write("quest_mail_arrived",new {Connection=context.Id,Character=invitation.Character.Id,Timing="first-eligible"});
                             mailbox?.Alarm(context,invitation);
                         }
+                        using var benefitSample = DirectoryMetrics.Begin("benefit");
                         await dailyFatigue.RefreshAsync();
                         if (AdventurerBenefitProjection.Post(context) && session.Selected is { } benefitCharacter &&
                             session.PublicCharacter(benefitCharacter.Id) is { } benefitIdentity)
@@ -625,6 +661,12 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     log.Write("command_completed", new { Connection = connection.Id, Generation = login.Owner.Generation,
                         session.SelectionEpoch, Character = session.Selected?.Id, request.Sequence, request.RequestSerial, request.Opcode });
             }
+        }
+        catch (DfoServer.Game.Accounts.AccountOwners.Lease.StaleGenerationException expired) when (expired.Matches(login.Owner))
+        {
+            // 只认本连接实际失效的租约；门禁前后、保活写泵和自动刷新均可能遇到接管。
+            DirectoryMetrics.Add("stale_generation");
+            log.Write("connection_exit", new { Connection = connection.Id, Reason = "stale_generation" });
         }
         finally
         {

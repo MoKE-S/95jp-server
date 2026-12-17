@@ -97,9 +97,10 @@ internal static partial class ShopTcpTests
             peer.Expect(1, 715, [0, 17, 0]);
             peer.Select();
             string beforeAuctionRejections = Snapshot();
-            peer.Send(183, new byte[37]); peer.Expect(1, 183, [0, 210, 0]); peer.Barrier();
-            peer.Send(184, new byte[9]); peer.Expect(1, 184, [0, 210, 0]); peer.Barrier();
-            peer.Send(185, new byte[30]); peer.Expect(1, 185, [0, 210, 0]); peer.Barrier();
+            // 95JP 2.2.7：领域通用拒绝 0xD2 会弹安全模式提示，线协议使用静默拒绝 0x007E。
+            peer.Send(183, new byte[37]); peer.Expect(1, 183, [0, 0x7e, 0]); peer.Barrier();
+            peer.Send(184, new byte[9]); peer.Expect(1, 184, [0, 0x7e, 0]); peer.Barrier();
+            peer.Send(185, new byte[30]); peer.Expect(1, 185, [0, 0x7e, 0]); peer.Barrier();
             That(Snapshot() == beforeAuctionRejections,
                 "auction invalid requests keep the real u16 failure envelope and do not mutate inventory or wallet");
             string beforeForbiddenSale = Snapshot();
@@ -278,6 +279,7 @@ internal static partial class ShopTcpTests
         using (var peer = Open(fixture))
         {
             peer.Select();
+            peer.Barrier(); // 先核验重选后的首次限次刷新，故障断开仍须无额外帧。
             string beforeCubeFailure = Snapshot();
             fixture.Sql("CREATE TRIGGER fail_tcp_cube_sale BEFORE INSERT ON currency_audit_log WHEN NEW.action_name='npc_shop_sell' AND NEW.currency_kind=7 BEGIN SELECT RAISE(ABORT,'cube sale failure'); END");
             Sell(peer, 0, 358, 1);
@@ -548,7 +550,7 @@ internal static partial class ShopTcpTests
         }
         await fixture.StopAsync();
         // 真正启动子进程；不以同进程重建ServerRuntime冒充持久恢复。
-        await fixture.StartAsync("target-reopened", isolatedProcess: true);
+        await fixture.StartAsync("target-reopened", isolatedProcess: true, reopenShop: true);
         using (var peer = Open(fixture))
         {
             Restored(peer.Select(), "真实进程重启");
