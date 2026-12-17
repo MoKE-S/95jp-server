@@ -1,12 +1,82 @@
-定级：一级（离线存档运输、逐表提交和恢复身份）。
-
 # 离线存档保全工具
 
-将冻结 SQLite 副本导出为有类型的数据包，经独立 MariaDB 运输 schema 回读，再恢复为全新 SQLite。`stage_only` 目标没有游戏业务约束，不能配置成游戏存储或作为正式切库依据。已审的游戏运行表另有隔离逆向恢复入口；不支持运行中迁移。
+[返回服务端搭建指南](../../README.md#mariadb-配置) · [准备新游戏库](#准备新游戏库) · [导出与导入](#导出与导入) · [升级已有游戏库](#升级已有游戏库) · [反向恢复与工具说明](#反向恢复与工具说明)
 
-`restore-game-schema --template <原SQLite导入包> --expected-template-sha <manifest.json的SHA256> --connection-file <私有JSON> --output <新目录>` 支持原包对应的 MariaDB 219/physical13、219/physical14（269 张业务表）与旧版 215/physical12（264 张业务表）隔离库。配置使用 `isolated-r95-migration`，连接串带明确数据库名。调用前先停游戏及其它写入者。工具取得与 Serve 相同的命名锁后，按只读一致快照重建全新的 SQLite，并逐表核对原行标识、所有值、结构约束和自增高水位。新库重开及完整性检查通过后生成 `reverse-receipt.json`。
+当前正式服务使用 **MariaDB 219/15**。下列命令从仓库根目录用 PowerShell 7 执行。先用独立实例演练，所有私有文件都放在仓库外。现有存档必须先停写、备份并确认可恢复。有关正式切换的步骤见[切换与回退](../../Docs/开发/MariaDB切换与回退.md)。
 
-`upgrade-game-schema --connection-file <私有JSON>` 将已验证的 MariaDB 219/physical13 升到 physical14。先停止游戏及其它写入者并备份，私有配置连接串须指定库名。工具取得 Serve 的命名锁，校验旧映射及接取 ID 的原始字节长度，再将活动主线任务接取索引替换为有界二进制 BTREE，保留全零 ID 可重复及其它 ID 按角色唯一的行为。工具在结构验证后更新物理版本，重复执行可验证已升级的库，或接续已完成 DDL 且还未更新版本的库。完成时输出 JSON 回执。
+```powershell
+dotnet build Tools/StorageMigration/StorageMigration.csproj -c Release
+$tool = './Tools/StorageMigration/bin/Release/net10.0/StorageMigration.dll'
+dotnet $tool --help
+```
+
+需要离线还原时，先执行 `dotnet restore Tools/StorageMigration/StorageMigration.csproj --configfile Tools/ServerDll/NuGet.Offline.Config --locked-mode -p:NuGetAudit=false`，再给构建命令追加 `--no-restore`。
+
+## 准备新游戏库
+
+已有冻结的 SQLite 219 副本时直接跳到下一节。没有存档时，下面提供一种按当前源码推导的离线初始化方法，先在**全新目录**演练，以完整导入回执和实际启动检查为准。这里依赖 [离线 GM](../../Server/DfoServer/Development/DevelopmentCommands.cs) 创建仓储时调用的 [SQLite 初始化逻辑](../../Server/DfoServer/Persistence/SqliteDatabaseBootstrap.cs)。该步骤不启动游戏监听，也不产生可直接用于正式 Serve 的 MariaDB 库。
+
+先按[快速构建](../../README.md#快速构建可运行包)生成对应平台的 DLL 包。修改示例中的目录和 PVF 绝对路径。`$work` 必须是不存在的新目录，不要指向已有实例的 `Data`。以下示例使用 Windows x64 发布包，其他平台请换成对应的 DLL 路径。
+
+```powershell
+$work = 'D:/95JP-private/new-game-01'
+$pvf = 'D:/95JP-private/resources/Script.pvf'
+if (Test-Path -LiteralPath $work) { throw '请换一个全新工作目录' }
+New-Item -ItemType Directory -Path $work | Out-Null
+$seed = Join-Path $work 'seed'
+$source = Join-Path $seed 'game.db'
+dotnet ./dist/win-x64/DfoServer.dll --data-dir $seed --pvf-path $pvf --gm list
+if ($LASTEXITCODE -ne 0) { throw '离线初始化失败，请先核对输出' }
+```
+
+预期查询结果为 `OK count=0`，并在 `seed/` 下生成 `game.db`。等待进程退出，确认没有其他写入者和未合并的 WAL。不要手动删除 WAL，也不要往 MariaDB 直接执行 SQLite 的 `game_schema.sql`。
+
+## 导出与导入
+
+1. 沿用上节的 `$tool`、`$work`。如使用已有 SQLite 219 冻结副本，先设置 `$work` 为仓库外的独立工作目录，并将 `$source` 改成副本文件的绝对路径。使用与本分支匹配的原始表结构，输出包目录和回执文件必须尚不存在。
+2. 在 `$work` 下自建 `migration.json`。示例只用于创建独立目标库，迁移账号需要创建数据库和表等权限。**导入时工具自行生成库名**，不使用连接串指定的目标库名。迁移凭据不要交给游戏进程。
+
+```json
+{
+  "ConnectionString": "Server=127.0.0.1;Port=3306;User ID=YOUR_MIGRATION_USER;Password=YOUR_PASSWORD",
+  "Purpose": "isolated-r95-migration"
+}
+```
+
+3. 导出、导入并读取回执。工具逐字比较 SHA-256 字符串，示例将摘要转成小写。
+
+```powershell
+# 新服沿用上节的 $source。已有存档时，先将 $source 设为冻结副本的绝对路径。
+$package = Join-Path $work 'package'
+$config = Join-Path $work 'migration.json'
+$receipt = Join-Path $work 'import-receipt.json'
+$sha = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash.ToLowerInvariant()
+dotnet $tool export --source $source --expected-sha $sha --output $package
+if ($LASTEXITCODE -ne 0) { throw '导出失败，停止后续操作' }
+dotnet $tool import-game-schema --package $package --connection-file $config --receipt $receipt
+if ($LASTEXITCODE -ne 0) { throw '导入未完成，请保留现场核查' }
+Get-Content -Raw -LiteralPath $receipt | ConvertFrom-Json | Select-Object State,Scope,Schema,BusinessVersion,PhysicalRevision
+```
+
+4. 逐项确认 `State=progress_verified`、`Scope=game_schema_snapshot`、`BusinessVersion=219`、`PhysicalRevision=15`。只有状态字段相同还不够，分域导入也可能使用相同状态。保存本次回执和原始导入包，将 `Schema` 对应的库授权给独立运行账号，再按[运行配置](../../README.md#mariadb-配置)填写 `Data/database.json`。首次启动后核对就绪文件和角色数据。
+
+## 升级已有游戏库
+
+`upgrade-game-schema` 识别本分支映射匹配的 219/13、219/14 和当前 219/15。先停止所有写入者并备份，在独立副本上验证。另建 `upgrade.json`，结构与上述迁移连接文件一致，但 `ConnectionString` **必须包含 `Database=实际副本库名`**。先核对连接目标，再执行以下命令。
+
+```powershell
+$upgrade = 'D:/95JP-private/upgrade.json'
+dotnet $tool upgrade-game-schema --connection-file $upgrade
+if ($LASTEXITCODE -ne 0) { throw '升级未通过，保留原库和回执并停止切换' }
+```
+
+[升级实现](MariaGameUpgrade.cs)取得运行写入锁并核验映射。版本 13 需要调整活动任务接取索引，随后创建或校验邮件奖励回执表并更新版本标记。核对输出 `State=game_schema_verified`、`Schema`、`BusinessVersion=219` 和 `PhysicalRevision=15`。该命令可能执行 DDL，不能用作运行中实例的只读探测。
+
+## 反向恢复与工具说明
+
+`restore-game-schema --template <原SQLite导入包> --expected-template-sha <manifest.json的SHA256> --connection-file <隔离连接JSON> --output <新目录>` 支持与原包匹配的 219/13、219/14、219/15 及旧版 215/12 隔离库。先停写，连接串指定库名，保留完整原包。工具重建新的 SQLite 并校验数据。**当 MariaDB 专有的邮件奖励回执表已有记录时，会拒绝逆向恢复**，避免旧 SQLite 丢失这些事实。不要清空回执绕过检查。详见[恢复实现](MariaGameRestore.cs)。
+
+以下 `stage` 和分域命令用于单独验证数据运输或某项存储能力。`stage_only` 目标没有完整游戏业务约束，不能配置为正式游戏库。
 
 从仓库根构建和运行：
 
@@ -76,6 +146,8 @@ CLI中的`export`要求冻结副本路径、预期SHA256及全新数据包目录
 
 `DfoServer --selftest-guild-storage [私有JSON]`使用真实事务参与者验证公会共享状态，无配置跑SQLite及既有公会定向回归；Maria配置Purpose为`isolated-r95-guild-storage-tests`，只接受自有r95_progress_隔离库。参与者显式返回原提交判据，拒绝可能回滚部分写入，调用方不得因正常返回就无条件提交。该入口不监听游戏，不能用来装配完整Maria运行实例。
 
-`import-game-schema` 提供完整游戏库。SQLite 219 来源使用 physical14 和 269 张业务表。旧版 SQLite 215 来源使用 physical12 和 264 张业务表。当前 Serve 使用 219/physical14。工具保留源 sqlite_sequence 中各表历史高水位，逐值核对全部源列及 rowid。可空文本主键使用独立物理 rowid 和可空 UNIQUE 保留原唯一语义，野兽与团队在途记录保留原部分唯一约束。非唯一部分索引映为相同键的完整索引，查询条件保留。跨表引用的回执、订单、队伍与比赛文本键预算为 64 码点，超长值由严格 SQL 模式拒绝。
+`import-game-schema` 提供完整游戏库。SQLite 219 来源映射 269 张源业务表，physical15 另建 MariaDB 邮件奖励回执表。旧版 SQLite 215 来源使用 physical12 和 264 张业务表。当前 Serve 使用 219/physical15。工具保留源 sqlite_sequence 中各表历史高水位，逐值核对全部源列及 rowid。可空文本主键使用独立物理 rowid 和可空 UNIQUE 保留原唯一语义，野兽与团队在途记录保留原部分唯一约束。非唯一部分索引映为相同键的完整索引，查询条件保留。跨表引用的回执、订单、队伍与比赛文本键预算为 64 码点，超长值由严格 SQL 模式拒绝。
 
-完整静态候选只证明结构和数据搬迁，不能直接作为完整Maria游戏实例启动。`DfoServer --selftest-special-storage [私有JSON]`用于特殊公会副本、卷轴、退票及配额参与者，配置Purpose为`isolated-r95-special-storage-tests`，限定自有r95_progress_隔离库；不监听游戏，不写玩家源。
+当前服务端只使用完整的 219/15 游戏库。旧版 215/12、分域导入和 `stage_only` 库均不能用于当前正式启动。完整导入通过后，仍需按[首次启动](../../README.md#首次启动)验证运行配置和游戏流程。
+
+`DfoServer --selftest-special-storage [私有JSON]` 用于特殊公会副本、卷轴、退票及配额参与者。配置 `Purpose` 为 `isolated-r95-special-storage-tests`，限定自有 `r95_progress_` 隔离库，不监听游戏，不写玩家源。
