@@ -129,7 +129,8 @@ internal static class ServerRuntime
         Random? fiendwarMazeRandom = null, CashShopPromotionConfiguration? promotionConfiguration = null,
         Func<int, ItemTemplate>? promotionItemResolver = null, bool epicRoad2019Enabled = false, DungeonCatalog? dungeonCatalog = null,
         bool enableMonsterMockBattle = true, SecretShopCatalog? secretShopRules = null, AccountDatabase? database = null,
-        DungeonRoomCatalog? dungeonRooms = null)
+        DungeonRoomCatalog? dungeonRooms = null,
+        Func<DungeonEntryPlan, Func<DungeonPlannedMonster, DungeonDropGenerationPlan>>? monsterDropPlans = null)
     {
         database ??= new SqliteAccountDatabase(Path.Combine(options.DataDirectory, "game.db"));
         quests = quests.WithCreatures(itemResources.Creatures).WithItems(itemResources.Items);
@@ -828,7 +829,8 @@ internal static class ServerRuntime
                     shopRules.AppearancePercent, Override = appearance is not null });
             }
             var hellRewards = DungeonHellDropRules.TryLoad(pvf) is { } hellDropRules ? new DungeonHellRewardPolicy(hellDropRules, dropCandidates, epicPool, epicPermille, itemResources.EpicPieceBonusDrops.MaximumBonus) : null;
-            Func<DungeonPlannedMonster, DungeonDropGenerationPlan> PrepareDrops(DungeonEntryPlan entry) => resourceDrops.PrepareEntry(entry, hellRewards);
+            Func<DungeonPlannedMonster, DungeonDropGenerationPlan> PrepareDrops(DungeonEntryPlan entry) =>
+                monsterDropPlans?.Invoke(entry) ?? resourceDrops.PrepareEntry(entry, hellRewards);
             if (!itemResources.EpicPieceBonusDrops.Available || !itemResources.EpicPieceBonusDrops.MissingItems.IsEmpty)
                 log.Write("resource_warning", new { Stage = "Epic piece bonus sources", Source = EpicPieceBonusDropCatalog.Path,
                     itemResources.EpicPieceBonusDrops.Available, itemResources.EpicPieceBonusDrops.MissingItems });

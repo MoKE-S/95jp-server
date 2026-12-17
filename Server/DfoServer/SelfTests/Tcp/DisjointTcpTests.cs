@@ -148,6 +148,7 @@ internal static class DisjointTcpTests
             var selected = peer.Select(inventoryNotices: [(1, 713), (0, 251)]);
             CheckWallet(selected[4].Body);
             CheckPieces(selected.Single(packet => packet.Opcode == 1152).Body, 0);
+            peer.Barrier(); // 在故障注入前核验登录尾部限次刷新，断开阶段仍不允许任何额外帧。
             string before = Snapshot();
             fixture.Sql("CREATE TRIGGER fail_tcp_piece BEFORE INSERT ON epic_piece_audit_log BEGIN SELECT RAISE(ABORT,'piece failure'); END");
             Send(peer, 16, -1);
@@ -158,6 +159,7 @@ internal static class DisjointTcpTests
         using (var peer = Open(fixture))
         {
             peer.Select(inventoryNotices: [(1, 713), (0, 251)]);
+            peer.Barrier(); // 在故障注入前核验登录尾部限次刷新，断开阶段仍不允许任何额外帧。
             string before = Snapshot();
             fixture.Sql("CREATE TRIGGER fail_tcp_disjoint BEFORE INSERT ON currency_audit_log BEGIN SELECT RAISE(ABORT,'disjoint failure'); END");
             Send(peer, 3, 4);
@@ -275,7 +277,8 @@ internal static class DisjointTcpTests
         string ProfessionSnapshot() => Snapshot() + fixture.Snapshot("SELECT * FROM character_expert_job") +
             fixture.Snapshot("SELECT * FROM character_expert_meta") +
             fixture.Snapshot("SELECT * FROM character_active_main_quests");
-        string Snapshot() => JsonSerializer.Serialize(fixture.Query("SELECT revision FROM characters")) +
+        string Snapshot() => JsonSerializer.Serialize(fixture.Query("SELECT id,revision,gold FROM characters ORDER BY id")) +
+            fixture.Snapshot("SELECT * FROM character_inventory_slots ORDER BY item_uid") +
             JsonSerializer.Serialize(fixture.Query("SELECT item_uid,item_core FROM character_inventory_items ORDER BY item_uid")) +
             JsonSerializer.Serialize(fixture.Query("SELECT currency_kind,balance FROM account_currency_balances ORDER BY currency_kind")) +
             JsonSerializer.Serialize(fixture.Query("SELECT count(*) FROM inventory_audit_log")) +

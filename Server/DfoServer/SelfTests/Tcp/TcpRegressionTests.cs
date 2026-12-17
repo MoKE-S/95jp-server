@@ -1088,6 +1088,12 @@ internal static class TcpRegressionTests
 
     public static async Task RunAsync(ServerOptions options, string? selection = null)
     {
+        if (selection == "shop" && Environment.GetEnvironmentVariable(TcpTestFixture.ShopReopenRoot) is { } shopRoot)
+        {
+            Environment.SetEnvironmentVariable(TcpTestFixture.ShopReopenRoot, null);
+            await TcpTestFixture.RunShopReopenAsync(options, shopRoot);
+            return;
+        }
         if (selection is not null && !IsValidSelection(selection))
             throw new InvalidDataException("未知或重复的 TCP 测试组");
         string[] selected = Expand(selection?.Split(',') ?? DefaultGroupNames);

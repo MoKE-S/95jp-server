@@ -72,14 +72,21 @@ internal static partial class PartyDungeonTcpTests
             await GuildWaveAsync(size, true, "left");
             await GuildWaveAsync(size, true, "pickup");
         }
+        await GuildWaveAsync(2, true, "mixed");
         await GuildWaveAsync(1, true, "rollback");
         Console.WriteLine($"DEATH_WAVE_WIRE deaths={kills} members=2 baseline_first_ms={serial.First:F3} baseline_last_ms={serial.Last:F3} wave_first_ms={wave.First:F3} wave_last_ms={wave.Last:F3}");
 
         async Task GuildWaveAsync(int size, bool batch, string mode = "plain")
         {
             int expected = batch ? kills : 1;
+            // 仅本轮按怪物键交替分配空计划与必掉一堆金币；实际击杀顺序在读到地图后固定。
+            bool mixed = mode == "mixed";
+            static DungeonDropGenerationPlan FixedDrops(DungeonPlannedMonster monster) =>
+                (monster.ObjectKey & 1) == 0 ? new("fixture/empty", []) :
+                new("fixture/gold", [new(1, null, 1, 1, new DungeonDropGoldReference(94, 100, 0), ProbabilityDenominator: 1)]);
             await using var fixture = new TcpTestFixture(source with { DungeonKillWaveEnabled = batch },
-                Path.Combine(root, (batch ? "guild-wave-" : "guild-serial-") + size + mode), resources: resources) { DungeonRooms = rooms };
+                Path.Combine(root, (batch ? "guild-wave-" : "guild-serial-") + size + mode), resources: resources)
+                { DungeonRooms = rooms, MonsterDrops = mixed ? FixedDrops : null };
             var frozen = new TaskCompletionSource<GameSession>(TaskCreationOptions.RunContinuationsAsynchronously);
             var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -101,7 +108,7 @@ internal static partial class PartyDungeonTcpTests
             if (mode != "plain") fixture.Sql("INSERT INTO guild_benefits(guild_id,type,value,expires_unix) VALUES(71,1,50,$p0)", DateTimeOffset.UtcNow.ToUnixTimeSeconds() + 600);
             using var party = new Coop(fixture, resources, "gw" + size, new Location(38, 2, 1085, 249), [3145], 94, size,
                 beforeSelect: id => fixture.Sql("INSERT INTO guild_members(guild_id,character_id,grade,joined_at_unix,contribution) VALUES(71,$p0,4,1000,50)", id));
-            if (mode is "pickup" or "rollback") foreach (var peer in party.Peers)
+            if (mode is "pickup" or "rollback" or "mixed") foreach (var peer in party.Peers)
             {
                 string nonce = new('a', 32);
                 peer.Send(870, System.Text.Encoding.ASCII.GetBytes($"95_HELPER_CAPS/2 {nonce} {peer.Id}"));
@@ -126,6 +133,13 @@ internal static partial class PartyDungeonTcpTests
             var map = party.Map;
             var offsets = Enumerable.Range(0, map[18]).Select(i => 19 + i * 22)
                 .Where(i => map[i + 13] <= 1 && map[i + 14] == 0).Take(expected).ToArray();
+            if (mixed)
+            {
+                var empty = offsets.Where(i => (U16(map, i + 6) & 1) == 0).ToArray();
+                var gold = offsets.Except(empty).ToArray();
+                That(empty.Length >= 3 && gold.Length > 0, "固定序列必须包含前缀空怪、金币怪与后续空怪");
+                offsets = [.. empty.Take(2), .. gold, .. empty.Skip(2)];
+            }
             var keys = offsets.Select(i => U16(map, i + 6)).ToArray();
             var contribution = party.Peers.ToDictionary(p => p.Id, p => Convert.ToInt64(fixture.Query(
                 "SELECT contribution FROM guild_members WHERE character_id=$p0", p.Id)[0][0]));
@@ -141,6 +155,14 @@ internal static partial class PartyDungeonTcpTests
                     That(observed is not null && observed.Length == size, "屏障携带每个成员独立的冻结结果");
                     prefix = observed!.Min(w => w.Inputs.TakeWhile(step => step is not null && (step.Loot is null || step.Loot.Grounds.IsEmpty)).Count());
                     That(observed!.All(w => w.PrefixCount == prefix), "无任务夹具只取全队连续空前缀");
+                    if (mixed)
+                    {
+                        That(prefix > 0 && prefix < expected && prefix == 2 && observed!.All(w =>
+                            w.Direct && w.Deferred && w.Inputs.Length == expected && w.Inputs.Select((step, i) =>
+                                (keys[i] & 1) == 0 ? step is { Loot.Grounds.IsEmpty: true } :
+                                step?.Loot?.Grounds is [{ GoldAmount: 100 }]).All(ok => ok)),
+                            "两人冻结实测必须为两只空怪、固定金币、后续空怪，且仅前两帧提前发布");
+                    }
                     foreach (var peer in party.Peers)
                         foreach (var key in keys.Take(prefix))
                         {
@@ -200,7 +222,7 @@ internal static partial class PartyDungeonTcpTests
                     var receipts = fixture.Query("SELECT bonuses FROM guild_experience_receipts WHERE character_id=$p0", peer.Id);
                     var bonuses = receipts.Select(row => System.Text.Json.JsonSerializer.Deserialize<DfoServer.Game.Characters.ExperienceBonuses>((string)row[0]!)!).ToArray();
                     That(bonuses.Length == kills && bonuses.All(value =>
-                        (value.Amount(DfoServer.GameWorld.Characters.ExperienceBonusSource.Guild) > 0) == (mode is "valid" or "pickup")), $"每一只按真实权益提交 {mode}");
+                        (value.Amount(DfoServer.GameWorld.Characters.ExperienceBonusSource.Guild) > 0) == (mode is "valid" or "pickup" or "mixed")), $"每一只按真实权益提交 {mode}");
                     credited = bonuses.Sum(value => (long)value.Total);
                 }
                 if (mode == "left") That(barrier && members.Single(m => m.Selected?.Id == peer.Id).Selected?.Guild is null, "波尾保留退会结果");
