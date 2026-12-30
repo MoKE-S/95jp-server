@@ -91,13 +91,21 @@ internal sealed partial class DungeonHandler
         var endpoints = PartyProjection.EndpointsFor(context, party, out var written, out var current);
         if (endpoints is null) return;
         var channel = members[0].Identity.Channel;
+        var panel = PartyPanel.Capture(party);
         var roster = PartyPackets.Information(party.Id, channel.ServerIndex, checked((byte)channel.Number),
-            members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray(), party.Leader, false, party.Settings);
-        bool RosterCurrent() => SnapshotCurrent() && (current?.Invoke() ?? true);
+            members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray(), party.Leader, false, party.Settings, panel);
+        bool stale = false;
+        bool RosterCurrent()
+        {
+            if (!SnapshotCurrent() || current?.Invoke() == false) return false;
+            if (panel is not null && !panel.IsCurrent(party)) stale = true;
+            return true;
+        }
         // 减员后即使中继已退回原生端点，写泵也必须复核这份名册。
         await context.Sender.SendBatch([
             .. PartyProjection.RosterFrames(endpoints, roster, "party_dungeon_endpoints_before_roster",
-                "party_dungeon_roster", "party_dungeon_endpoints", written, () => context.WrittenPartyRoster = new(members, endpoints)),
+                "party_dungeon_roster", "party_dungeon_endpoints", written, () => context.WrittenPartyRoster = new(members, endpoints),
+                () => PartyProjection.RepairPanel(context, party, stale ? null : panel)),
             new(0, (ushort)NotiPacketType.PARTY_MEMBER_REALTIME_INFO,
                 PartyPackets.Realtime(members.Select(m => (m.Actor.Character.Id, m.Slot)).ToArray()), "party_dungeon_realtime")
         ], guard, RosterCurrent, recoverExpiredScope: true);
@@ -431,6 +439,8 @@ internal sealed partial class DungeonHandler
                     await context.Notify(NotiPacketType.CERA, CurrencyPackets.Cera(scene.Character.Inventory.AccountWallet), "party_entry_cera", Current);
                 foreach (var count in scene.EnterCounts)
                     await context.Notify(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Info(count.Dungeon, count.Daily, count.Weekly), "party_entry_count", Current);
+                if ((!scene.EnterCounts.IsDefaultOrEmpty || context.Session.ChannelEntry?.Type == 61) && context.Session.CanPublishFormalDungeon(scene))
+                    PartyProjection.RefreshPanel(context);
                 if (scene.Entry.DungeonId == 316)
                     await RiftDailyProjection.RefreshParticularHellAsync(context, Current);
                 if (scene.Entry.Dimension is not null) await DimensionEntranceProjection.RefreshAsync(context, Current, entranceOnly: false);

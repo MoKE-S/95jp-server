@@ -1437,6 +1437,7 @@ internal sealed partial class GameSession
         transientVariousBuffs = variousEntry.Transient;
 
         formalDungeon = installing;
+        if (!enterCounts.IsDefaultOrEmpty) Interlocked.Increment(ref panelEntryRevision);
         tagEvildomSelection = null;
         imperialArenaSelection = null;
         if (installing.Entry.Hope is not null) hopeSelection = null;

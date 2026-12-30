@@ -31,6 +31,7 @@ internal readonly record struct PartyInviteDisplay(ushort Fatigue, ushort Stamin
 internal sealed record PartyNotice(PartyNoticeKind Kind, PartyMember Recipient, PartyMember? Peer = null,
     PartySnapshot? Party = null, uint PeerId = 0, Func<bool>? Guard = null, PartyDungeonInstance? Dungeon = null)
 {
+    internal Func<PartySnapshot, PartyPanel?>? RoundPanel { get; init; }
     internal Func<PartyMember, PublicCharacterSnapshot?>? RoundProfile { get; init; }
     public ImmutableArray<DungeonCardView?> CardEvent { get; init; }
     public PartyRemovalReason RemovalReason { get; init; }
@@ -78,13 +79,17 @@ internal sealed partial class PartyService
     readonly Action<ushort, long, PartyMember[]>? relayRoster;
     readonly object gate = new();
     readonly GameCacheIndex<ushort, PartySnapshot> parties;
-    internal sealed record NativePartyPublication(ushort Id, Guid? PreyBattleId, ImmutableArray<PartyMember> Members);
+    internal sealed record NativePartyPublication(PartySnapshot Snapshot, ImmutableArray<PartyMember> Members)
+    {
+        internal ushort Id => Snapshot.Id;
+        internal Guid? PreyBattleId => Snapshot.PreyBattleId;
+    }
     ImmutableDictionary<ushort, NativePartyPublication> nativeParties = ImmutableDictionary<ushort, NativePartyPublication>.Empty;
 
     void StoreNativeParty(PartySnapshot value)
     {
         nativeParties.TryGetValue(value.Id, out var previous);
-        Volatile.Write(ref nativeParties, nativeParties.SetItem(value.Id, new(value.Id, value.PreyBattleId, [.. value.Members])));
+        Volatile.Write(ref nativeParties, nativeParties.SetItem(value.Id, new(value, [.. value.Members])));
         if (previous is not null)
             foreach (var member in previous.Members)
                 if (!value.Members.Any(row => row.Actor == member.Actor) || previous.PreyBattleId != value.PreyBattleId)
@@ -119,6 +124,10 @@ internal sealed partial class PartyService
         parties.Remove(id);
         relayRoster?.Invoke(id, 0, []);
     }
+
+    // 写泵只核当前发布身份，不持有队伍 gate；ID 复用和同队改队长均替换快照。
+    internal bool IsPublished(PartySnapshot party) => Volatile.Read(ref nativeParties).TryGetValue(party.Id, out var row) &&
+        ReferenceEquals(row.Snapshot, party);
 
     internal NativePartyPublication? CurrentNative(GameSession session) => Volatile.Read(ref nativeParties).Values
         .FirstOrDefault(p => p.Members.Any(m => ReferenceEquals(m.Actor.Session, session) && m.IsCurrent()));
@@ -635,10 +644,21 @@ internal sealed partial class PartyService
             if (current is null || !member.Actor.IsCurrent()) return null;
             return round[member] = current;
         }
+        PartySnapshot? captured = null;
+        PartyPanel? panel = null;
+        PartyPanel? Panel(PartySnapshot current)
+        {
+            if (!ReferenceEquals(captured, current) || panel?.IsCurrent(current) != true)
+            {
+                captured = current;
+                panel = PartyPanel.Capture(current);
+            }
+            return panel;
+        }
         foreach (var notice in notices)
             if (notice.Recipient.Actor.IsCurrent()) notice.Recipient.Actor.Session.PartyNoticeArrived?.Invoke(
-                notice.Kind is PartyNoticeKind.Updated or PartyNoticeKind.SceneChanged or PartyNoticeKind.LeaderChanged
-                    ? notice with { RoundProfile = Profile } : notice);
+                notice.Kind is PartyNoticeKind.Updated or PartyNoticeKind.SceneChanged or PartyNoticeKind.LeaderChanged or PartyNoticeKind.FrameChanged
+                    ? notice with { RoundProfile = Profile, RoundPanel = Panel } : notice);
         if (presenceChanged)
         {
             FlushDirectory();

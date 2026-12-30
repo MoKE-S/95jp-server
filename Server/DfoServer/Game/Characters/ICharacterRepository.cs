@@ -51,7 +51,7 @@ internal interface ICharacterRepository
     System.Collections.Immutable.ImmutableArray<DfoServer.Game.Adventure.AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(
         AccountOwners.Lease owner, DateTimeOffset now,
         DfoServer.GameWorld.Dungeons.DungeonIncountCatalog? incounts = null,
-        DfoServer.Game.Raids.RaidWeeklyCycle? lukeCycle = null);
+        DfoServer.Game.Raids.RaidWeeklyCycle? lukeCycle = null, DfoServer.Game.Raids.RaidLimitSnapshot? frozenLimits = null);
     System.Collections.Immutable.ImmutableArray<byte> ReadAdventureWeeklyConfig(AccountOwners.Lease owner);
     void WriteAdventureWeeklyConfig(AccountOwners.Lease owner, System.Collections.Immutable.ImmutableArray<byte> slots);
     // 结算加成只读取账号等级，不装载商店、代表与远征；未初始化账号按初始等级1处理。

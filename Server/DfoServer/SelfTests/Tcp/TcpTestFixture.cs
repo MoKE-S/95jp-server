@@ -18,6 +18,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
 {
     public string Root { get; }
     internal MariaDbAccountDatabase? MariaFixture { get; init; }
+    internal Action<CharacterRepository>? ConfigureRepository { get; init; }
     public string Database => Path.Combine(Options.DataDirectory, "game.db");
     public ServerOptions Options { get; private set; }
     public DateTimeOffset UtcNow => (clock ?? TimeProvider.System).GetUtcNow();
@@ -352,14 +353,14 @@ internal sealed class TcpTestFixture : IAsyncDisposable
         return File.ReadAllText(prefix + ".stdout.txt").Trim();
     }
 
-    // 正式 Serve 强制 MariaDB。仅让 shop 的独立自测子进程重开本轮 SQLite，复用父进程预留的回环端口。
-    internal const string ShopReopenRoot = "DFO_TCP_SHOP_REOPEN_ROOT";
+    // 正式 Serve 强制 MariaDB。仅让商店、冒险团周常独立自测子进程重开本轮 SQLite，复用父进程预留的回环端口。
+    internal const string FixtureReopenRoot = "DFO_TCP_FIXTURE_REOPEN_ROOT";
 
-    internal static async Task RunShopReopenAsync(ServerOptions options, string root)
+    internal static async Task RunFixtureReopenAsync(ServerOptions options, string root, string selection)
     {
         if (!Path.GetFullPath(root).Equals(Directory.GetCurrentDirectory(), StringComparison.OrdinalIgnoreCase) ||
-            Path.GetFileName(root) != "shop-target-batch" || !File.Exists(Path.Combine(root, "Data", "game.db")))
-            throw new InvalidOperationException("商店重启必须使用父夹具原目录和已有账本");
+            (selection, Path.GetFileName(root)) is not (("shop", "shop-target-batch") or ("adventure-weekly", "adventure-weekly")) || !File.Exists(Path.Combine(root, "Data", "game.db")))
+            throw new InvalidOperationException("独立重启必须使用父夹具原目录和已有账本");
         using var resources = new TcpTestResources(options);
         await using var fixture = new TcpTestFixture(options, root, resources: resources);
         fixture.Options = fixture.Options with
@@ -373,14 +374,14 @@ internal sealed class TcpTestFixture : IAsyncDisposable
             if (fixture.hosted!.IsCompleted)
             {
                 await fixture.hosted;
-                throw new InvalidOperationException("商店重启子进程提前退出");
+                throw new InvalidOperationException("自测重启子进程提前退出");
             }
             await Task.Delay(50);
         }
     }
 
     public async Task StartAsync(string phase = "initial", bool packetCapture = false, bool isolatedProcess = false, TimeSpan? startupTimeout = null,
-        bool reopenShop = false)
+        string? reopenGroup = null)
     {
         var startup = Stopwatch.StartNew();
         if (process is not null || hosted is not null)
@@ -452,6 +453,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
                 var repository=new CharacterRepository((AccountDatabase?)MariaFixture ?? new SqliteAccountDatabase(Database),quests,resources.Adventure,resources.Growth,
                     guildDungeonMileage: resources.ItemResources.GuildContents.DungeonMileage, promotions: CurrentPromotions,
                     promotionClock: clock, rewardItems: resources.ItemResources.Items, epicCollection: resources.ItemResources.EpicCollection);
+                ConfigureRepository?.Invoke(repository);
                 // 旧测试允许先种角色再由原生登录自动注册；正式账本要求账号先存在。
                 // 只补孤立的合成角色账号，不覆盖已有密码、禁用状态或 revision。
                 var authentication = new AuthenticationService(new AuthenticationRepository(Database));
@@ -484,11 +486,12 @@ internal sealed class TcpTestFixture : IAsyncDisposable
             if (questCatalog is not null) throw new InvalidOperationException("合成任务目录不能由真实子进程悄然替换");
             if (townCatalog is not null) throw new InvalidOperationException("合成城镇目录不能由真实子进程悄然替换");
             var start = StartInfo(packetCapture ? ["--packet-capture"] : []);
-            if (reopenShop)
+            if (reopenGroup is not null)
             {
+                if (reopenGroup is not ("shop" or "adventure-weekly")) throw new ArgumentOutOfRangeException(nameof(reopenGroup));
                 start.ArgumentList.Add("--selftest-tcp");
-                start.ArgumentList.Add("shop");
-                start.Environment[ShopReopenRoot] = Root;
+                start.ArgumentList.Add(reopenGroup);
+                start.Environment[FixtureReopenRoot] = Root;
             }
             process = Process.Start(start) ?? throw new IOException("Server process did not start");
             output = CopyOutputAsync(process.StandardOutput, Path.Combine(Options.LogDirectory, "stdout.txt"));

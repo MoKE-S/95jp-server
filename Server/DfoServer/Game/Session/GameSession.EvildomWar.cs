@@ -150,7 +150,16 @@ internal sealed partial class GameSession
     {
         if (Selected is not { } character || Phase != SessionPhase.Town || formalDungeon is not null) return 0;
         var refund = store.RefundExpiredEvildomWarSeats(owner, character, EvildomWarNow);
-        if (refund.Seats > 0) Selected = refund.Character;
+        if (refund.Seats > 0)
+        {
+            var before = FatigueForClient(character);
+            Selected = refund.Character;
+            var after = FatigueForClient(refund.Character);
+            if ((before.Remaining, before.Maximum) != (after.Remaining, after.Maximum))
+                Interlocked.Increment(ref refundFatigueRevision);
+            Interlocked.Increment(ref refundRevision);
+            QuotaChanged?.Invoke(); // 组合锁内只唤醒；开战随后拒绝也不能漏掉已提交的退票。
+        }
         return refund.Seats;
     });
 

@@ -479,6 +479,18 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             await quests.RefreshAsync(context, cycle.Character, Guard);
     }
 
+    internal static async Task RefreshEntryPanelsAsync(GameConnectionContext context, Func<bool> guard)
+    {
+        var session = context.Session;
+        var selected = session.Selected;
+        var phase = session.Phase;
+        var revision = session.EntryResetRevision;
+        bool Current() => guard() && session.Phase == phase && ReferenceEquals(session.Selected, selected) &&
+            session.EntryResetRevision == revision;
+        await RiftDailyProjection.RefreshAsync(context, Current, force: true);
+        await DimensionEntranceProjection.RefreshAsync(context, Current, entranceOnly: false);
+    }
+
     public async Task LegacyServiceDayAsync(GameConnectionContext context)
     {
         var capture = context.Owner.Execute(() => (context.Session.Selected, context.Session.SelectionEpoch));
@@ -490,6 +502,8 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
             await context.Notify(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Remaining(count), "dungeon_enter_count_daily", Guard);
         await DungeonEnterCountProjection.RefreshAsync(context, dungeons, Guard);
         await RiftDailyProjection.RefreshParticularHellAsync(context, Guard);
+        await RefreshEntryPanelsAsync(context, Guard);
+        await RefreshRevisedBeastCountsAsync(context, Guard);
         if (adventure is not null) await adventure.InformationAsync(context);
         if (context.Premiums is { } premiums) await premiums.RefreshAsync();
         if (context.BoosterUses is { } boosters) await boosters.RefreshAsync();
@@ -869,6 +883,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         if (mailbox is not null) await mailbox.RestoreAsync(context, CanSend);
         await PublishExitEnterCountsAsync(context, receipt.EnterCounts, CanSend);
         Join(context, CanSend);
+        if (CanSend()) PartyProjection.RefreshPanel(context);
         // 先安装城镇场景，再启动本阶段演出，避免24重建场景清掉刚收到的601/587。
         if (receipt.RaidBattleChange is not null && CanSend()) context.Session.PublishRaidCombat();
         RaidCombatProjection.RestoreStatusForScene(context, SceneCurrent);

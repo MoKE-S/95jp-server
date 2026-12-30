@@ -94,7 +94,9 @@ internal static class LegacyStatusConsumableTcpTests
         string before;
         using (var peer = Open(fixture))
         {
-            peer.Select(failed.Slot); before = fixture.Snapshot(); peer.Send(30, [65, 0]); peer.Closed();
+            peer.Select(failed.Slot);
+            peer.Barrier(); // 先逐包核完登录 550；故障注入之后仍严格要求无额外帧。
+            before = fixture.Snapshot(); peer.Send(30, [65, 0]); peer.Closed();
         }
         That(fixture.Snapshot() == before, "SQL失败不发成功ACK、不增加币也不扣源");
         fixture.Sql("DROP TRIGGER legacy_tcp_abort");

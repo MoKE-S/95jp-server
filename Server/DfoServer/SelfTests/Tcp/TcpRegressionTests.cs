@@ -1088,10 +1088,10 @@ internal static class TcpRegressionTests
 
     public static async Task RunAsync(ServerOptions options, string? selection = null)
     {
-        if (selection == "shop" && Environment.GetEnvironmentVariable(TcpTestFixture.ShopReopenRoot) is { } shopRoot)
+        if (selection is "shop" or "adventure-weekly" && Environment.GetEnvironmentVariable(TcpTestFixture.FixtureReopenRoot) is { } reopenRoot)
         {
-            Environment.SetEnvironmentVariable(TcpTestFixture.ShopReopenRoot, null);
-            await TcpTestFixture.RunShopReopenAsync(options, shopRoot);
+            Environment.SetEnvironmentVariable(TcpTestFixture.FixtureReopenRoot, null);
+            await TcpTestFixture.RunFixtureReopenAsync(options, reopenRoot, selection);
             return;
         }
         if (selection is not null && !IsValidSelection(selection))

@@ -1225,7 +1225,8 @@ internal static class FormalDungeonPublicationTests
             System.Collections.Immutable.ImmutableArray<DfoServer.Game.Raids.RaidClearPeriod> periods) => inner.ReadRaidClearCounts(owner, character, periods);
         public System.Collections.Immutable.ImmutableArray<DfoServer.Game.Adventure.AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(
             AccountOwners.Lease owner, DateTimeOffset now, DfoServer.GameWorld.Dungeons.DungeonIncountCatalog? incounts = null,
-            DfoServer.Game.Raids.RaidWeeklyCycle? lukeCycle = null) => inner.ReadAdventureWeeklyRoster(owner, now, incounts, lukeCycle);
+            DfoServer.Game.Raids.RaidWeeklyCycle? lukeCycle = null, DfoServer.Game.Raids.RaidLimitSnapshot? frozenLimits = null) =>
+            inner.ReadAdventureWeeklyRoster(owner, now, incounts, lukeCycle, frozenLimits);
         public System.Collections.Immutable.ImmutableArray<byte> ReadAdventureWeeklyConfig(AccountOwners.Lease owner) => inner.ReadAdventureWeeklyConfig(owner);
         public void WriteAdventureWeeklyConfig(AccountOwners.Lease owner, System.Collections.Immutable.ImmutableArray<byte> slots) => inner.WriteAdventureWeeklyConfig(owner, slots);
         public void InitializeAdventure(AccountOwners.Lease owner, DfoServer.GameWorld.Adventure.AdventureCatalog catalog, DateTimeOffset now) => inner.InitializeAdventure(owner, catalog, now);

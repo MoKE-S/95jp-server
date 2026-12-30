@@ -47,6 +47,27 @@ internal static class EvildomWarPacketTests
             That(members.Length == 30 && members[9] == 2 && members[28] == 5 && members[29] == 0,
                 "成员增量不附加设置或模式字段，末尾仍保留魔界类型5: " + mode);
         }
+        foreach (var (channel, type, key, suffix) in new (int, byte, int, string)[]
+        {
+            (46, 4, 291100320, "01000000020000000300000004000000"),
+            (51, 5, 400000016, "01000000020000000300000004000000"),
+            (49, 6, 8523, "01000000020000000300000004000000"),
+            (54, 8, 5428, "1E009C0001000000020000009C009C000300000004000000"),
+            (61, 9, 0, "1E009C009C009C00")
+        })
+        {
+            That(PartyPanel.Contract(channel) == (type, key), "特殊频道类型而不是频道号选择扩展");
+            var panel = new PartyPanel(type, [new(1, 42, 30, 156, 1, 2), new(7, 43, 200, 156, 3, 4)]);
+            byte[] tail = [type, 2, 0, 0, 0, .. Convert.FromHexString(suffix)];
+            foreach (var body in new[] {
+                PartyPackets.Information(1, 2, 41, [(7, 43), (1, 42)], 7, false, PartySettings.Default, panel),
+                PartyPackets.Members(1, 2, 41, [(7, 43), (1, 42)], 7, PartySettings.Default, panel) })
+            {
+                Bytes(tail, body[^tail.Length..], "稀疏槽升序、u32条数、疲劳不下溢、扩展无尾字节");
+                That(body[^(tail.Length + 25)] == 1 && body[^(tail.Length + 17)] == 7, "成员段与扩展同序");
+            }
+        }
+        That(new[] { 22, 23, 32, 45, 50, 64 }.All(type => PartyPanel.Contract(type).Type == 0), "普通、团本和英雄无扩展");
         Console.WriteLine($"PASS evildom war packets {Count - before}");
     }
 }

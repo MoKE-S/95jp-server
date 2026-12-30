@@ -1026,9 +1026,7 @@ internal sealed class DungeonSettlementHandler(ServerLog log, DungeonCatalog dun
         if (counts.Length == 0) return;
         try
         {
-            var rows = context.Session.ReadAdventureWeeklyRoster(town.RaidClearLukeCycle);
-            await context.Notify(NotiPacketType.WEEKLY_DUNGEON_INFO,
-                AdventurePackets.WeeklyDungeonInfo(context.Channel.ServerIndex, rows),
+            await AdventureWeeklyProjection.PublishRosterAsync(context, town.RaidClearLukeCycle, context.Channel.ServerIndex,
                 retry is null ? "adventure_weekly_info_after_retry_rejected" : "adventure_weekly_info_after_retry", guard);
         }
         catch (Exception error)

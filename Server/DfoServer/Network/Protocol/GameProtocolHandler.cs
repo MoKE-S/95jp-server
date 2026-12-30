@@ -156,7 +156,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             accountSupportSkills: accountSupportSkills, accountSupportStats: stats, accountSupportBoxes: accountSupportBoxes,
             accountSupportGuildEconomy: accountSupportGuildEconomy, accountSupportGuildNpcs: accountSupportGuildNpcs);
         session.AttachHostedDungeonEligibility(hostedDungeonEligibility);
-        var context = new GameConnectionContext(connection, login.Owner, session, sender, createActivity?.Invoke(session))
+        var context = new GameConnectionContext(connection, login.Owner, session, sender, createActivity?.Invoke(session), log: log, time: time)
             { RaidClearLukeCycle = projection.RaidClearLukeCycle, MarriageAppearance = presence?.MarriageAppearance, PartyRelay = partyRelay };
         preyGuideScene = context;
         context.PreyGuideWaiting.Bind(connection.Stop);
@@ -352,6 +352,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             PartyPackets.Failure(133, 10), "raid_peer_refused", () => actor.IsCurrent);
         session.HasMultiplePartyMembers = () => parties?.HasMultipleMembers(session) == true;
         session.CurrentParty = () => parties?.Current(session);
+        if (parties is not null) context.PartyPublished = parties.IsPublished;
         session.SkillVariantChanged = (source, guard) => SkillProjection.VariantChanged(context, source, guard);
         session.GuildHallWaitDeadlineArrived = notice => sender.Post(0, (ushort)NotiPacketType.GUILD_AGIT_WAIT_CONTRIB_INFO,
             GuildPackets.HallWaitDeadline(notice.DeadlineUnix), "guild_hall_wait_deadline",
@@ -697,7 +698,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                 }
                 if (tradeParticipant is { } departing) RunCleanup("trade_release", () => trade?.Release(departing));
                 RunCleanup("native_dispose", () => nativeRegistration?.Dispose());
-                IAsyncDisposable?[] disposables = [context.PreyGuideWaiting, context.PcRoomTimePoint, dailyFatigue, revival, disguise, tagRevival, tagDeadline,
+                IAsyncDisposable?[] disposables = [context.WeeklyReplies, context.PreyGuideWaiting, context.PcRoomTimePoint, dailyFatigue, revival, disguise, tagRevival, tagDeadline,
                     context.BoosterUses, context.Dazzlement, context.Creatures, cubeConsumption, death, context.Cards,
                     elevator, altar, lostLand, context.PreyBoarding, context.FiendwarResidentEntry, context.LukePhaseExit];
                 foreach (var item in disposables)

@@ -81,10 +81,48 @@ internal static partial class FormalDungeonTcpTests
             });
             countRoles.Add((acc, role.Id));
         }
+        var entry = new byte[25];BinaryPrimitives.WriteUInt32LittleEndian(entry,8523);entry[4]=hope.Difficulty;entry[9]=255;entry[10]=255;
+        // 独立虚拟周界；驻图时直接关闭 socket，不用42或72提前走回城路径。
+        var boundary = DateTimeOffset.Parse("2026-11-01T22:00:00Z");
+        var clock = new Inventory.DailyBoosterTestClock(boundary.AddSeconds(-1), TimeZoneInfo.Utc);
+        await using (var week = new TcpTestFixture(source, Path.Combine(root, "hope-week"), resources: resources, clock: clock))
+        {
+            const string user = "hopeweek";
+            Character role;
+            using (var owner = new AccountOwners().Acquire(user, () => { }))
+            {
+                var seed = CharacterCreation.Prepare("HopeWeek", resources.Characters.Get(0), position, position, resources.Learning.Get);
+                role = new CharacterRepository(week.Database, resources.Quests).Create(owner, seed with
+                {
+                    Level = 95, AcceptedStoryLevel = 95, CompletedQuests = done.ToArray(),
+                    InitialLearning = SkillPointLedger.Synchronize(0, 0, 95, seed.InitialLearning with
+                        { Experience = resources.Growth.GetLevelStartExperience(95) }, resources.Learning)
+                });
+            }
+            await week.StartAsync();
+            using (var client = Open(week, user))
+            {
+                client.Select(prepared: true, resumeTown: true, room: false);
+                client.Send(1598, []); client.Expect(1, 1598, [1, 0, 0, 0, 0]);
+                client.Send(15, Build(w => w.Write((uint)8523))); client.Expect(1, 15, [1]);
+                PartyDungeonTcpTests.Drain(client);
+                client.Send(16, entry);
+                Bytes(SingleHope550(PartyDungeonTcpTests.Drain(client)).Single().Body, Hope550(3, 3), "周界前希望入场");
+                Load(client); PartyDungeonTcpTests.Drain(client);
+                await clock.WaitForOneShotTimerAsync(boundary);
+                clock.Advance(TimeSpan.FromSeconds(1));
+                WirePacket row;
+                do { row = client.Read(); } while (row is not { Kind: 0, Opcode: 550 } || U32(row.Body, 0) != 8523);
+                Bytes(row.Body, Hope550(4, 3), "驻图跨周HUD自减后3次");
+            }
+            await BoosterSelectionTcpTests.WaitForInitialDisconnectAsync(week, role.Id);
+            using var rejoin = Open(week, user);
+            rejoin.Select(prepared: true);
+            Bytes(rejoin.EnterCounts.Single(body => U32(body, 0) == 8523), Hope550(3, 3), "跨周驻图断线重登回城无补偿");
+        }
         await f.StartAsync(startupTimeout: TimeSpan.FromMinutes(3));
         That(DfoServer.Network.Management.DevelopmentGmClient.TryExecute(f.Options.GmPort,"infinite-fatigue off",out var mode) &&
             mode == "OK {\"infiniteFatigue\":false}","显式关闭默认开发无限疲劳，验证真实扣费");
-        var entry = new byte[25];BinaryPrimitives.WriteUInt32LittleEndian(entry,8523);entry[4]=hope.Difficulty;entry[9]=255;entry[10]=255;
         {
             // 0至3及恢复扣费矩阵由Session覆盖；socket只验证代表性拒绝、取消和真实非零队伍槽。
             string State(ushort id) => f.Snapshot("SELECT * FROM characters WHERE id=$p0",id)+

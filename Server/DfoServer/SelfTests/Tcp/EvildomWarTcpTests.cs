@@ -17,6 +17,140 @@ namespace DfoServer.Testing;
 
 internal static class EvildomWarTcpTests
 {
+    static bool PanelKind(byte[] body, int count, byte kind)
+    {
+        int offset = body.Length - (5 + 12 * count);
+        return offset > 10 && body[offset - 1] == kind && body[offset] == 8 && U32(body, offset + 1) == count;
+    }
+
+    // 不发送保活或屏障推动刷新：两条空闲 TCP 必须分别收到自己的额度和同一份队伍扩展。
+    static async Task CheckPanelAsync(TcpTestFixture fixture, List<TcpPeer> peers, int port)
+    {
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{port}") };
+        async Task Switch(int expectedRevision, bool unlimited)
+        {
+            var configuration = JsonSerializer.SerializeToElement(new Game.Raids.RaidLimitSnapshot(EvildomWar: unlimited));
+            using var request = new HttpRequestMessage(HttpMethod.Post, "/api/configurations/raid-limits")
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(new { expectedRevision, configuration, confirm = true })
+            };
+            request.Headers.Add("X-GM-Request", "1");
+            using var response = await http.SendAsync(request);
+            That(response.IsSuccessStatusCode, "真实热切换CAS提交");
+        }
+        void Check(TcpPeer peer, byte daily, byte weekly, bool own, bool raid, bool entries = false)
+        {
+            var panels = new List<WirePacket>();
+            bool gotCount = false, gotRaid = false;
+            for (int i = 0; i < 90; i++)
+            {
+                var p = peer.Read();
+                if (entries && p.Kind == 0 && (p.Opcode is 1545 or 815 || p.Opcode == 550 && U32(p.Body) == 530))
+                {
+                    panels.Add(p);
+                    continue;
+                }
+                That(p.Kind == 0 && p.Opcode is 550 or 1446 or 9, $"空闲连接次数刷新包 {p.Kind}/{p.Opcode}");
+                if (p.Opcode == 1446) { gotRaid = RaidPanelTests.ReadWeeklyClears(p.Body).Count == 4; continue; }
+                if (p.Opcode == 550)
+                {
+                    if (U32(p.Body) == 5428)
+                    {
+                        Bytes(p.Body, peer == peers[0] ? [0x34, 0x15, 0, 0, 1, 2] : [0x34, 0x15, 0, 0, daily, weekly], "5428本人日周剩余");
+                        gotCount = true;
+                    }
+                    continue;
+                }
+                if (entries) FatigueDailyResetTcpTests.CheckEntryPanels(panels);
+                That(gotCount == own && gotRaid == raid && PanelKind(p.Body, 2, 5) && p.Body[9] == 2 &&
+                    U16(p.Body, 13) == peers[0].Id && U16(p.Body, 21) == peers[1].Id &&
+                    U32(p.Body, p.Body.Length - 20) == 1 && U32(p.Body, p.Body.Length - 16) == 2 &&
+                    U32(p.Body, p.Body.Length - 8) == daily && U32(p.Body, p.Body.Length - 4) == weekly,
+                    "异额队员按真实槽位刷新；550/1446仅发目标本人");
+                return;
+            }
+            throw new InvalidOperationException("未收到魔界队伍扩展");
+        }
+        void Weekly(uint daily, uint weekly)
+        {
+            peers[1].Send(789, [0]);
+            peers[1].Expect(0, 718);
+            var body = peers[1].Expect(0, 719).Body;
+            int block = checked(6 + (int)U32(body, 2));
+            That(body[1] == 1 && body.Length == block + 0x51 && U32(body, block + 7 * 4) == weekly &&
+                U32(body, block + 0x24 + 7 * 4) == daily, "719第7列周/日已用与开关一致");
+        }
+        var drinker = peers[1];
+        string target = (string)fixture.Query("SELECT account FROM characters WHERE id=$p0", drinker.Id)[0][0];
+        void Fatigue(int used)
+        {
+            drinker.Expect(0, 36, [(byte)used, 0, 156, 0, 0, 0, 0, 0, 0, 0]);
+            foreach (var client in peers)
+            {
+                var body = client.Expect(0, 9).Body;
+                That(PanelKind(body, 2, 5) && body[9] == 2 && U16(body, 21) == drinker.Id &&
+                    U16(body, body.Length - 24) == 0 && U16(body, body.Length - 12) == used && U16(body, body.Length - 10) == 156,
+                    "队伍双方看到恢复药或无限疲劳变化，队长未串值");
+                client.Barrier();
+            }
+            That(fixture.Query("SELECT used,remaining FROM character_fatigue WHERE character_id=$p0", drinker.Id) is [[49L,107L]],
+                "恢复药只恢复1点，GM无限疲劳不动账本");
+        }
+        drinker.Send(515, Build(w => { w.Write((ushort)68); w.Write((byte)0); w.Write(0u); w.Write(58u); w.Write(0u); w.Write(0u); }));
+        drinker.Expect(1, 515, [1, 68, 0, 0, 58, 0, 0, 0]);
+        Fatigue(49);
+        foreach (var flag in new[] { "on", "off" })
+        {
+            That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, $"account {target} infinite-fatigue {flag}", out var reply) &&
+                reply.StartsWith("OK ", StringComparison.Ordinal), "在线切换单账号无限疲劳");
+            Fatigue(flag == "on" ? 0 : 49);
+        }
+        await Switch(0, true);
+        foreach (var peer in peers) Check(peer, 1, 2, true, true);
+        Weekly(0, 0);
+        peers[1].Barrier(); // 共享队伍门禁释放后 719 必须已写完，不能额外应答。
+        await Switch(1, false);
+        foreach (var peer in peers) Check(peer, 0, 0, true, true);
+        Weekly(1, 2);
+        var id = peers[1].Id;
+        string account = (string)fixture.Query("SELECT account FROM characters WHERE id=$p0", id)[0][0];
+        // 已在线成员在新开战前恰好有一张过期席位。只种旧付款事实，不直接调用退票方法。
+        string battle = Guid.NewGuid().ToString("N");
+        var payment = new EvildomWarPayment(new(id, 0, 1, Guid.NewGuid(), 1), 1, 0, 5428,
+            DungeonIncountPolicy.Period(fixture.UtcNow), null, 0, 0);
+        fixture.Sql("INSERT INTO evildom_war_battles VALUES($p0,0,1,'{}')", battle);
+        fixture.Sql("INSERT INTO character_evildom_war_seats VALUES($p0,$p1,$p2,$p3,1,1,$p4,$p5)",
+            id, account, battle, Guid.NewGuid().ToString("N"), JsonSerializer.Serialize(payment), Guid.NewGuid().ToString("N"));
+        peers[0].Send(1652);
+        WirePacket[] RefundFrames(TcpPeer peer)
+        {
+            var rows = new List<WirePacket>();
+            while (rows.Count < 8)
+            {
+                var packet = peer.Read();
+                That(packet is { Kind: 0, Opcode: 1671 or 9 or 550 } or { Kind: 1, Opcode: 1652 }, "退票与开战仅下发已知通知");
+                rows.Add(packet);
+                if (rows.Any(p => p.Opcode == 9) && rows.Any(p => p.Opcode == 1671)) return rows.ToArray();
+            }
+            throw new InvalidOperationException("退票通知未到齐");
+        }
+        var first = RefundFrames(peers[0]);
+        var second = RefundFrames(peers[1]);
+        That(first.Any(p => p is { Kind: 1, Opcode: 1652, Body: [1] }) &&
+            second.Any(p => p is { Kind: 0, Opcode: 550, Body: [0x34, 0x15, 0, 0, 1, 1] }) &&
+            new[] { first, second }.All(rows => rows.Any(p => p is { Kind: 0, Opcode: 9 } && p.Body[9] == 2 &&
+                PanelKind(p.Body, 2, 5) && U32(p.Body, p.Body.Length - 4) == 1)) &&
+            fixture.Query("SELECT state FROM character_evildom_war_seats WHERE battle_id=$p0", battle) is [[3L]],
+            "开战前退票后本人550及同队action2同步");
+        That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, $"account {account} weekly-entry-reset", out var answer) &&
+            answer.StartsWith("OK ", StringComparison.Ordinal), "GM在线重置副本次数");
+        Check(peers[1], 1, 2, true, true, entries: true);
+        Check(peers[0], 1, 2, false, false);
+        That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort, $"account {account} reward-limit-reset", out var reward) &&
+            reward.StartsWith("OK ", StringComparison.Ordinal), "GM仅重置奖励");
+        foreach (var client in peers) client.Barrier();
+    }
+
     public static Task RunAsync(ServerOptions source, string root, TcpTestResources resources) =>
         RunScenariosAsync(source with { EvildomWarUnlimited = false }, root, resources, unlimited: false);
 
@@ -63,6 +197,12 @@ internal static class EvildomWarTcpTests
         var clock = new Inventory.DailyBoosterTestClock(unlimited
             ? new DateTimeOffset(2026, 11, 19, 8, 0, 0, TimeSpan.Zero) : DateTimeOffset.UtcNow);
         bool skipHidden = false;
+        if (!unlimited && !loadingTimeoutProbe)
+        {
+            using var port = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            port.Start();
+            source = source with { GmWebPort = ((System.Net.IPEndPoint)port.LocalEndpoint).Port };
+        }
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, loadingTimeoutProbe ? "evildom-loading-timeout" : unlimited ? "evildom-war-unlimited" : "evildom-war"), resources: resources, gm: true,
             evildomHiddenDraw: bound => skipHidden ? bound - 1 : 0, clock: clock);
         await fixture.StartAsync();
@@ -72,7 +212,7 @@ internal static class EvildomWarTcpTests
         int sequence = 0;
         int completedBattles = 0;
         var fullRouteCoverage = new HashSet<(byte Mode, int Members, uint Dungeon)>();
-        string[] scenarios = loadingTimeoutProbe ? ["normal-duo-full"] : unlimited ? ["guide", "guide"] : ["training-solo", "normal-solo", "hard-solo", "hard-duo", "hard-chapel-duo", "normal-trio", "guide-overfull", "ticket-solo",
+        string[] scenarios = loadingTimeoutProbe ? ["normal-duo-full"] : unlimited ? ["guide", "guide"] : ["panel", "training-solo", "normal-solo", "hard-solo", "hard-duo", "hard-chapel-duo", "normal-trio", "guide-overfull", "ticket-solo",
             "no-party", "wrong-kind", "wrong-mode", "not-leader", "fatigue", "daily", "weekly", "rollback", "hard", "normal", "guide", "hard-esc-duo",
             "normal-duo-full", "normal-duo-hidden", "hard-duo-hidden", "guide-no-hidden"];
         foreach (string scenario in scenarios)
@@ -86,7 +226,7 @@ internal static class EvildomWarTcpTests
                 scenario.StartsWith("guide", StringComparison.Ordinal) ? (byte)2 : (byte)1;
             int count = scenario switch { "normal-solo" or "training-solo" or "hard-solo" or "guide" or "ticket-solo" => 1,
                 "guide-no-hidden" => 1, "hard-duo" or "hard-chapel-duo" or "hard-esc-duo" or "guide-overfull" or "normal-duo-full" or "normal-duo-hidden" or "hard-duo-hidden" => 2,
-                "normal-trio" => 3, _ => 4 };
+                "panel" => 2, "normal-trio" => 3, _ => 4 };
             var peers = new List<TcpPeer>();
             try
             {
@@ -103,18 +243,21 @@ internal static class EvildomWarTcpTests
                         { Experience = resources.Growth.GetLevelStartExperience(95) }, resources.Learning);
                         var role = new CharacterRepository(fixture.Database).Create(owner, candidate with
                         { Level = 95, AcceptedStoryLevel = 95, InitialLearning = learning,
-                            Inventory = scenario is "training-solo" or "hard-duo" or "rollback" ? GuildTrainingEntryTcpTests.Coins(candidate.Inventory, resources) : scenario == "ticket-solo" ? candidate.Inventory with { Items = candidate.Inventory.Items.Add(
+                            Inventory = scenario == "panel" && i == 1 ? candidate.Inventory with { Items = candidate.Inventory.Items.Add(
+                                new(0, new(InventoryListType.Main, 68), new(490001834, ItemKind.Consumable, 1))) } : scenario is "training-solo" or "hard-duo" or "rollback" ? GuildTrainingEntryTcpTests.Coins(candidate.Inventory, resources) : scenario == "ticket-solo" ? candidate.Inventory with { Items = candidate.Inventory.Items.Add(
                                 new(0, new(InventoryListType.Main, 65), new(10310974, ItemKind.Consumable, 1) { ExpireTime = 2145852000 })) } : candidate.Inventory });
                         slot = role.Slot;
                         if (scenario is "training-solo" or "hard-duo" or "rollback") GuildTrainingEntryTcpTests.SelectTraining(fixture, role.Id);
+                        if (i == 1 && scenario == "panel")
+                            fixture.Sql("UPDATE character_fatigue SET remaining=106,used=50 WHERE character_id=$p0", role.Id);
                         if (i == count - 1 && scenario == "fatigue")
                             fixture.Sql("UPDATE character_fatigue SET remaining=29,used=maximum-29 WHERE character_id=$p0", role.Id);
-                        if (unlimited || i == count - 1 && scenario is "daily" or "weekly" or "ticket-solo")
+                        if (unlimited || i == count - 1 && scenario is "daily" or "weekly" or "ticket-solo" or "panel")
                         {
                             var period = DungeonIncountPolicy.Period(fixture.UtcNow);
                             fixture.Sql("INSERT INTO character_dungeon_incount VALUES($p0,$p1,5428,$p2,$p3,$p4,$p5)",
-                                role.Id, account, period.Day, unlimited || scenario is "daily" or "ticket-solo" ? 1 : 0,
-                                period.Week, unlimited || scenario is "weekly" or "ticket-solo" ? 2 : 0);
+                                role.Id, account, period.Day, unlimited || scenario is "daily" or "ticket-solo" or "panel" ? 1 : 0,
+                                period.Week, unlimited || scenario is "weekly" or "ticket-solo" or "panel" ? 2 : 0);
                         }
                     }
                     var peer = Open(fixture, account, gamePort: endpoints[41], channelNumber: 41);
@@ -151,8 +294,10 @@ internal static class EvildomWarTcpTests
                     byte partyKind = scenario == "wrong-kind" ? (byte)0 : (byte)5;
                     ushort partyMode = scenario == "wrong-mode" ? (ushort)3 : mode;
                     var created = All()[0].Last(packet => packet is { Kind: 0, Opcode: 9 } && U16(packet.Body, 2) == 9999).Body;
-                    That(created.Length == 63 && created[30] == partyKind && U16(created, 31) == partyMode &&
-                        created[^2] == partyKind && created[^1] == 0,
+                    That(created.Length == 79 && created[30] == partyKind && U16(created, 31) == partyMode &&
+                        created[61] == partyKind && created[62] == 8 && U32(created, 63) == 1 &&
+                        U16(created, 67) == completedBattles * 30 && U16(created, 69) == 156 &&
+                        U32(created, 71) == (scenario == "ticket-solo" ? 0 : 1) && U32(created, 75) == (scenario == "ticket-solo" ? 0 : 2),
                         "CMD12名册的设置与最终类型均为原请求值，不能在芮兹菜单前清成普通队伍");
                     foreach (var peer in peers.Skip(1))
                     {
@@ -160,7 +305,7 @@ internal static class EvildomWarTcpTests
                         All();
                         peer.Send(11, Build(writer => { writer.Write(leader.Id); writer.Write((byte)0); writer.Write(0u); }));
                         That(All(peer).Take(peers.IndexOf(peer) + 1).All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 9 } &&
-                            U16(packet.Body, 2) == 9999 && packet.Body[^2] == partyKind)),
+                            U16(packet.Body, 2) == 9999 && PanelKind(packet.Body, peers.IndexOf(peer) + 1, partyKind))),
                             "所有队员加入时最终安装同一Party类型，不能把魔界队伍覆盖为0");
                     }
                     if (scenario == "hard")
@@ -168,14 +313,19 @@ internal static class EvildomWarTcpTests
                         leader.Send(121, [1]);
                         leader.Expect(1, 121, [1]);
                         That(All().All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 9 } &&
-                            packet.Body[9] == 2 && packet.Body[^2] == 5 && packet.Body[^8] == 1)),
+                            packet.Body[9] == 2 && PanelKind(packet.Body, count, 5) && packet.Body[^(12 * count + 12)] == 1)),
                             "委任后的成员增量保持魔界类型5及新队长，开始菜单资格随真实队长转移");
                         peers[1].Send(121, [0]);
                         peers[1].Expect(1, 121, [1]);
                         That(All(peers[1]).All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 9 } &&
-                            packet.Body[9] == 2 && packet.Body[^2] == 5 && packet.Body[^8] == 0)),
+                            packet.Body[9] == 2 && PanelKind(packet.Body, count, 5) && packet.Body[^(12 * count + 12)] == 0)),
                             "重新委任原队长不清除魔界类型，继续使用同一模式开战");
                     }
+                }
+                if (scenario == "panel")
+                {
+                    await CheckPanelAsync(fixture, peers, source.GmWebPort);
+                    continue;
                 }
                 if (scenario == "ticket-solo")
                 {
@@ -261,6 +411,14 @@ internal static class EvildomWarTcpTests
                     fixture.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=5428", peer.Id)
                         is [[long day, long week]] && day == (unlimited ? quotaBefore : entries + quotaBefore) && week == (unlimited ? quotaBefore * 2 : entries + quotaBefore * 2);
                 That(peers.All(HasBattleCharge), "每场每人扣30疲劳；不限次时保持原5428日周及冒险团额度，正常模式计次");
+                That(entered.All(rows => rows.Any(packet => packet is { Kind: 0, Opcode: 9 } && packet.Body[9] == 2 &&
+                    PanelKind(packet.Body, count, 5) && Enumerable.Range(0, count).All(i =>
+                    {
+                        int at = packet.Body.Length - (count - i) * 12;
+                        return U16(packet.Body, at) == 30 * entries && U16(packet.Body, at + 2) == 156 &&
+                            U32(packet.Body, at + 4) == (unlimited ? 1 : 0) &&
+                            U32(packet.Body, at + 8) == (unlimited ? 2 : scenario == "ticket-solo" ? 0 : 1);
+                    }))), "首次入场后全队action2逐槽复核真实疲劳、日周剩余: " + scenario);
                 leader.Send(16, selection);
                 All();
                 foreach (var peer in peers) { peer.Send(37, new byte[8]); All(peer); }
@@ -268,6 +426,43 @@ internal static class EvildomWarTcpTests
                     foreach (var peer in peers) GuildTrainingEntryTcpTests.CheckCoins(fixture, peer.Id, 19);
                 That(fixture.Snapshot() != assets && peers.All(HasBattleCharge),
                     "重复16和加载不再次收费，不按房间扣魔界大战疲劳");
+                if (scenario == "hard-duo")
+                {
+                    // 真实双人付款后回等待区。只让第二人重连期限过期，保留原支付回执和队长未结束的战役。
+                    leader.Send(72, [1, 2]);
+                    That(All().All(group => group.Any(p => p.Opcode == 24)), "两人已付费回城");
+                    var mate = peers[1];
+                    fixture.Sql("UPDATE character_evildom_war_seats SET reconnect_until=1 WHERE character_id=$p0", mate.Id);
+                    leader.Send(1652);
+                    // 退票从另一条连接的日界循环唤醒，不能拿队长自己的屏障当作两端已下发。
+                    var rejected = peers.Select(client =>
+                    {
+                        var frames = new List<WirePacket>();
+                        while (frames.Count < 8 && (!frames.Any(p => p.Opcode == 9) ||
+                            client == leader && !frames.Any(p => p.Opcode == 1652)))
+                        {
+                            var p = client.Read();
+                            That(p is { Kind: 0, Opcode: 36 or 550 or 1709 or 9 } or { Kind: 1, Opcode: 1652 }, "过期退款无额外业务帧");
+                            frames.Add(p);
+                        }
+                        frames.AddRange(Drain(client));
+                        return frames.ToArray();
+                    }).ToArray();
+                    That(rejected[0].Any(p => p is { Kind: 1, Opcode: 1652, Body: [0,0,0] }) &&
+                        rejected[0].All(p => p.Opcode is not (36 or 550)) && HasBattleCharge(leader), "队长仍在战役，拒绝重开且不退队长费用");
+                    foreach (var group in rejected)
+                    {
+                        var tail = group.Last(p => p.Opcode == 9).Body;
+                        That(tail[9] == 2 && PanelKind(tail, 2, 5) && U16(tail, tail.Length - 24) == 30 &&
+                            U16(tail, tail.Length - 12) == 0 && U32(tail, tail.Length - 8) == 1 && U32(tail, tail.Length - 4) == 2,
+                            "拒绝重开不吞已退费成员的最终头像");
+                    }
+                    Bytes(rejected[1].Single(p => p.Opcode == 36).Body, [0,0,156,0,0,0,0,0,0,0], "退回同日30点疲劳");
+                    Bytes(rejected[1].Single(p => p.Opcode == 550).Body, [52,21,0,0,1,2], "席位退款恢复5428");
+                    That(fixture.Query("SELECT used,remaining FROM character_fatigue WHERE character_id=$p0", mate.Id) is [[0L,156L]] &&
+                        fixture.Query("SELECT daily_used,weekly_used FROM character_dungeon_incount WHERE character_id=$p0 AND dungeon=5428", mate.Id) is [[0L,0L]] &&
+                        fixture.Query("SELECT state FROM character_evildom_war_seats WHERE character_id=$p0", mate.Id) is [[3L]], "退款已落库且对应真实支付席位");
+                }
                 WirePacket[][] RetreatAndReenter(int stage)
                 {
                     string checkpointSql = "SELECT battle_id,deadline,checkpoint_json FROM evildom_war_battles WHERE battle_id=" +
@@ -342,7 +537,8 @@ internal static class EvildomWarTcpTests
                         if (peers.Count > 1)
                         {
                             var roster = entered[0].Last(packet => packet is { Kind: 0, Opcode: 9 }).Body;
-                            int countAt = roster.Length - 11 - peers.Count * 8;
+                            That(PanelKind(roster, peers.Count, 5), "魔界名册带完整扩展");
+                            int countAt = roster.Length - 11 - peers.Count * 8 - (4 + 12 * peers.Count);
                             That(roster[countAt] == peers.Count, "成员同步回归从真实PARTY_INFO尾部读取槽位，不以连接数组下标替代");
                             for (int member = 0; member < peers.Count; member++)
                             {
@@ -698,6 +894,9 @@ internal static class EvildomWarTcpTests
                         leader.Send(72, [1, 2]);
                         var returned = All();
                         TraceRetreat("leader-return", returned);
+                        That(returned.All(rows => rows.Any(p => p is { Kind: 0, Opcode: 9 } && p.Body[9] == 2 &&
+                            PanelKind(p.Body, peers.Count, 5) && U16(p.Body, p.Body.Length - 12) == entries * 30)),
+                            "魔界回城重发action2且疲劳与已付战役一致");
                         That(returned.All(rows => rows.Any(packet => packet is { Kind: 1, Opcode: 72, Body: [1, 1, 2] }) &&
                             rows.Any(packet => packet is { Kind: 0, Opcode: 24 }) &&
                             Array.FindIndex(rows, packet => packet is { Kind: 1, Opcode: 72 }) <
@@ -841,7 +1040,7 @@ internal static class EvildomWarTcpTests
                         (count == 0 ? packet.Body.Length == 4 : U16(packet.Body, 4) == party),
                         "魔界寻找队伍过滤引导，普通困难仍列出，页数随过滤结果计算");
                     // Directory头4B；固定14B标题的完整info块中KindArgument位于42（action0另有1B标记）。
-                    if (count != 0) That(packet.Body.Length >= 44 && U16(packet.Body, 42) == mode,
+                    if (count != 0) That(packet.Body.Length >= 44 && U16(packet.Body, 42) == mode && packet.Body[^1] == 0,
                         "目录订阅刷新对应本次切换的普通或困难模式");
                     return;
                 }

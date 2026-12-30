@@ -13,7 +13,8 @@ internal sealed record DungeonSupportScene(DfoServer.Game.Dungeons.FormalDungeon
 internal sealed record PartyRosterPublication(PartyMember[] Members, byte[] Endpoints);
 
 internal sealed class GameConnectionContext(ConnectionContext connection, AccountOwners.Lease owner, GameSession session, GameConnectionSender sender,
-    IGameConnectionActivity? activity = null, ChannelIdentity channel = default)
+    IGameConnectionActivity? activity = null, ChannelIdentity channel = default,
+    DfoServer.Infrastructure.ServerLog? log = null, TimeProvider? time = null)
 {
     internal MarriageAppearance? MarriageAppearance { get; init; }
     internal Func<ushort, ushort, bool>? SharesTownScene { get; set; }
@@ -29,12 +30,16 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal PartyCardScene? PartyCardScene { get; set; }
     // 同一成员名册的快照共享 Members，换队长只推进 Revision。收尾端点写出后才记录。
     internal volatile PartyRosterPublication? WrittenPartyRoster;
+    internal Func<PartySnapshot, bool>? PartyPublished { get; set; }
     internal DfoServer.Network.Projection.FiendwarCounterRoom? FiendwarCounterRoom { get; set; }
     internal DfoServer.Game.Dungeons.FiendwarKeyLeaseMessage? FiendwarWrittenOffer { get; set; }
     internal DfoServer.Network.Projection.AntonNativeRoom? AntonNativeRoom { get; set; }
     // 写帧回调与入站分派可在不同线程执行，整份场景身份通过单个引用发布。
     internal volatile DungeonSupportScene? SupportPartyScene;
     internal uint SupportCommandSequence { get; set; }
+    internal DfoServer.Network.Projection.WeeklyReplyQueue? WeeklyReplies { get; private set; }
+    internal void DeferWeekly(DfoServer.Network.Projection.WeeklyReply reply) =>
+        (WeeklyReplies ??= new(log, time)).Enqueue(this, reply);
     internal Func<Task>? AfterDispatch { get; set; }
     internal (long Epoch, int Version)? EpicCollectionDisplay { get; set; }
     internal (long Epoch, string Nonce, long RequestedAt)? EpicCollectionSubscription { get; set; }
