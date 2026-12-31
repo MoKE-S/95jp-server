@@ -12,7 +12,7 @@ internal static class SocialTcpTests
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         AccountFriendGroupTests.RunCore();
-        SocialTests.RunPresenceOwnership();
+        SocialTests.RunPresenceOwnership(new(resources.Archive));
         int before = Count;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "social"), resources: resources);
         await fixture.StartAsync();
@@ -182,7 +182,8 @@ internal static class SocialTcpTests
                 }
                 beta.Expect(1, 7, [1]); beta.Expect(0, 2);
                 Refresh(alpha, 1, accountOnline: false, characterOnline: false, accountAdventure: "TeamB",
-                    presence: slot == 1 ? "SocialB" : null, actorLeave: departingActor);
+                    // 第一轮刚收到同屏退场的6，不能再删一次；第二轮是纯异区好友。
+                    presence: slot == 1 ? "SocialB" : null, actorLeave: slot == 1 ? null : departingActor);
                 if (slot == 1)
                 {
                     long observed = fixture.UtcNow.ToUnixTimeSeconds() - 7200;
@@ -698,7 +699,7 @@ internal static class SocialTcpTests
             PartyUdpRelayTests.Report(peer, udp);
             var endpoints = observer.Expect(0, 11).Body;
             That(endpoints[0] == 1 && U16(endpoints, 1) == friend, "好友首次上报后向异区观察者发布本人 UDP 端点");
-            observer.Expect(0, 2);
+            observer.Barrier(); // 同一选角只更新端点，不替换已安装Actor。
         }
         Refresh(observer, 1, accountOnline: false, characterOnline: false, presence: "CrossPeer", accountAdventure: "CrossTeam",
             actorLeave: friend);
@@ -709,7 +710,7 @@ internal static class SocialTcpTests
         observer.Expect(0, 273); observer.Expect(0, 274);
         That(observer.Expect(0, 1376).Body[0] == 1, "换线只刷新变化账号，保留另一个冒险团好友");
         observer.Expect(0, 1377);
-        observer.ExpectOtherPlayerActor(friend, otherChannel);
+        observer.Barrier(); // 跨频道仍显示好友在线，但不安装本频道交互Actor。
         fixture.Sql("DELETE FROM account_social_links WHERE owner_account='crossfriendwatch'");
     }
 

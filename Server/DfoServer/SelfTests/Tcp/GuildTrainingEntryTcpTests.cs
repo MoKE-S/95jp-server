@@ -76,7 +76,7 @@ internal static class GuildTrainingEntryTcpTests
                 string table = imperial ? "account_imperial_arena_runs" : "account_tag_evildom_runs";
                 fixture.Sql("CREATE TRIGGER reject_training_entry BEFORE INSERT ON " + table +
                     " BEGIN SELECT RAISE(ABORT,'training entry rollback'); END");
-                SendSelection(); peer.Closed();
+                SendSelection(); FormalDungeonTcpTests.ExpectEntryRefusal(peer);
                 That(EntryState(fixture) == before && fixture.Query("SELECT count(*) FROM " + table) is [[0L]],
                     "专用准入末段SQL失败，训练费、版本、尝试号及资格全部回滚");
                 CheckCoins(fixture, primary, 20);

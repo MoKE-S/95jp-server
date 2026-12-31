@@ -38,7 +38,7 @@ internal sealed class SocialHandler(ISocialStore store, SocialService service, O
             if (packet.Body.Length != 0) throw new InvalidDataException("好友刷新请求必须为空");
             var groups = store.AccountGroups(actor);
             await context.Notify(NotiPacketType.ACCOUNT_FRIEND_GROUP_INFO, SocialPackets.AccountGroups(groups), "account_friend_groups", actor.IsCurrent);
-            service.Refresh(actor.Owner.Account);
+            context.AfterCommand(() => { if (actor.IsCurrent()) service.Refresh(actor.Owner.Account); });
             return CommandResult.Handled;
         }
         if (opcode == CmdPacketType.UPDATE_BLACK_USER_MEMO_INFO)
@@ -100,11 +100,18 @@ internal sealed class SocialHandler(ISocialStore store, SocialService service, O
             if (opcode == CmdPacketType.ACCOUNT_FRIEND_DELETE)
             {
                 await context.Notify(NotiPacketType.ACCOUNT_FRIEND_DELETE, SocialPackets.Name(request.Name), "account_friend_deleted", actor.IsCurrent);
-                if (result.Person is { } target && online.Find(target.Account) is { } peer && peer.CaptureSocialActor() is { } other)
-                    other.Session.SocialAccountDeleted?.Invoke(context.Session.ReadAdventureName(), other.IsCurrent);
+                string adventure = context.Session.ReadAdventureName();
+                context.AfterCommand(() =>
+                {
+                    if (result.Person is { } target && online.Find(target.Account)?.CaptureSocialActor() is { } other)
+                        other.Session.SocialAccountDeleted?.Invoke(adventure, other.IsCurrent);
+                });
             }
-            service.Refresh(actor.Owner.Account);
-            if (!friend && !block && result.Person is { } p) service.Refresh(p.Account);
+            context.AfterCommand(() =>
+            {
+                service.Refresh(actor.Owner.Account);
+                if (!friend && !block && result.Person is { } p) service.Refresh(p.Account);
+            });
         }
         return CommandResult.Handled;
     }

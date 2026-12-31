@@ -18,9 +18,10 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
 {
     internal MarriageAppearance? MarriageAppearance { get; init; }
     internal Func<ushort, ushort, bool>? SharesTownScene { get; set; }
-    // 由写泵记下本选角实际发布的好友 Actor。
-    internal long FriendActorEpoch { get; set; }
-    internal Dictionary<ushort, ChannelIdentity> WrittenFriendActors { get; } = [];
+    DfoServer.Network.Projection.ExternalActorProjection? externalActors;
+    internal DfoServer.Network.Projection.ExternalActorProjection ExternalActors =>
+        LazyInitializer.EnsureInitialized(ref externalActors, () => new(this));
+    internal DfoServer.Network.Projection.GuildActorDirectory? GuildActors { get; set; }
     // 仅记录本连接已写出的任务期段；账号任务状态仍由原Session和仓储持有。
     internal (long Epoch, long Period)? BattlePassMissionDisplay { get; set; }
     // 只保存实际发布的活动周期；进度和领奖资格由账号账本读取。
@@ -40,7 +41,25 @@ internal sealed class GameConnectionContext(ConnectionContext connection, Accoun
     internal DfoServer.Network.Projection.WeeklyReplyQueue? WeeklyReplies { get; private set; }
     internal void DeferWeekly(DfoServer.Network.Projection.WeeklyReply reply) =>
         (WeeklyReplies ??= new(log, time)).Enqueue(this, reply);
+    // 一次分派的一笔已提交事实，不受发起者 ACK 或租约后续失效影响。
+    internal Action? CommittedPublication { get; set; }
+    internal void LogSocialDisplayError(ushort character, long epoch, Exception error) =>
+        log?.Write("social_display_refresh_failed", new { Connection = Id, Character = character, Epoch = epoch,
+            Reason = error.GetType().Name, Retry = "next-directory-update" });
+    internal void LogPublicationError(Exception error) => log?.Write("guild_committed_publication_failed",
+        new { Connection = Id, Error = error.ToString() });
+
     internal Func<Task>? AfterDispatch { get; set; }
+    // 名册和关系广播只能在原请求的共享门、连接命令门均释放后进行。
+    internal void AfterCommand(Action action)
+    {
+        var previous = AfterDispatch;
+        AfterDispatch = async () =>
+        {
+            if (previous is not null) await previous();
+            action();
+        };
+    }
     internal (long Epoch, int Version)? EpicCollectionDisplay { get; set; }
     internal (long Epoch, string Nonce, long RequestedAt)? EpicCollectionSubscription { get; set; }
     internal (long Epoch, int Version, string Nonce)? EpicCollectionGalleryDisplay { get; set; }

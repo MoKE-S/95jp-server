@@ -170,7 +170,7 @@ internal static class ServerRuntime
         var social = new Game.Social.SocialService(repository, online);
         var socialProjection = new SocialProjection(social, repository);
         var trades = new Game.Trade.TradeRegistry();
-        var tradeHandler = new TradeHandler(trades, online, itemResources.Items, itemResources.GoldLimits, log);
+        var tradeHandler = new TradeHandler(trades, online, itemResources.Items, itemResources.GoldLimits, log, clock);
         var pvpRatingCatalog = new GameWorld.Pvp.PvpRatingCatalog(pvf);
         var pvpRatingCalculator = new Game.Pvp.PvpRatingCalculator(pvpRatingCatalog);
         var pvpRatings = new Game.Pvp.PvpRatingSettlement(repository, pvpRatingCalculator);

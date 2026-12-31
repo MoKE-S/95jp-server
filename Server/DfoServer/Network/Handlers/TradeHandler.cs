@@ -13,7 +13,7 @@ using DfoServer.Network.Protocol;
 
 namespace DfoServer.Network.Handlers;
 
-internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory online, ItemCatalog items, GoldLimitCatalog goldLimits, ServerLog log)
+internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory online, ItemCatalog items, GoldLimitCatalog goldLimits, ServerLog log, TimeProvider? clock = null)
     : IGameCommandModule
 {
     public void Register(GameCommandRegistry commands) =>
@@ -21,8 +21,9 @@ internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory 
 
     async Task<CommandResult> StateAsync(GameConnectionContext context, Packet request)
     {
-        var captured = context.Session.CapturePlayerTrade();
-        if (request.Body.Length != 1 || captured is null || trades.Find(captured.Value.Participant) is not { Accepted: true } view)
+        bool cancel = request.Body is [not (1 or 5)];
+        var captured = context.Session.CapturePlayerTrade(requireEligible: !cancel);
+        if (request.Body.Length != 1 || captured is null || trades.Find(captured.Value.Participant) is not { } view || !view.Accepted && !cancel)
         {
             await context.Reply(CmdPacketType.SET_ITEMTRADE_STATE, [0, 1, 0], "trade_state_rejected");
             return CommandResult.Handled;
@@ -142,8 +143,8 @@ internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory 
 
     void CancelBoth(TradeTicket ticket)
     {
-        CancelOne(ticket.First, ticket.FirstOffer);
-        CancelOne(ticket.Second, ticket.SecondOffer);
+        CancelOne(ticket, ticket.First, ticket.FirstOffer);
+        CancelOne(ticket, ticket.Second, ticket.SecondOffer);
     }
 
     void CancelFrozen(TradeTicket ticket)
@@ -156,14 +157,15 @@ internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory 
         if (trades.Cancel(view.First, view.Id) is { } ticket) CancelBoth(ticket);
     }
 
-    void CancelOne(TradeParticipant participant, TradeOffer offer)
+    void CancelOne(TradeTicket ticket, TradeParticipant participant, TradeOffer offer)
     {
         var target = online.FindConnectionByCharacterId(participant.CharacterId);
         var capture = target?.Session.CapturePlayerTrade(requireEligible: false);
         if (target?.GuardedProbe is not { } post || capture is null || capture.Value.Participant != participant) return;
-        var guard = target.Session.GuardPlayerTrade(participant);
-        post((ushort)NotiPacketType.CANCEL_ITEMTRADE, TradePackets.Close(), "trade_cancel", guard);
-        bool SnapshotCurrent() => guard() && ReferenceEquals(target.Session.Selected, capture.Value.Character);
+        var participantCurrent = target.Session.GuardPlayerTrade(participant);
+        bool Current() => participantCurrent() && trades.CanClose(participant, ticket);
+        post((ushort)NotiPacketType.CANCEL_ITEMTRADE, TradePackets.Close(), "trade_cancel", Current);
+        bool SnapshotCurrent() => Current() && ReferenceEquals(target.Session.Selected, capture.Value.Character);
         var slots = offer.Items.Select(line => line.Item.Position).ToList();
         if (offer.Gold > 0) slots.Add(new(InventoryListType.Main, 0));
         foreach (var group in slots.Distinct().GroupBy(slot => slot.List))
@@ -246,39 +248,67 @@ internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory 
     {
         if ((expected ?? trades.Find(participant)) is not { } view || trades.Cancel(participant, view.Id) is not { } ticket) return;
         var peer = view.Other(participant);
-        CancelOne(peer, peer == ticket.First ? ticket.FirstOffer : ticket.SecondOffer);
+        CancelOne(ticket, peer, peer == ticket.First ? ticket.FirstOffer : ticket.SecondOffer);
     }
+
+    // 交易控制帧绑定在线身份与双方原连接，而非可过期的回归勇士展示。
+    bool Connected(GameConnectionContext context, ChatProbeConnection target, PublicCharacterSnapshot identity) =>
+        identity.Online() && identity.Channel == context.Channel && !context.Stop.IsCancellationRequested &&
+        ReferenceEquals(online.Find(context.Owner.Account), context.Session) &&
+        ReferenceEquals(online.FindConnection(context.Id)?.Session, context.Session) &&
+        ReferenceEquals(online.FindConnection(target.ConnectionId), target);
 
     public async Task<bool> TryInviteAsync(GameConnectionContext context, Packet request)
     {
         var body = request.Body;
         if (body.Length != 11 || body[2] != 1) return false;
-        var source = context.Session.CapturePlayerTrade();
         ushort targetId = BinaryPrimitives.ReadUInt16LittleEndian(body);
         uint token = BinaryPrimitives.ReadUInt32LittleEndian(body.AsSpan(3));
         var target = online.FindConnectionByCharacterId(targetId);
-        var identity = online.PublicCharacter(targetId);
-        var recipient = target?.Session.CapturePlayerTrade();
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (context.BlocksTownActions || target?.ExpertJob?.BlocksActions() == true || source is null || recipient is null || identity is null ||
-            identity.Channel != context.Channel || target?.GuardedProbe is null ||
-            !trades.Invite(source.Value.Participant, recipient.Value.Participant, token, now, out var tradeId))
+        var identity = target?.Session.PublicCharacter(targetId);
+        if (target?.GuardedProbe is null || identity is null || identity.Channel != context.Channel)
+            return await Reject(ClientPeerRequestError.TargetOffline, identity is null ? "offline" :
+                identity.Channel != context.Channel ? "channel-mismatch" : "transport-missing");
+        if (context.Session.Selected?.Id == targetId || context.BlocksTownActions || context.Session.CapturePlayerTrade() is not { } source)
+            return await Reject(ClientPeerRequestError.TargetUnavailable, "source-ineligible");
+        if (target.ExpertJob?.BlocksActions() == true || target.Session.Strongway2019BlocksTownActions ||
+            target.Session.CapturePlayerTrade() is not { } recipient || recipient.Character.Id != targetId)
+            return !Connected(context, target, identity) ? await Reject(ClientPeerRequestError.TargetOffline, "target-changed") :
+                await Reject(ClientPeerRequestError.TargetUnavailable, "target-ineligible");
+        var time = clock ?? TimeProvider.System;
+        long now = time.GetUtcNow().ToUnixTimeSeconds();
+        var from = context.Session.GuardPlayerTrade(source.Participant);
+        var to = target.Session.GuardPlayerTrade(recipient.Participant);
+        void TimedOut(TradeTicket ticket)
         {
-            await context.Reply(CmdPacketType.REQUEST_PEER, PartyPackets.Failure(3), "trade_invite_rejected");
-            return true;
+            context.Sender.Post(0, (ushort)NotiPacketType.CANCEL_ITEMTRADE, TradePackets.Close(), "trade_timeout",
+                () => from() && trades.CanClose(ticket.First, ticket));
+            target.GuardedProbe((ushort)NotiPacketType.CANCEL_ITEMTRADE, TradePackets.Close(), "trade_timeout",
+                () => to() && trades.CanClose(ticket.Second, ticket));
         }
-        var active = trades.Find(recipient.Value.Participant);
-        bool Guard() => active is { } current && current.Id == tradeId && current.IsCurrent() &&
-            identity.IsCurrent() && target.Session.GuardPlayerTrade(recipient.Value.Participant)();
-        if (!target.GuardedProbe((ushort)NotiPacketType.REQUEST_PEER,
-            TradePackets.Invite(source.Value.Character.Id, token, checked((uint)now)), "trade_invite", Guard))
+        if (!trades.Invite(source.Participant, recipient.Participant, token, time, out var tradeId, TimedOut))
+            return await Reject(ClientPeerRequestError.TargetBusy, "trade-or-invitation-active");
+        var active = trades.Find(recipient.Participant);
+        bool Guard() => active is { } current && current.Id == tradeId && current.IsCurrent() && from() && to() &&
+            Connected(context, target, identity);
+        if (!Guard() || !target.GuardedProbe((ushort)NotiPacketType.REQUEST_PEER,
+            TradePackets.Invite(source.Character.Id, token, checked((uint)now)), "trade_invite", Guard))
         {
-            trades.Cancel(source.Value.Participant, tradeId);
-            await context.Reply(CmdPacketType.REQUEST_PEER, PartyPackets.Failure(3), "trade_invite_unreachable");
-            return true;
+            trades.Cancel(source.Participant, tradeId);
+            if (!Connected(context, target, identity))
+                return await Reject(ClientPeerRequestError.TargetOffline, "target-changed");
+            return await Reject(ClientPeerRequestError.TargetUnavailable, "scene-changed-or-not-deliverable");
         }
-        await context.Reply(CmdPacketType.REQUEST_PEER, [1], "trade_invite_ack");
+        await context.Reply(CmdPacketType.REQUEST_PEER, [1], "trade_invite_ack", from);
         return true;
+
+        async Task<bool> Reject(ClientPeerRequestError error, string reason)
+        {
+            var failure = ClientFailurePackets.Create(error, mode: 1);
+            log.Write("trade_invite_rejected", new { Connection = context.Id, Target = targetId, Reason = reason, Error = (ushort)error, Mode = 1 });
+            await context.Reply(failure.Opcode, failure.Body, "trade_invite_rejected");
+            return true;
+        }
     }
 
     public async Task<bool> TryRespondAsync(GameConnectionContext context, Packet request)
@@ -286,7 +316,7 @@ internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory 
         var body = request.Body;
         if ((body.Length != 7 && (body.Length != 9 || BinaryPrimitives.ReadUInt16LittleEndian(body.AsSpan(7)) != 0x85)) ||
             body[2] != 1) return false;
-        var source = context.Session.CapturePlayerTrade();
+        var source = context.Session.CapturePlayerTrade(requireEligible: false);
         if (source is null || trades.Find(source.Value.Participant) is not { Accepted: false } view ||
             view.Second != source.Value.Participant || BinaryPrimitives.ReadUInt16LittleEndian(body) != view.First.CharacterId)
             return false;
@@ -296,17 +326,23 @@ internal sealed class TradeHandler(TradeRegistry trades, OnlineSessionDirectory 
             return true;
         }
         var target = online.FindConnectionByCharacterId(view.First.CharacterId);
-        var identity = online.PublicCharacter(view.First.CharacterId);
-        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (context.BlocksTownActions || target?.ExpertJob?.BlocksActions() == true || target?.GuardedProbe is null || identity is null || identity.Channel != context.Channel ||
-            !trades.Accept(view.Second, view.First, now, out var token, out var tradeId))
+        var identity = target?.Session.PublicCharacter(view.First.CharacterId);
+        long now = (clock ?? TimeProvider.System).GetUtcNow().ToUnixTimeSeconds();
+        if (context.BlocksTownActions || context.Session.CapturePlayerTrade()?.Participant != view.Second ||
+            target?.ExpertJob?.BlocksActions() == true || target?.GuardedProbe is null || identity is null || !Connected(context, target, identity) ||
+            target.Session.CapturePlayerTrade()?.Participant != view.First || target.Session.Strongway2019BlocksTownActions ||
+            !trades.Accept(view.Second, view.First, clock ?? TimeProvider.System, out var token, out var tradeId, view.Id))
         {
             CancelView(view);
-            await context.Reply(CmdPacketType.RESPONSE_PEER, PartyPackets.Failure(3, 1), "trade_response_rejected");
+            var failure = ClientFailurePackets.Create(target is null || identity is null || !Connected(context, target, identity)
+                ? ClientPeerResponseError.TargetOffline : ClientPeerResponseError.TargetUnavailable, mode: 1);
+            await context.Reply(failure.Opcode, failure.Body, "trade_response_rejected");
             return true;
         }
-        bool Guard() => view.IsCurrent() && identity.IsCurrent() && target.Session.GuardPlayerTrade(view.First)();
-        if (!target.GuardedProbe((ushort)NotiPacketType.RESPONSE_PEER,
+        var inviter = target.Session.GuardPlayerTrade(view.First);
+        var invitee = context.Session.GuardPlayerTrade(view.Second);
+        bool Guard() => tradeId == view.Id && view.IsCurrent() && inviter() && invitee() && Connected(context, target, identity);
+        if (!Guard() || !target.GuardedProbe((ushort)NotiPacketType.RESPONSE_PEER,
             TradePackets.Accepted(source.Value.Character.Id, token, checked((uint)now)), "trade_accepted", Guard))
         {
             CancelView(view);

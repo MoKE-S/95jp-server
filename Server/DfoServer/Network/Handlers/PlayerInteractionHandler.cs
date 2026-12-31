@@ -87,7 +87,12 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
         context.PartyRelay?.Observe(context.Session, context.Peer, endpoint.Port, endpoint.Nat);
         log.Write("party_endpoint", new { Connection = context.Id, endpoint.Nat, endpoint.Port, endpoint.Mtu });
         parties.Publish(parties.EndpointChanged(context.Session));
-        social?.EndpointChanged(context.Session);
+        context.AfterCommand(() =>
+        {
+            if (!ReferenceEquals(context.Session.PartyEndpoint, endpoint)) return;
+            social?.EndpointChanged(context.Session);
+            context.GuildActors?.Update(context);
+        });
         if (arena is not null && context.Session.CurrentPvpArena is not null)
             arena.Publish(arena.EndpointChanged(context.Session));
         return Task.FromResult(CommandResult.Handled);

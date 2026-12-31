@@ -8,13 +8,14 @@ namespace DfoServer.Network.Handlers;
 
 internal sealed partial class DungeonHandler
 {
-    async Task<CommandResult> SelectAntonAsync(GameConnectionContext context, DungeonSelectionRequest selection)
+    async Task<CommandResult> SelectAntonAsync(GameConnectionContext context, Packet request, DungeonSelectionRequest selection)
     {
         var service = context.Session.ChannelEntry?.Type == 50 ? preyRaid : antonRaid;
         var party = context.Session.CurrentParty?.Invoke();
         var scene = party ?? service?.CapturePreySoloScene(context.Session);
         string? reason = "anton-entry-waiting-client-resources";
         PartyDungeonNotice[] selected = [], entered = [];
+        bool failed = false;
         if (service is { Enabled: true } && partyDungeons is not null)
         {
             reason = "anton-entry-party-dispatch-gate-mismatch";
@@ -44,8 +45,9 @@ internal sealed partial class DungeonHandler
                         }
                         else if (replay) entered = selected;
                         else if (selected.Length != 0)
-                            entered = partyDungeons.Enter(context.Session, selection.DungeonIndex, selection.Parameter,
-                                dungeons, rooms, null, null, null, null, preySolo: party is null ? scene : null);
+                            entered = AttemptEntry(context, request, selection, party is not null, () => partyDungeons.Enter(
+                                context.Session, selection.DungeonIndex, selection.Parameter, dungeons, rooms, null, null, null, null,
+                                preySolo: party is null ? scene : null), [], out failed);
                         if (entered.Length == 0 && reason is null)
                             reason = context.Session.LastFormalDungeonRejection ?? "anton-entry-authorization-changed";
                     }
@@ -65,6 +67,7 @@ internal sealed partial class DungeonHandler
             Members = entered.Length, Runs = entered.Select(notice => notice.Scene?.Snapshot.Identity.InstanceId).Distinct().ToArray(),
             RejectReason = reason, MissingMaps = service?.MissingMaps });
         if (entered.Length != 0) await PartyDungeonProjection.PublishAsync(entered);
+        else if (failed) RejectRaidEntryException(context);
         else await context.Reply(CmdPacketType.SELECT_DUNGEON, DungeonPackets.SelectionRejected(), "anton_entry_rejected");
         return CommandResult.Handled;
     }

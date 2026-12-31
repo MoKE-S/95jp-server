@@ -2112,6 +2112,11 @@ internal sealed partial class GameSession
 
     public bool AcceptBossRushReport() => owner.Execute(() => formalDungeon?.BossRush is not null);
 
+    // 仅回滚后的拒入回执使用请求身份。资料快照替换不改变请求，安装 Run、切角或换图则失效。
+    internal bool EntryRejectionCurrent(ushort id, long epoch, SessionPhase phase, DungeonSelectionContext? selection) =>
+        owner.IsCurrent && Ready && SelectionEpoch == epoch && Selected?.Id == id && Phase == phase &&
+        ReferenceEquals(CurrentDungeonSelection, selection) && formalDungeon is null && PartyDungeon is null;
+
     public bool CanPublishFormalDungeonRejection(Character character, long epoch, SessionPhase phase,
         DungeonSelectionContext? selection) => owner.Execute(() =>
     {

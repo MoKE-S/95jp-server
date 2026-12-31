@@ -186,6 +186,7 @@ internal static partial class TagEvildomTcpTests
         {
             recovered.Select(room: false, tagEvildom: [1677, 1678, 1393, 1394]);
             ValidateProjection(recovered.TagEvildomInfo, populated, status, primary.Id, standby, equipment, template.EquipmentSlot);
+            recovered.Barrier(); // 先核验选角尾部的次数帧，非法1663之后仍要求零额外帧。
             recovered.Send(1663, [0]); recovered.Closed();
         }
         await VerifyExpiredEquipmentAsync(fixture, endpoints[46], standby);

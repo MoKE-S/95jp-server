@@ -294,17 +294,24 @@ internal static class ImperialArenaTcpTests
                 That(daily.Count <= expected, "跨日礼盒次数分片不重复且不超出当期名册");
                 continue;
             }
-            That(ServiceDayNotice(packet), $"帝国跨日只容纳全局日切通知，实际{packet.Kind}/{packet.Opcode}");
+            That(ServiceDayNotice(peer, packet), $"帝国跨日只容纳全局日切通知，实际{packet.Kind}/{packet.Opcode}");
         }
         ExpectDay(peer, 1403, [0, 0, 0]);
         ExpectDay(peer, 1400); ExpectDay(peer, 1632); ExpectDay(peer, 1393); ExpectDay(peer, 1394);
-        peer.Barrier(packet => That(ServiceDayNotice(packet), "帝国跨日屏障仅接受实际日切通知"));
+        // 541和帝国五包可能先于整组550到达。按日切协议批量读取至ACK1347，不扩大通用屏障的8帧限额。
+        foreach (var packet in PartyDungeonTcpTests.Drain(peer))
+            That(ServiceDayNotice(peer, packet), $"帝国跨日尾部仅接受日切通知，实际{packet.Kind}/{packet.Opcode}");
     }
 
     // 跨天会先跑完整服务日刷新；婚房用例已按真实运行登记这批全局日切通知，帝国用例沿用同一清单放行，
     // 832/833由LegacyServiceDayAsync刷新深渊日次数；帝国自己的五包仍按原顺序、原包体精确核对。
-    static bool ServiceDayNotice(WirePacket packet)
+    static bool ServiceDayNotice(TcpPeer peer, WirePacket packet)
     {
+        if (packet is { Kind: 0, Opcode: 1545 or 815 or 550 })
+        {
+            peer.ValidateServiceDayNotice(packet);
+            return true;
+        }
         if (packet is { Kind: 0, Opcode: 1304 })
         {
             Bytes(packet.Body, [5, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0],
@@ -312,14 +319,14 @@ internal static class ImperialArenaTcpTests
             return true;
         }
         return packet.Kind == 0 &&
-            packet.Opcode is 2 or 3 or 4 or 6 or 14 or 21 or 22 or 23 or 24 or 36 or 356 or 550 or 574 or 720
+            packet.Opcode is 2 or 3 or 4 or 6 or 14 or 21 or 22 or 23 or 24 or 36 or 356 or 574 or 720
                 or 832 or 833 or 1003 or 1005 or 1011 or 1012 or 1014 or 1015 or 1016 or 1017 or 1018 or 1343 or 1349 or 1379 or 1536 or 1681;
     }
 
     static void ExpectDay(TcpPeer peer, ushort opcode, byte[]? body = null)
     {
         WirePacket packet;
-        do { packet = peer.Read(); } while (ServiceDayNotice(packet));
+        do { packet = peer.Read(); } while (ServiceDayNotice(peer, packet));
         That(packet.Kind == 0 && packet.Opcode == opcode, $"帝国跨日通知顺序，期望(0,{opcode})，实际({packet.Kind},{packet.Opcode})");
         if (body is not null) Bytes(packet.Body, body, $"帝国跨日通知{opcode}包体");
     }

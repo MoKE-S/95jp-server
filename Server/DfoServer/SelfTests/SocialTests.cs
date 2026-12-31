@@ -366,7 +366,7 @@ internal static class SocialTests
         Console.WriteLine($"PASS {Count - before} 社交协议、持久化、屏蔽、原子回滚及迁移断言");
     }
 
-    internal static void RunPresenceOwnership()
+    internal static void RunPresenceOwnership(GameWorld.Events.AdventurerBenefitCatalog? benefits = null)
     {
         string root = Path.Combine(Path.GetTempPath(), "s5a9-social-presence-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -398,8 +398,22 @@ internal static class SocialTests
                 That(repo.ChangeCharacterLink(observer.CaptureSocialActor()!, name, false, false, "", DateTimeOffset.UtcNow).Accepted,
                     "接管回归建立真实单向角色好友");
             var online = new OnlineSessionDirectory(); online.Register(observerOwner, observer); online.Register(oldOwner, old);
+            online.RegisterConnection(401, old, (_, _, _) => { });
+            var replacement = new GameSession(repo, towns, oldOwner);
+            replacement.Select(0);
+            online.Register(oldOwner, replacement);
+            online.RegisterConnection(402, replacement, (_, _, _) => { });
+            That(online.FindConnectionByCharacterId(oldId) is null && online.FindConnectionByCharacterName("PresenceB") is null,
+                "目录已切换而新会话未就绪，不退回仍登记的旧连接");
+            replacement.MarkReady();
+            That(online.FindConnectionByCharacterId(oldId)?.ConnectionId == 402 && online.FindConnectionByCharacterName("PresenceB")?.ConnectionId == 402,
+                "同角色旧连接仍在时只命中已就绪的新会话");
+            online.RemoveConnection(402, replacement); online.RemoveConnection(401, old); online.Register(oldOwner, old);
             var service = new SocialService(repo, online);
             VerifyActorDeparture(repo, online, service, observer, old, observerOwner, oldOwner).GetAwaiter().GetResult();
+            VerifyGuildProjection(repo, towns, observerOwner, oldOwner).GetAwaiter().GetResult();
+            if (benefits is not null)
+                ExternalActorLifecycleTests.RunAsync(repo, towns, observerOwner, oldOwner, benefits).GetAwaiter().GetResult();
             SocialView? delivered = null; observer.SocialNoticeArrived = view => delivered = view;
             online.Remove(oldOwner.Account, old);
             service.PresenceChanged(oldId, oldOwner.Account, departed: true);
@@ -439,6 +453,68 @@ internal static class SocialTests
         finally { TestFiles.DeleteDirectory(root, true); }
     }
 
+    static async Task VerifyGuildProjection(CharacterRepository repo, TownCatalog towns, AccountOwners.Lease owner,
+        AccountOwners.Lease other)
+    {
+        using var stop = new CancellationTokenSource();
+        using var stream = new GameSenderBudgetTests.HeldStream();
+        List<ushort> frames = [];
+        await using var sender = new GameConnectionSender(owner, stream, stop, 0,
+            (_, opcode, _, _, _) => frames.Add(opcode));
+        var online = new OnlineSessionDirectory();
+        var directory = new GuildActorDirectory(online);
+        GameConnectionContext Open(AccountOwners.Lease lease, byte channel)
+        {
+            var session = new GameSession(repo, towns, lease, entry: new(new(1, channel), 0, "test"));
+            session.Select(0); session.MarkReady();
+            session.SetPartyEndpoint(new(0, 0, 0, 32000, 512));
+            online.Register(lease, session);
+            var context = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, stream, stop), lease, session, sender,
+                channel: new(1, channel)) { GuildActors = directory };
+            SetGuild(context, 1);
+            return context;
+        }
+        void SetGuild(GameConnectionContext context, uint guild)
+        {
+            var session = context.Session;
+            That(session.InstallGuildMembership(session.Selected!.Id, new(guild, "Test", 1, 2, "Master", "", 0, 0)) is not null,
+                "安装隔离测试会籍快照");
+            directory.Update(context);
+        }
+        var viewer = Open(owner, 1);
+        var source = Open(other, 1);
+        sender.Post(0, 9999, [], "fixture");
+        await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        directory.Update(viewer, open: true);
+        SetGuild(source, 2);
+        stream.Release.SetResult();
+        await sender.DrainAsync();
+        That(frames.SequenceEqual<ushort>([9999]), "写泵阻塞后转会，旧会籍的Actor、端点及未安装过的离场全部失效");
+        frames.Clear();
+        SetGuild(source, 1);
+        directory.Update(viewer, open: true);
+        await sender.DrainAsync();
+        That(frames.SequenceEqual<ushort>([2, 11]), "同会恢复后只写一次Actor及端点");
+        frames.Clear();
+        source.Session.ReturnToRoster();
+        directory.Update(source);
+        directory.Update(source, closing: true);
+        var remote = Open(other, 2);
+        directory.Update(viewer, open: true);
+        await sender.DrainAsync();
+        That(frames.SequenceEqual<ushort>([6]), "同会回选角与跨频道重登只移除一次，不重装跨频道Actor");
+        frames.Clear();
+        source = Open(other, 1);
+        directory.Update(remote, closing: true);
+        await sender.DrainAsync();
+        That(frames.SequenceEqual<ushort>([2, 11]), "同频道重登自动恢复，旧频道晚到清理不删新身份");
+        frames.Clear();
+        online.Remove(other.Account, source.Session);
+        directory.Update(source, closing: true);
+        await sender.DrainAsync();
+        That(frames.SequenceEqual<ushort>([6]), "最后同会来源下线只移除一次");
+    }
+
     static async Task VerifyActorDeparture(CharacterRepository repository, OnlineSessionDirectory online, SocialService service,
         GameSession session, GameSession source, AccountOwners.Lease owner, AccountOwners.Lease sourceOwner)
     {
@@ -449,7 +525,7 @@ internal static class SocialTests
             (_, opcode, _, _, action) => frames.Add((opcode, action)));
         var context = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, stream, stop), owner, session, sender);
         session.SocialNoticeArrived = view => SocialProjection.Notice(context, view);
-        session.SocialEndpointsArrived = (peers, current) => SocialProjection.Endpoints(context, peers, current);
+        session.SocialEndpointsArrived = (peers, current, replace) => SocialProjection.Endpoints(context, peers, current, replace);
         ushort friend = source.Selected!.Id;
         source.SetPartyEndpoint(new(0, 0, 0, 32100, 512));
 

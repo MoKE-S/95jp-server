@@ -80,8 +80,8 @@ internal sealed class GuildApplicationHandler(GuildApplications applications, Gu
                     if (!result.Success) await FailureAsync(context, request, result.Error, actor);
                     else
                     {
+                        context.CommittedPublication = () => applications.Publish(result);
                         await context.Reply(opcode, GuildApplicationPackets.Applied(result.Guild!), "guild_application", actor.IsCurrent);
-                        applications.Publish(result);
                         await DeliverAccountAsync(context, actor);
                     }
                     break;
@@ -111,8 +111,8 @@ internal sealed class GuildApplicationHandler(GuildApplications applications, Gu
                     if (!result.Success) await FailureAsync(context, request, result.Error, actor);
                     else
                     {
+                        context.CommittedPublication = () => applications.Publish(result);
                         await context.Reply(opcode, [1, .. request.Body], "guild_application_decision", actor.IsCurrent);
-                        applications.Publish(result);
                     }
                     // 原生窗口先乐观移除行，失败时必须从已提交集合恢复，不能丢掉仍有效的申请。
                     await DeliverListAsync(context, actor);
@@ -120,7 +120,7 @@ internal sealed class GuildApplicationHandler(GuildApplications applications, Gu
                 }
             }
         }
-        catch (InvalidDataException)
+        catch (InvalidDataException) when (context.CommittedPublication is null)
         {
             await FailureAsync(context, request, opcode == CmdPacketType.GUILD_JOIN_LIST ? (ushort)36 : (ushort)23, actor);
             if (opcode is CmdPacketType.APPROVE_JOIN_GUILD or CmdPacketType.DENY_JOIN_GUILD)

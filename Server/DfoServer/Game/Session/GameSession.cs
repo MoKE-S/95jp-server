@@ -55,6 +55,8 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
     public AuthenticatedIdentity? Identity { get; } = identity;
     public GameWorld.Channels.ChannelEntry? ChannelEntry { get; } = entry;
     ItemCatalog? SessionItems => items;
+    long guildMembershipEpoch;
+    internal long GuildMembershipEpoch => Volatile.Read(ref guildMembershipEpoch);
     Character? selected;
     public Character? Selected
     {
@@ -64,6 +66,7 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
             if (streetArrival is not null && (selected?.Position.Town != value?.Position.Town || selected?.Position.Area != value?.Position.Area))
                 streetArrival = null;
             InvalidateNativeScenePublication(); InvalidateGuildHallWait(selected, value); TrackHiddenQuestArea(selected, value);
+            if (selected?.Guild?.Id != value?.Guild?.Id) Interlocked.Increment(ref guildMembershipEpoch);
             Volatile.Write(ref selected, value); PublishAntonQuestBindings();
         }
     }
@@ -476,6 +479,7 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
         pendingQuestQuickClear = null;
         AbandonPreyGuideWaiting();
         SelectionEpoch++;
+        SocialIdentity = null;
         Selected = null;
         completed = new HashSet<int>();
         Ready = false;

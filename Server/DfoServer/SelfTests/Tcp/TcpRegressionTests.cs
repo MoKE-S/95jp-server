@@ -454,6 +454,8 @@ internal static class TcpRegressionTests
         ("dungeon-probe", DungeonProbeTcpTests.RunAsync),
         ("experience-bonuses", FormalDungeonTcpTests.RunExperienceBonusesAsync),
         ("hosted-dungeon-eligibility", HostedDungeonEligibilityTcpTests.RunAsync),
+        ("formal-entry-failure", FormalDungeonTcpTests.RunEntryFailureAsync),
+        ("party-entry-failure", PartyDungeonTcpTests.RunEntryFailureAsync),
         ("formal-dungeon", FormalDungeonTcpTests.RunAsync),
         ("dungeon-equipment-moves", FormalDungeonTcpTests.RunEquipmentMovesAsync),
         ("contaminated-timegate", FormalDungeonTcpTests.RunContaminatedTimegateAsync),
@@ -1091,7 +1093,7 @@ internal static class TcpRegressionTests
 
     public static async Task RunAsync(ServerOptions options, string? selection = null)
     {
-        if (selection is "shop" or "adventure-weekly" or "fiendwar-recovery" && Environment.GetEnvironmentVariable(TcpTestFixture.FixtureReopenRoot) is { } reopenRoot)
+        if (selection is "shop" or "adventure-weekly" or "fiendwar-recovery" or "formal-dungeon" && Environment.GetEnvironmentVariable(TcpTestFixture.FixtureReopenRoot) is { } reopenRoot)
         {
             Environment.SetEnvironmentVariable(TcpTestFixture.FixtureReopenRoot, null);
             await TcpTestFixture.RunFixtureReopenAsync(options, reopenRoot, selection);

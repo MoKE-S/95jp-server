@@ -28,16 +28,14 @@ internal sealed class GuildPanelService(IGuildDirectoryStore store, OnlineSessio
     {
         var panel = store.ReadGuildPanel(owner, characterId);
         if (panel is null) return null;
-        // 查询完成后才逐个捕获在线身份，不能持请求者账号锁访问另一个账号。
-        var members = panel.Members.ToDictionary(member => member.Id, member => member with { Region = region });
-        foreach (var identity in online.Snapshot())
+        // 名册只需轻量在线字段，不能在请求者命令门内遍历、锁定其他账号或装载完整资产。
+        return panel with { Members = panel.Members.Select(member =>
         {
-            if (!identity.Ready || !members.TryGetValue(identity.CharacterId, out var member) ||
-                member.Account != identity.Account) continue;
-            var current = online.Find(identity.Account)?.PublicCharacter(member.Id);
-            if (current is null || !current.IsCurrent()) continue;
-            members[member.Id] = member with { Channel = current.Channel.Number, Region = current.Channel.ServerIndex };
-        }
-        return panel with { Members = panel.Members.Select(member => members[member.Id]).ToArray() };
+            var session = online.Find(member.Account);
+            if (session?.IsOnlineMember(member.Id) == true && session.ChannelEntry is { } channel &&
+                ReferenceEquals(online.Find(member.Account), session))
+                return member with { Channel = channel.Identity.Number, Region = channel.Identity.ServerIndex };
+            return member with { Region = region };
+        }).ToArray() };
     }
 }

@@ -382,7 +382,12 @@ internal sealed partial class CharacterRepository
                 transaction.Commit();
             }
         }
-        else transaction.Commit();
+        else
+        {
+            // 强袭前置消耗沿此入口提交；未处于同步入场栈时不记录。
+            Game.Dungeons.DungeonEntryAttempt.BeginCommit();
+            transaction.Commit();
+        }
         RememberInventoryItems(character.Inventory, itemRead);
         return character;
     });

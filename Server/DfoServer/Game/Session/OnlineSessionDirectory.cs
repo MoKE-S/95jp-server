@@ -65,16 +65,17 @@ internal sealed class OnlineSessionDirectory
     public ChatProbeConnection? FindConnection(int connectionId) =>
         connections.TryGetValue(connectionId, out var connection) ? connection : null;
 
-    /// <summary>
-    /// 按角色名定位当前在线连接（GM <c>notice &lt;角色名&gt;</c> 的定向公告）。
-    /// 只比较已选角会话的角色名；角色不在线返回 <c>null</c>，由调用方回 ERR。
-    /// </summary>
+    // 连接摘除晚于账号目录切换。按角色寻址只返回当前就绪者；按连接号诊断仍可查到收尾连接。
+    bool Active(ChatProbeConnection connection, OnlineCharacterSnapshot? identity) => identity is { Ready: true } &&
+        ReferenceEquals(Find(identity.Account), connection.Session) && ReferenceEquals(FindConnection(connection.ConnectionId), connection);
+
     public ChatProbeConnection? FindConnectionByCharacterId(ushort id) =>
-        connections.SnapshotValues().FirstOrDefault(connection => connection.Session.OnlineCharacter()?.CharacterId == id);
+        connections.SnapshotValues().FirstOrDefault(connection => connection.Session.Selected?.Id == id &&
+            connection.Session.OnlineCharacter() is { } identity && identity.CharacterId == id && Active(connection, identity));
 
     public ChatProbeConnection? FindConnectionByCharacterName(string name) =>
-        connections.SnapshotValues().FirstOrDefault(connection =>
-            string.Equals(connection.Session.OnlineCharacter()?.Name, name, StringComparison.OrdinalIgnoreCase));
+        connections.SnapshotValues().FirstOrDefault(connection => connection.Session.OnlineCharacter() is { } identity &&
+            string.Equals(identity.Name, name, StringComparison.OrdinalIgnoreCase) && Active(connection, identity));
 
     /// <summary>
     /// 向所有已进入世界（就绪且有当前角色）的连接入队一帧，返回入队连接数（GM 全服公告）。

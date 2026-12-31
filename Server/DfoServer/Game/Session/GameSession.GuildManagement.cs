@@ -47,23 +47,26 @@ internal sealed partial class GameSession
     {
         try
         {
-            var delivery = owner.Execute(() => Ready && Selected?.Id == characterId &&
+            long epoch = SelectionEpoch;
+            var delivery = owner.Execute(() => Ready && SelectionEpoch == epoch && Selected?.Id == characterId &&
                 (notice.Kind != GuildManagementNoticeKind.Invite || Phase == SessionPhase.Town)
                     ? GuildManagementNoticeArrived : null);
             if (delivery is null) return false;
-            delivery(notice);
+            delivery(notice with { Recipient = (characterId, epoch) });
             return true;
         }
         catch (InvalidOperationException) when (!owner.IsCurrent) { return false; }
     }
 
-    public GuildManagementReceipt? RefreshGuildManagement(IGuildManagementStore store, uint expectedGuild)
+    public GuildManagementReceipt? RefreshGuildManagement(IGuildManagementStore store, uint expectedGuild,
+        (ushort Id, long Epoch)? recipient = null)
     {
         try
         {
             return owner.Execute(() =>
             {
-                if (!Ready || Selected is not { } character) return null;
+                if (!Ready || Selected is not { } character || recipient is { } target &&
+                    (target.Id != character.Id || target.Epoch != SelectionEpoch)) return null;
                 var state = store.ReadGuildManagement(owner, character.Id);
                 // 旧退会或编辑通知不能覆盖后来加入的另一个公会。
                 if (state is not null && state.Guild.Id != expectedGuild) return null;

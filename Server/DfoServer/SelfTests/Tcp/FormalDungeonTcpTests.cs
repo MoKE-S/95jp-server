@@ -45,6 +45,86 @@ internal static partial class FormalDungeonTcpTests
         public override long GetTimestamp() => 0;
     }
 
+    internal sealed class EntryClock : TimeProvider, Network.Handlers.IEntryRejectionObserver
+    {
+        internal Persistence.CharacterRepository? Repository;
+        internal int Replaced;
+        public void Queued(Game.Session.GameSession session)
+        {
+            var before = session.Selected!;
+            var selection = session.CurrentDungeonSelection;
+            var current = session.RefreshGuildManagement(Repository!, before.Guild?.Id ?? 0);
+            That(current is not null && !ReferenceEquals(before, session.Selected) && session.Selected?.Id == before.Id &&
+                ReferenceEquals(selection, session.CurrentDungeonSelection), "真实回滚后已排入16和1709，泵复验前由公会刷新替换同代资料");
+            Interlocked.Increment(ref Replaced);
+        }
+    }
+
+    internal static async Task RunEntryFailureAsync(ServerOptions source, string root, TcpTestResources resources)
+    {
+        using var owner = new DfoServer.Game.Accounts.AccountOwners().Acquire("failure", () => { });
+        foreach (var signal in new Exception[] { new OperationCanceledException(), new OutOfMemoryException(),
+            new DfoServer.Game.Accounts.AccountOwners.Lease.StaleGenerationException(owner), new AggregateException(new OperationCanceledException()) })
+        {
+            bool propagated = false;
+            try { DungeonEntryAttempt.Run(() => throw signal, _ => false, (_, _) => That(false, "不将控制流当普通拒绝"), false); }
+            catch (Exception error) when (ReferenceEquals(error, signal)) { propagated = true; }
+            That(propagated, "控制流原异常向上传播");
+        }
+        bool marked = false;
+        try { DungeonEntryAttempt.Run(() => { DungeonEntryAttempt.BeginCommit(); throw new InvalidDataException(); },
+            _ => false, (_, committing) => marked = committing, false); That(false, "未知提交不能当作未入场"); }
+        catch (InvalidDataException) { That(marked, "已开始提交时记录异常并上抛"); }
+        var clock = new EntryClock();
+        await using var fixture = new TcpTestFixture(source with { DevelopmentDungeonEntryProbe = DungeonEntryProbeMode.Disabled },
+            Path.Combine(root, "solo-entry-failure"), resources: resources, clock: clock);
+        clock.Repository = new(fixture.Database);
+        await fixture.StartAsync();
+        using var peer = Open(fixture);
+        peer.Create("EntryFail"); peer.Select(); EntryTown(peer);
+        peer.Send(31, [31, 0, 0x49, 0x0C]); peer.Expect(1, 31); RefreshedQuests(peer); SelectMap(peer);
+        using var observer = Open(fixture, "tradeprobe");
+        observer.Create("TradeProbe"); observer.Select();
+        observer.Send(10, Build(w => { w.Write(peer.Id); w.Write((byte)1); w.Write(1); w.Write(0); }));
+        observer.Expect(1, 10, [0, 19, 0, 1]);
+        string State() => fixture.Snapshot() + fixture.Snapshot("SELECT * FROM character_dungeon_state ORDER BY character_id") +
+            fixture.Snapshot("SELECT * FROM character_dungeon_fatigue_receipts");
+        string before = State();
+        fixture.Sql("CREATE TRIGGER reject_solo BEFORE UPDATE ON character_dungeon_state BEGIN SELECT RAISE(ABORT,'solo entry rollback'); END");
+        var selection = Selection(); peer.Send(16, selection);
+        CheckEntryFailure(fixture, peer, selection);
+        That(clock.Replaced == 1, "单人拒入只经过一次资料替换屏障");
+        That(before == State(), "单人非530失败不留下入场状态、角色或疲劳差异");
+        fixture.Sql("DROP TRIGGER reject_solo");
+        peer.Send(16, selection); peer.Expect(0, 28); peer.Expect(0, 29);
+    }
+
+    internal static void ExpectEntryRefusal(TcpPeer peer, bool leader = true)
+    {
+        var tips = Build(w =>
+        {
+            foreach (var text in new[] { "地下城入场", "当前副本入场异常，请核对入场条件或稍后重试。" })
+            {
+                byte[] bytes = System.Text.Encoding.UTF8.GetBytes(text); w.Write(bytes.Length); w.Write(bytes);
+            }
+            w.Write((byte)0);
+        });
+        if (leader) peer.Expect(1, 16, [0, 9, 0, 0]);
+        peer.Expect(0, 1709, tips);
+        peer.Send(1278); peer.Expect(1, 1278, [1]);
+    }
+
+    internal static void CheckEntryFailure(TcpTestFixture fixture, TcpPeer leader, byte[] body, TcpPeer? member = null)
+    {
+        ExpectEntryRefusal(leader);
+        if (member is not null) ExpectEntryRefusal(member, leader: false);
+        That(SpinWait.SpinUntil(() => fixture.Events().Any(e => e.GetProperty("Kind").GetString() == "formal_dungeon_entry_exception" &&
+            e.GetProperty("Detail") is var detail && detail.GetProperty("Party").GetBoolean() == (member is not null) &&
+            detail.GetProperty("Dungeon").GetUInt32() == 3 && detail.GetProperty("Body").GetString() == Convert.ToHexString(body) &&
+            !detail.GetProperty("CommitStarted").GetBoolean() && detail.GetProperty("Message").GetString()!.Contains("entry rollback") &&
+            detail.GetProperty("StackTrace").GetString()!.Length > 0), TimeSpan.FromSeconds(5)), "记录完整入场故障与原请求");
+    }
+
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         // 深渊与任务共用入场规划，先核对真实资源及参数合同，再覆盖网络、扣费与实例生命周期。
@@ -558,7 +638,7 @@ internal static partial class FormalDungeonTcpTests
             "已记录死亡格式在选角、城镇或加载等状态均识别接收，不按场景误记未实现");
         That(unimplementedDeaths.Count(row=>row.GetProperty("Body").GetString()=="FACE01")==4,
             "未记录的死亡正文仍不冒充已实现格式，不伪造成功应答");
-        await fixture.StartAsync("actual-restart", isolatedProcess: true);
+        await fixture.StartAsync("actual-restart", isolatedProcess: true, reopenGroup: "formal-dungeon");
         That(DevelopmentGmClient.TryExecute(fixture.Options.GmPort,"infinite-fatigue off",out fatigueMode) &&
             fatigueMode == "OK {\"infiniteFatigue\":false}", "重启后的正常扣点回归重新关闭无限疲劳");
         That(fixture.Snapshot("SELECT level,experience FROM characters") == persisted &&
@@ -598,7 +678,13 @@ internal static partial class FormalDungeonTcpTests
                     SelfTestCatalogs.Quests(resources.Archive).Get(3145), SelfTestCatalogs.QuestRewardParameters(resources.Archive)).Amount;
             peer.Send(34, Convert.FromHexString("2200490CFFFF0100FFFF"));
             byte[] questAck = peer.Expect(1, 34).Body;
-            int[] rewards = [10165055, 10005531, 8050536, 12403, 14403, 16403, 18403];
+            // 本地交付 PVF 的 3145 职业分支已换两件物品。先对照真实 token，再独立校验 ACK、库存和七个持久 UID。
+            var fixedRows = QuestFixedRewardDefinition.Parse(SelfTestCatalogs.Quests(resources.Archive).Get(3145)).ForJob(0);
+            var rewards = fixedRows.Select(row => row.ItemId).ToArray();
+            That(fixedRows.All(row => row.Count == 1) && rewards is
+                [10165055, 10005531, 490703214, 491018817, 14403, 16403, 18403] or
+                [10165055, 10005531, 8050536, 12403, 14403, 16403, 18403], "3145固定七件奖励按已核对的资源版本保序");
+            var rewardUids = new HashSet<long>();
             var rewardSlots = new Dictionary<ushort, int>();
             That(questAck.Length == 143 && questAck[0] == 1 && U16(questAck, 1) == 3145 && questAck[3] == 3 &&
                 U32(questAck, 4) == questExperience && questAck[8] == 0 && questAck[9] == 7,
@@ -608,13 +694,14 @@ internal static partial class FormalDungeonTcpTests
                 int at = 10 + 19 * index;
                 ushort slot = U16(questAck, at);
                 That(rewardSlots.TryAdd(slot, rewards[index]) && U32(questAck, at + 2) == rewards[index] &&
-                    U32(questAck, at + 6) == (index < 3 ? 1u : 999999998u), "七项任务奖励原序/实际槽/礼盒数量或装备特殊品级来源");
+                    U32(questAck, at + 6) == (resources.ItemResources.Items.Get(rewards[index]).Kind == DfoServer.GameWorld.Items.ItemKind.Equipment ? 999999998u : 1u), "七项任务奖励原序/实际槽/礼盒数量或装备特殊品级来源");
                 var row = fixture.Query("""
                     SELECT i.item_uid,i.item_core FROM character_inventory_items i JOIN character_inventory_slots s ON s.item_uid=i.item_uid
                     WHERE s.character_id=$p0 AND s.list_type=0 AND s.slot_index=$p1
                     """, peer.Id, slot).Single();
                 using var core = JsonDocument.Parse((string)row[1]);
-                That(Convert.ToInt64(row[0]) > 0 && core.RootElement.GetProperty("ItemId").GetInt32() == rewards[index] &&
+                That(Convert.ToInt64(row[0]) > 0 && rewardUids.Add(Convert.ToInt64(row[0])) &&
+                    core.RootElement.GetProperty("ItemId").GetInt32() == rewards[index] &&
                     core.RootElement.GetProperty("AmplifyType").GetByte() == questAck[at + 10] &&
                     core.RootElement.GetProperty("AmplifyValue").GetUInt16() == U16(questAck, at + 11) &&
                     core.RootElement.GetProperty("ExpireTime").GetInt32() == U32(questAck, at + 13) &&
@@ -658,7 +745,7 @@ internal static partial class FormalDungeonTcpTests
             peer.Barrier();
             That(fixture.Snapshot() == afterAward && fixture.Snapshot("SELECT item_uid,item_core FROM character_inventory_items ORDER BY item_uid") == awardedAssets,
                 "同连接重复完成仅中立拒绝，不重发incremental物品或重复经验");
-            VerifyCompletedQuestOrdinaryChallenge(fixture, peer, resources);
+            VerifyCompletedQuestOrdinaryChallenge(fixture, peer, resources, rewardUids.ToArray());
             completedOrdinaryState = OrdinaryPersistentState(fixture, peer.Id);
             completedOrdinaryRevision = Convert.ToInt64(fixture.Query("SELECT revision FROM characters WHERE id=$p0", peer.Id)[0][0]);
             var limit = fixture.Query("SELECT gold_carry_limit,level FROM characters WHERE id=$p0", peer.Id).Single();
@@ -1399,16 +1486,12 @@ internal static partial class FormalDungeonTcpTests
             "普通返回后再次挑战实际建立新尝试，没有重新接取或修改主线");
     }
 
-    static void VerifyCompletedQuestOrdinaryChallenge(TcpTestFixture fixture, TcpPeer peer, TcpTestResources resources)
+    static void VerifyCompletedQuestOrdinaryChallenge(TcpTestFixture fixture, TcpPeer peer, TcpTestResources resources, long[] originalRewardUids)
     {
         That(fixture.Query("SELECT quest_id FROM character_completed_quests WHERE character_id=$p0", peer.Id) is [[3145L]] &&
             fixture.Query("SELECT count(*) FROM character_active_main_quests WHERE character_id=$p0", peer.Id) is [[0L]],
             "普通完整TCP挑战复用真实领奖角色，不伪造任务完成或清空活动任务");
-        long[] originalRewardUids = fixture.Query("""
-            SELECT item_uid FROM character_inventory_items WHERE character_id=$p0 AND
-              json_extract(item_core,'$.ItemId') IN (10165055,10005531,8050536,12403,14403,16403,18403) ORDER BY item_uid
-            """, peer.Id).Select(row => Convert.ToInt64(row[0])).ToArray();
-        That(originalRewardUids.Length >= 7, "普通挑战前确有完整七项领奖实例，不能用空查询证明资产保全");
+        That(originalRewardUids.Length == 7, "普通挑战前逐槽实证七个已领取的独立UID");
         string originalRewardQuery = "SELECT item_uid,item_core FROM character_inventory_items WHERE character_id=$p0 AND item_uid IN (" +
             string.Join(",", originalRewardUids) + ") ORDER BY item_uid";
         string questAssets = fixture.Snapshot(originalRewardQuery, peer.Id);
@@ -1704,6 +1787,12 @@ internal static partial class FormalDungeonTcpTests
                 """, peer.Id).Length == 1 ? value / 10 : 0;
             long beforeReceipts = Convert.ToInt64(fixture.Query(
                 "SELECT count(*) FROM character_dungeon_drop_pickups WHERE character_id=$p0 AND receipt_format=1", peer.Id)[0][0]);
+            // 超星空等路线可能首次拾到可登记史诗。只有真实新增图鉴时才逐包验证1030，不能跳过未知帧。
+            ImmutableSortedSet<int> Collection() => fixture.Query(
+                "SELECT item_id FROM account_epic_collection WHERE account=(SELECT account FROM characters WHERE id=$p0)", peer.Id)
+                .Select(row => Convert.ToInt32(row[0])).ToImmutableSortedSet();
+            int epicId = itemId is > 0 and <= int.MaxValue ? resources.ItemResources.EpicCollection?.Resolve((int)itemId) ?? 0 : 0;
+            var priorCollection = epicId == 0 ? null : Collection();
             peer.Send(43, pickup);
             byte[] got;
             try { got = peer.Expect(0, 39).Body; }
@@ -1810,6 +1899,12 @@ internal static partial class FormalDungeonTcpTests
                 That(core.ItemId == itemId && (core.IsStackable ? core.Count >= value : core.Value == value) &&
                     Convert.ToInt64(stored[0]) > 0 && Convert.ToUInt16(stored[2]) == U16(got, 16),
                     "实体实际入库保留模板、数量或种子、真实UID及目的槽；完整Core另由仓储事务回归核对");
+            }
+            if (priorCollection is not null)
+            {
+                var owned = Collection();
+                That(owned.SetEquals(priorCollection.Add(epicId)), "史诗入账只新增该模板对应的图鉴记录");
+                if (!priorCollection.Contains(epicId)) BoosterTcpTests.ExpectCollectionUpdate(peer, resources.ItemResources, owned);
             }
             string beforeDuplicate = fixture.Snapshot();
             peer.Send(43, pickup); peer.Expect(1, 43, [0, 19, 0]); peer.Barrier();

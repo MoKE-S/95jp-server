@@ -913,10 +913,15 @@ internal static class BoosterTcpTests
 
     internal static void ExpectCollectionUpdate(TcpPeer peer, DfoServer.Infrastructure.ItemResources items, Character before, Character after)
     {
-        if (!before.Inventory.EpicCollection.SetEquals(after.Inventory.EpicCollection) &&
-            items.EpicCollection is { } epic)
+        if (!before.Inventory.EpicCollection.SetEquals(after.Inventory.EpicCollection))
+            ExpectCollectionUpdate(peer, items, after.Inventory.EpicCollection);
+    }
+
+    internal static void ExpectCollectionUpdate(TcpPeer peer, DfoServer.Infrastructure.ItemResources items,
+        System.Collections.Immutable.ImmutableSortedSet<int> owned)
+    {
+        if (items.EpicCollection is { } epic)
         {
-            var owned = after.Inventory.EpicCollection;
             if (items.EpicCollectionNativeBox is { } nativeBox)
             {
                 var state = DfoServer.Network.Projection.CollectBoxProjection.BuildNativeState(epic, nativeBox, owned);
