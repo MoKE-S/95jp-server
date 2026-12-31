@@ -1,5 +1,12 @@
 using System.Collections.Immutable;
 using System.Text.Json;
+using System.Net;
+using DfoServer.Network;
+using DfoServer.Network.Protocol;
+using DfoServer.Network.Projection;
+using DfoServer.Network.Builders;
+using DfoServer.Network.Relay;
+using DfoServer.Testing;
 using DfoServer.Game.Accounts;
 using DfoServer.Game.Characters;
 using DfoServer.Game.Dungeons;
@@ -19,6 +26,65 @@ namespace DfoServer;
 
 internal static class LukeRaidRejoinTests
 {
+    // 模拟迁城返回前与入队后各一次换主机，旧 Actor/端点均不得复活。
+    static async Task CheckPublicationAsync(PartyService parties, RaidActor actor, AntonRaidBattle battle, string mode)
+    {
+        var original = parties.Current(actor.Session)!;
+        var host = original.Members.Single(m => m.Slot == original.Leader).Actor.Session;
+        var next = original.Members.Single(m => m.Slot == 1).Actor.Session;
+        await using var relay = mode == "Off" ? null : new PartyUdpRelay(IPAddress.Loopback, IPAddress.Loopback, new int[4], auto: mode == "Auto");
+        relay?.Start();
+        foreach (var m in original.Members)
+        {
+            ushort port = (ushort)(31720 + m.Slot);
+            m.Actor.Session.SetPartyEndpoint(new(5, 1, 2, port, 512));
+            relay?.Observe(m.Actor.Session, IPAddress.Parse("127.0.0." + (m.Slot + 1)), port);
+        }
+        void Sync(PartySnapshot party) => relay?.SetPartyRoster(party.Id, party.Members.Select(m => new UdpRelayParticipant(
+            m.Actor.Session, m.Actor.Character.Id, m.Actor.Session.PartyMembershipVersion, m.IsCurrent, m.Actor.Owner.Account,
+            m.Actor.Epoch)).ToArray(), party.Revision);
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var stream = new GameSenderBudgetTests.HeldStream();
+        var frames = new List<(ushort Opcode, byte[] Body)>();
+        await using var sender = new GameConnectionSender(actor.Owner, stream, stop, 0,
+            (_, opcode, _, body, _) => frames.Add((opcode, body.ToArray())));
+        var context = new GameConnectionContext(new(303, IPAddress.Loopback, stream, stop), actor.Owner, actor.Session, sender) { PartyRelay = relay };
+        PartySnapshot? captured = null;
+        actor.Session.PartyNoticeArrived = notice =>
+        {
+            captured = notice.Party;
+            PartyProjection.Notice(context, notice);
+        };
+        var held = sender.Send(1, 1347, [1], "luke_rejoin_barrier");
+        try
+        {
+            await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            That(parties.TransferLeader(host, 1).Accepted, "迁城间委任完成");
+            var afterTravel = parties.Current(actor.Session)!;
+            Sync(afterTravel);
+            parties.PublishRaidRejoin(new PartySnapshot(original.Id, original.Members, original.Leader, original.Revision), actor, battle);
+            That(captured is null, "同号不同命令门的重返不能借用当前队伍");
+            parties.PublishRaidRejoin(original, actor, battle);
+            That(ReferenceEquals(captured, afterTravel), "迁城返回时重捕原队最新快照");
+            var change = parties.TransferLeader(next, original.Leader);
+            That(change.Accepted, "重返旧名册排队后再次委任");
+            Sync(parties.Current(actor.Session)!);
+            parties.Publish(change.Notices);
+        }
+        finally { stream.Release.TrySetResult(); actor.Session.PartyNoticeArrived = null; }
+        await Task.WhenAll(held, sender.DrainAsync()).WaitAsync(TimeSpan.FromSeconds(3));
+        var current = parties.Current(actor.Session)!;
+        var endpoints = PartyProjection.EndpointsFor(context, current, out _, out _)!;
+        var channel = current.Members[0].Identity.Channel;
+        var roster = PartyPackets.Information(current.Id, channel.ServerIndex, checked((byte)channel.Number),
+            current.Members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray(), current.Leader, false, current.Settings);
+        That(frames.Single(p => p.Opcode == 9).Body.SequenceEqual(roster) &&
+            frames.Single(p => p.Opcode == 26).Body.SequenceEqual(new[] { current.Leader }) &&
+            frames.Count(p => p.Opcode == 11) == 2 && frames.Where(p => p.Opcode == 11).All(p => p.Body.SequenceEqual(endpoints)) &&
+            frames.Where(p => p.Opcode == 2).Select(p => BitConverter.ToUInt16(p.Body, 121)).Order().SequenceEqual(
+                current.Members.Select(m => m.Actor.Character.Id).Order()), mode + " 只发布最新队伍 Actor/9/26/双11");
+    }
+
     internal static void RunCore()
     {
         string root = Path.Combine(Path.GetTempPath(), "S5A9-luke-rejoin-" + Guid.NewGuid().ToString("N"));
@@ -35,7 +101,7 @@ internal static class LukeRaidRejoinTests
                 [(32, 4)] = new(32, 4, 1, [], [], [], null, map with { Links = [new(new(10, 6, 4, 10), 1, 0, [], []), new(new(10, 6, 4, 10), 32, 0, [], [])] }, [], []) },
                 origin, origin, new(0, [], []), [], new Dictionary<uint, uint[]>());
             var owners = new AccountOwners(); var raids = new RaidRegistry();
-            var repository = new CharacterRepository(path); var parties = new PartyService(repository);
+            var repository = new CharacterRepository(path); var parties = new PartyService(repository, inviteAntiEvil: _ => 0);
             var clock = new LukeRaidClockTests.Clock(DateTimeOffset.UtcNow);
             var records = new AntonRaidRejoin(true, clock: clock); raids.BindRejoin(records);
             var recovery = new LukeRaidRejoin(raids, parties, records);
@@ -85,15 +151,18 @@ internal static class LukeRaidRejoinTests
 
             foreach (var member in actors.Skip(1))
             { raids.Invite(actors[0], member, 0); That(raids.Respond(member, actors[0].Character, true).Accepted, "原团邀请"); }
-            foreach (var member in actors) raids.Assign(actors[0], member.Character, 1);
+            foreach (var member in actors) raids.Assign(actors[0], member.Character, member == actors[2] ? (byte)2 : (byte)1);
             var started = start.Start(actors[0], raids.Find(actors[0])!, definition, [], () => true);
             That(started.Error == 0 && started.Receipt is not null, "真实SQL开团扣票和普通分队安装");
             var battle = actors[0].Session.CurrentRaidBattle(actors[0])!;
+            That(parties.Leave(actors[2].Session).Accepted && parties.SetInformation(actors[0].Session, 1, PartySettings.Default).Accepted &&
+                parties.Invite(actors[0].Session, actors[2].Session, 0).Accepted && parties.Respond(actors[2].Session, actors[0].Character, 0, true).Accepted,
+                "卢克跨分队后自定义编队不依赖594设置");
             var beforeRaid = raids.Find(actors[0])!; var beforeParty = parties.Current(actors[0].Session)!;
             var fact = recovery.TryCaptureForDisconnect(actors[2].Session, out var captureReason);
             That(captureReason == "captured", "原owner空闲时自动捕获通过真实授权门禁");
-            That(fact is { Luke: not null } && fact.Instance == battle.Instance && fact.Slot == 2 && fact.Squad == 1 &&
-                fact.Luke.OriginalParty.Id == beforeParty.Id && fact.Luke.PartySlot == 2, "断线前捕获两个不同层次的精确槽位和原实例");
+            That(fact is { Luke: not null } && fact.Instance == battle.Instance && fact.Slot == 2 && fact.Squad == 2 &&
+                fact.Luke.OriginalParty?.Id == beforeParty.Id && fact.Luke.PartySlot == 2, "断线前捕获两个不同层次的精确槽位和原实例");
             That(!recovery.RecordDisconnected(fact!), "旧owner仍有效不发布恢复候选");
             using (var held = new ManualResetEventSlim()) using (var release = new ManualResetEventSlim())
             {
@@ -167,7 +236,7 @@ internal static class LukeRaidRejoinTests
             That(restored.Accepted && restored.Reason == "bound-without-wire" && ReferenceEquals(fresh.Session.CurrentRaidBattle(fresh), battle) &&
                 restored.Battle!.Instance == beforeRaid.Started!.InstanceId && restored.Battle.Phase == fact.Luke!.Phase,
                 "领域恢复绑定同一个Battle同phase，无新实例");
-            That(restored.Raid!.Key == beforeRaid.Key && restored.Raid.Members.Single(m => m.Actor == fresh) is { Slot: 2, Squad: 1 } &&
+            That(restored.Raid!.Key == beforeRaid.Key && restored.Raid.Members.Single(m => m.Actor == fresh) is { Slot: 2, Squad: 2 } &&
                 restored.Party!.Id == beforeParty.Id && restored.Party.Members.Single(m => ReferenceEquals(m.Actor.Session, fresh.Session)).Slot == 2,
                 "原团和原普通分队ID/槽位保持");
             That(restored.Raid.Leader == actors[0].Character && restored.Party!.Leader == 0, "普通成员恢复不改原队长");
@@ -177,13 +246,16 @@ internal static class LukeRaidRejoinTests
             That(raids.Find(fresh)?.Started?.InstanceId == battle.Instance && Assets(path) == sql &&
                 ReferenceEquals(character, fresh.Session.Selected), "旧session迟到清理不能移除新owner，恢复不写票据/资产/资格SQL");
             That(fresh.Session.ReturnLukeRejoinToWaiting(fresh) is not null, "正式重返先绑定真实团，再迁入受保护候战街区");
+            foreach (string mode in new[] { "Off", "On", "Auto" })
+                CheckPublicationAsync(parties, fresh, battle, mode).GetAwaiter().GetResult();
             var maze = new DungeonMaze(0, 1, 1, "1", [new(0, 0)], [new(0, 0)], [new("boss", new(0, 0), 77, "fixture/rejoin.map")], []);
             var definitions = new[] { 10, 20 }.ToImmutableDictionary(id => id, id => new DungeonDefinition(id, "fixture/rejoin.dgn", 1, 90, [maze], []));
             var catalog = new RaidDungeonCatalog(script, definitions, [], new Dictionary<int, string> { [77] = "fixture/rejoin.map" }, _ => true, 1);
             var selection = new LukeRaidDungeonService(raids, parties, catalog,
                 new("synthetic/rejoin", [new(0, 10, 0), new(1, 20, 0)], LukeRaidRunEconomy.ControlledNoOrdinaryRewards));
             var selected = selection.Select(actors[0].Session, 10, parties.Current(actors[0].Session));
-            That(selected.Length == 3 && fresh.Session.HasLukeRaidSelection,
+            That(selected.Length == 3 && fresh.Session.HasLukeRaidSelection &&
+                selected.All(n => n.Recipient.Actor.Session.CurrentDungeonSelection!.Raid!.Admission.Squad == 1),
                 "成功恢复后原队长走真实Luke选择器，三名成员均绑定同实例选择而非仅检测名册");
             That(selection.CancelSelection(actors[0].Session, parties.Current(actors[0].Session)), "原选图合同恢复城镇状态");
             var leaderFact = recovery.Capture(actors[0])!;
@@ -200,6 +272,8 @@ internal static class LukeRaidRejoinTests
             That(selection.Select(actors[1].Session, 10, parties.Current(actors[1].Session)).Length == 3,
                 "低slot旧队长回来后，继任队长仍能为完整分队选择地下城");
             That(selection.CancelSelection(actors[1].Session, parties.Current(actors[1].Session)), "重返后取消选图正常");
+            That(parties.Leave(fresh.Session).Accepted && recovery.Capture(fresh)?.Luke is { OriginalPartyId: null },
+                "卢克退小队后营地断线仍可捕获");
             foreach (var disconnect in new[] { fresh, leaderLogin, actors[1] })
             {
                 var reserved = recovery.Capture(disconnect)!;
@@ -219,9 +293,10 @@ internal static class LukeRaidRejoinTests
                     returning.Session.ReturnLukeRejoinToWaiting(returning) is not null,
                     "全团与普通分队均消失后，第299秒依次返回同一实例");
             }
-            That(parties.Current(allBack[0].Session) is { Members.Length: 3 } recreated &&
-                allBack.All(actor => parties.Current(actor.Session)?.Id == recreated.Id),
-                "首位重返重建分队，其余成员汇合而非另建平行分队");
+            That(allBack.All(actor => parties.Current(actor.Session) is null), "无队及原队已散时只回营地，不抢建静态分队");
+            foreach (var other in allBack.Skip(1))
+                That(parties.Invite(allBack[0].Session, other.Session, 7).Accepted &&
+                    parties.Respond(other.Session, allBack[0].Character, 7, true).Accepted, "第299秒重返后可自由重组");
             // 第299秒恢复后保持在线跨过原第300秒，真实触发候选清理与重返幂等入口。
             clock.Advance(1);
             That(allBack.All(actor => records.Peek(actor.Character) is { LukeDeadlineAnchor: null } &&
@@ -265,6 +340,8 @@ internal static class LukeRaidRejoinTests
             That(phaseBattle.CanRestoreLukeRejoin(phaseFact.Luke!) && raids.Find(phaseLogin) is null &&
                 phaseFact.Slot == 2 && parties.Current(phaseActors[0].Session)!.Leader == 0,
                 "pending变化之前候选phase/owner及普通队长均兼容，新登录仍未绑定");
+            That(parties.SetInformation(phaseActors[0].Session, 1, PartySettings.Default with { Capacity = 2 }).Accepted,
+                "断线后原队修改为两人满员");
             string phaseSql = Assets(path);
             Guid ending = Guid.NewGuid();
             var rows = phaseActors.Take(2).Select(a => (Actor: a, Identity: new DungeonRunIdentity(a.Character, 0, 1, ending, 1))).ToArray();
@@ -278,9 +355,10 @@ internal static class LukeRaidRejoinTests
                     "唯一新变化为Run终结待退出屏障，兼容高slot候选仍必须拒绝");
                 foreach (var row in rows) phaseBattle.ReleaseDungeon(row.Actor, ending);
                 That(phaseBattle.View.State == AntonRaidBattleState.Reward &&
-                    Restore(phaseLogin, phaseFact.Key).Accepted &&
+                    Restore(phaseLogin, phaseFact.Key) is { Accepted: true, Party: null } &&
+                    parties.Current(phaseActors[0].Session)?.Members.Length == 2 &&
                     ReferenceEquals(phaseLogin.Session.CurrentRaidBattle(phaseLogin), phaseBattle) && Assets(path) == phaseSql,
-                    "Run退出后可恢复原Reward阶段，已提交奖励资格和资产不重抽");
+                    "Run退出后原队满员仅回原团Reward阶段，已提交奖励资格和资产不重抽");
             }
             passed = true;
         }

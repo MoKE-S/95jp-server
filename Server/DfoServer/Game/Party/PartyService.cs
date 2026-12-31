@@ -47,6 +47,8 @@ internal sealed partial class PartyService
 {
     sealed class Invitation(PartyMember source, PartyMember target, uint peer, DateTimeOffset expires, GameSession? leader)
     {
+        readonly Guid? scope = source.Actor.Session.ManualPartyScope;
+        readonly long sourceVisit = source.Actor.Session.TownVisit, targetVisit = target.Actor.Session.TownVisit;
         const long Unbound = -1;
         long membership = leader?.PartyMembershipVersion ?? Unbound;
         public readonly PartyMember Source = source, Target = target;
@@ -66,6 +68,8 @@ internal sealed partial class PartyService
         {
             long version = Volatile.Read(ref membership);
             return Active && now < Expires && Source.IsCurrent() && Target.IsCurrent() &&
+                Source.Actor.Session.ManualPartyScope == scope && Target.Actor.Session.ManualPartyScope == scope &&
+                (scope is null || Source.Actor.Session.TownVisit == sourceVisit && Target.Actor.Session.TownVisit == targetVisit) &&
                 (version == Unbound || (leader ?? Source.Actor.Session).PartyMembershipVersion == version);
         }
         public bool Matches(PartyMember a, PartyMember b, uint peerId) => Peer == peerId && Same(Source.Actor, a.Actor) && Same(Target.Actor, b.Actor);
@@ -290,6 +294,19 @@ internal sealed partial class PartyService
         return ushort.MaxValue;
     }
 
+    // 持 Party gate 时不进入团目录锁；同一已开战实例内只接受仍在营地的有效成员。
+    static bool ManualRoster(GameSession actor, PartySnapshot? party)
+    {
+        var scope = actor.ManualPartyScope;
+        return scope != Guid.Empty && (party is null || party.Members.All(m =>
+            m.Actor.Session.ManualPartyScope == scope && (scope is null || m.IsCurrent() && m.Actor.Session.CanChangeTownParty)));
+    }
+    static bool CanPair(GameSession a, GameSession b)
+    {
+        var scope = a.ManualPartyScope;
+        return scope != Guid.Empty && scope == b.ManualPartyScope;
+    }
+
     public PartyResult SetInformation(GameSession session, byte operation, PartySettings settings, bool blocked = false)
     {
         // ACK12的21分支为本版已确认的拒绝，不借用其它版本的错误提示。
@@ -298,14 +315,14 @@ internal sealed partial class PartyService
             return Reject(21);
         return member.Actor.Execute(() =>
         {
-            // 普雷实际队伍只由左右空间形成，不能由普通建队请求创建单人队或覆盖空间队伍设置。
-            if (session.CapturePreyBoarding() is { Battle.PreyGuide: false }) return Reject(21);
+            if (session.ManualPartyScope == Guid.Empty) return Reject(21);
             if (settings is { Kind: 5, KindArgument: 2 } && guideStore is not null)
-                return SetEvildomWarGuideInformation(session, member, operation, settings);
+                return session.ManualPartyScope is null ? SetEvildomWarGuideInformation(session, member, operation, settings) : Reject(21);
             lock (gate)
             {
                 if (!member.IsCurrent() || !session.CanChangeTownParty) return Reject(21);
                 var party = Find(member);
+                if (!ManualRoster(session, party)) return Reject(21);
                 // 原生快捷改名请求不携带招募选项；省略时沿用已提交设置。
                 settings = settings with { Option = settings.Option ?? party?.Settings.Option ?? PartySettings.Default.Option };
                 if (party is null)
@@ -373,7 +390,7 @@ internal sealed partial class PartyService
     public PartyResult Invite(GameSession source, GameSession target, uint peer, bool blocked = false)
     {
         var a = Capture(source); var b = Capture(target);
-        if (blocked || a is null || b is null || source.StartedRaid is not null || target.StartedRaid is not null ||
+        if (blocked || a is null || b is null || !CanPair(source, target) ||
             a.Actor.Owner.Account == b.Actor.Owner.Account || a.Identity.Channel != b.Identity.Channel || Blocked(a, b))
             return Reject();
         if (inviteAntiEvil is null) throw new InvalidOperationException("组队邀请缺少抗魔计算器");
@@ -389,10 +406,11 @@ internal sealed partial class PartyService
                 var now = timer.GetUtcNow();
                 foreach (var old in invitations.SnapshotValues())
                     if (!old.Current(now)) Retire(old);
-                if (!a.IsCurrent() || !b.IsCurrent() || !source.CanChangeTownParty || !target.CanChangeTownParty) return Reject();
+                if (!a.IsCurrent() || !b.IsCurrent() || !source.CanChangeTownParty || !target.CanChangeTownParty || !CanPair(source, target)) return Reject();
                 var pa = Find(a); var pb = Find(b);
                 if (pa is not null && pb is not null)
                     return pa.Id == pb.Id ? new(0, []) : Reject(18);
+                if (!ManualRoster(source, pa ?? pb)) return Reject();
                 if (pa is not null && pa.Members.Length >= pa.Settings.Capacity ||
                     pb is not null && pb.Members.Length >= pb.Settings.Capacity) return Reject(4);
                 if (pa is not null && pa.Leader != pa.Members.Single(m => ReferenceEquals(m.Actor.Session, source)).Slot) return Reject(4);
@@ -426,7 +444,7 @@ internal sealed partial class PartyService
             lock (gate)
             {
                 if (!invite.Current(timer.GetUtcNow()) || !a.Actor.Session.CanChangeTownParty ||
-                    !b.Actor.Session.CanChangeTownParty || a.Actor.Session.StartedRaid is not null || b.Actor.Session.StartedRaid is not null ||
+                    !b.Actor.Session.CanChangeTownParty || !CanPair(a.Actor.Session, b.Actor.Session) ||
                     !invitations.TryGetValue(invite.Key, out var current) || !ReferenceEquals(current, invite))
                     return Reject();
                 Retire(invite);
@@ -437,7 +455,7 @@ internal sealed partial class PartyService
                     return pa.Id == pb.Id ? new(0, []) : Reject(18);
                 if (invite.Application != (pb is not null)) return Reject();
                 var party = pa ?? pb;
-                if (party is not null && party.Members.Any(m => m.Actor.Session.Phase != SessionPhase.Town)) return Reject(4);
+                if (!ManualRoster(target, party) || party is not null && party.Members.Any(m => m.Actor.Session.Phase != SessionPhase.Town)) return Reject(4);
                 if (party is not null && party.Members.Length >= party.Settings.Capacity) return Reject(4);
                 if (party is not null)
                 {
@@ -477,7 +495,7 @@ internal sealed partial class PartyService
             lock (gate)
             {
                 // 获取双方 owner 后重新核对快照，不能委任给已离队、换角或被接管的会话。
-                if (!ReferenceEquals(Find(member), expected) || !member.IsCurrent() || !target.IsCurrent() ||
+                if (!ReferenceEquals(Find(member), expected) || !ManualRoster(session, expected) || !member.IsCurrent() || !target.IsCurrent() ||
                     !session.CanChangeTownParty || !target.Actor.Session.CanChangeTownParty ||
                     expected.Members.Any(m => !m.IsCurrent() || m.Actor.Session.Phase != SessionPhase.Town) ||
                     expected.Members.Single(m => ReferenceEquals(m.Actor.Session, session)).Slot != expected.Leader)
@@ -503,18 +521,18 @@ internal sealed partial class PartyService
             removed = kickSlot is { } slot ? party.Members.FirstOrDefault(m => m.Slot == slot) : own;
             if (removed is null || expectedTarget is not null && !ReferenceEquals(removed, expectedTarget)) return Reject(19);
         }
-        return kickSlot is not null && leaveWaitingRoom ? Pair(member, removed, Commit) : member.Actor.Execute(Commit);
+        return kickSlot is not null ? Pair(member, removed, Commit) : member.Actor.Execute(Commit);
 
         PartyResult Commit()
         {
             PartySnapshot? party;
             lock (gate)
             {
-                if (!member.IsCurrent() || !session.CanChangeTownParty || session.StartedRaid is not null) return Reject(19);
+                if (!member.IsCurrent() || !session.CanChangeTownParty) return Reject(19);
                 party = Find(member);
-                if (party is null || !party.Members.Any(m => ReferenceEquals(m, removed))) return Reject(19);
+                if (party is null || !ManualRoster(session, party) || !party.Members.Any(m => ReferenceEquals(m, removed))) return Reject(19);
                 if (kickSlot is not null && !party.Members.Any(m => m.Slot == party.Leader && ReferenceEquals(m.Actor.Session, session))) return Reject(4);
-                if (!leaveWaitingRoom || removed.Actor.Session.Selected?.Position is not { Town: 67 or 124, Area: 2 })
+                if (session.ManualPartyScope is not null || !leaveWaitingRoom || removed.Actor.Session.Selected?.Position is not { Town: 67 or 124, Area: 2 })
                     return new(0, Remove(party, [removed], kickSlot is not null ? removed : null));
             }
             // 双方 owner 固定资格，保存不占共享 gate。其他队员可退出，不能按槽位重选目标。

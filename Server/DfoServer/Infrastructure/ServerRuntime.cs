@@ -186,7 +186,8 @@ internal static class ServerRuntime
         var totalTeams = new Game.Pvp.PvpTotalTeamService(repository, arenaRules, totalRenameCard, clock);
         var arena = new Game.Pvp.PvpArenaService(gameCache, arenaRules, repository, ratings: pvpRatings,
             totalTeams: totalTeams, totalRatings: totalRatings, totalSkills: learning, quests: quests,
-            relayRoster: partyRelay is null || options.PartyRelayAuto ? null : (view, members) =>
+            // 决斗在 CONNECT_P2P_PVP 前就需要可用端点，路由只绑定房间和局次，不跟随普通队伍 Auto/GM 模式。
+            relayRoster: partyRelay is null ? null : (view, members) =>
             {
                 bool active = view.MatchPhase is Game.Pvp.PvpArenaMatchPhase.Loading or Game.Pvp.PvpArenaMatchPhase.Fighting
                     or Game.Pvp.PvpArenaMatchPhase.Selecting;

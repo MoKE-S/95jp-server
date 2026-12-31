@@ -1,11 +1,24 @@
+using DfoServer.Game.Party;
 using DfoServer.GameWorld.Raids;
 
 namespace DfoServer.Game.Raids;
+
+// 一次选图的共享身份。Commands 防止同号新队冒领；展示槽只在 Battle 预留时确定，不回写攻坚名册。
+internal sealed class RaidRunGroup(PartySnapshot party, byte preferred)
+{
+    internal ushort Id { get; } = party.Id;
+    internal SemaphoreSlim Commands { get; } = party.Commands;
+    internal byte Preferred { get; } = preferred;
+    internal byte Squad { get; set; } = preferred;
+    internal bool Matches(PartySnapshot? current) => current?.Id == Id && ReferenceEquals(current.Commands, Commands);
+}
 
 // START在开战提交后签发；回调只读取原实例，不复制名单、在线状态或阶段状态机。
 internal sealed record RaidDungeonAdmission(Guid InstanceId, RaidActor Actor, int Phase, byte Squad,
     RaidDungeonCatalog Catalog, Func<bool> IsCurrent, Func<int, bool> CanEnterDungeon, RaidKind Kind = RaidKind.Anton)
 {
+    internal RaidRunGroup? Group { get; init; }
+    public byte Squad { get => Group?.Squad ?? field; init; } = Squad;
     public LukeRaidRunPolicy? LukePolicy { get; init; }
     public LukeRaidObjectCatalog? LukeObjects { get; init; }
     public AntonRaidBattle? Battle { get; init; }
@@ -40,6 +53,8 @@ internal sealed record RaidDungeonAdmission(Guid InstanceId, RaidActor Actor, in
 // 仅保存本次实际准入身份；COMBAT可据此关联原攻坚实例，不能用普通副本回执代替团本奖励资格。
 internal sealed record RaidDungeonIdentity(Guid InstanceId, int Phase, byte Squad, RaidKind Kind = RaidKind.Anton)
 {
+    internal RaidRunGroup? Group { get; init; }
+    public byte Squad { get => Group?.Squad ?? field; init; } = Squad;
     public FiendwarDungeonTarget? FiendwarTarget { get; init; }
     public bool PreyGuide { get; init; } = true;
     // 普通普雷的战斗队伍来自左右空间，不能用名册上的分队标记作为实例身份。

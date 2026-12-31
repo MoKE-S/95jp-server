@@ -15,6 +15,7 @@ using DfoServer.GameWorld.Towns;
 using DfoServer.Infrastructure;
 using DfoServer.Network;
 using DfoServer.Network.Handlers;
+using DfoServer.Network.Builders;
 using DfoServer.Network.Projection;
 using DfoServer.Network.Protocol;
 using DfoServer.Persistence;
@@ -25,11 +26,52 @@ namespace DfoServer.Testing;
 // 复用正式入口同轮资源和数据库；有界阻塞真实发送泵，独立验证排队后场景失效。
 internal static class AntonRaidRejoinPresentationTests
 {
+    static async Task VerifyCampAsync(TcpTestFixture fixture, PartyService parties, GameSession leader,
+        RaidActor actor, GameCommandRegistry commands, uint key)
+    {
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var stream = new GameSenderBudgetTests.HeldStream();
+        var frames = new List<(byte Kind, ushort Opcode, byte[] Body)>();
+        await using var sender = new GameConnectionSender(actor.Owner, stream, stop, 0,
+            (kind, opcode, _, body, _) => frames.Add((kind, opcode, body.ToArray())));
+        var session = actor.Session;
+        var context = new GameConnectionContext(new(302, IPAddress.Loopback, stream, stop), actor.Owner, session, sender);
+        session.PartyNoticeArrived = notice => PartyProjection.Notice(context, notice);
+        var request = new Packet(1, 668, BitConverter.GetBytes(key));
+        string Assets() => fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY character_id,item_uid") +
+            fixture.Snapshot("SELECT * FROM character_raid_reward_receipts ORDER BY character_id,kind");
+        var before = Assets();
+        var held = sender.Send(1, 1347, [1], "camp_barrier");
+        try
+        {
+            await stream.Entered.Task.WaitAsync(TimeSpan.FromSeconds(3));
+            That(await commands.DispatchAsync(context, request).WaitAsync(TimeSpan.FromSeconds(3)) == CommandResult.Handled &&
+                parties.Current(session)?.Members.Length == 2, "668已恢复入队，网络阻塞不能持有队伍门禁");
+            var change = parties.TransferLeader(leader, 1);
+            That(change.Accepted, "668已入队未写出时合法委任");
+            parties.Publish(change.Notices);
+        }
+        finally { stream.Release.TrySetResult(); }
+        await Task.WhenAll(held, sender.DrainAsync()).WaitAsync(TimeSpan.FromSeconds(3));
+        await commands.DispatchAsync(context, request);
+        await sender.DrainAsync().WaitAsync(TimeSpan.FromSeconds(3));
+        session.PartyNoticeArrived = null;
+        That(frames.Count(p => p is { Kind: 1, Opcode: 668, Body: [1] }) == 1 && frames.Any(p => p is { Opcode: 590 }) &&
+            frames.Any(p => p is { Opcode: 591 }) && frames.Any(p => p is { Opcode: 24, Body: [19, 2, ..] }) &&
+            frames.Any(p => p is { Opcode: 587 }), "小队换代不能吞成功668、团名册、营地和战况，重复请求不重复成功");
+        var latest = parties.Current(session)!;
+        var roster = PartyPackets.Information(latest.Id, actor.Channel.ServerIndex, checked((byte)actor.Channel.Number),
+            latest.Members.Select(m => (m.Slot, m.Actor.Character.Id)).ToArray(), 1, false, latest.Settings);
+        That(frames.Single(p => p.Opcode == 9).Body.SequenceEqual(roster) && frames.Single(p => p.Opcode == 26).Body is [1] &&
+            ReferenceEquals(context.WrittenPartyRoster?.Members, latest.Members) && before == Assets(),
+            "只发最新队长及名册，重复重返不发奖不扣票");
+    }
+
     internal static async Task VerifyAsync(TcpTestFixture fixture, TcpTestResources resources, RaidDefinition definition)
     {
         var support = SwitchingSupportSkillCatalog.Load(resources.Archive);
         ushort rejoinSkill = support.Skills(0, 1).Min();
-        foreach (string scenario in new[] { "written", "giveup", "owner", "dead" })
+        foreach (string scenario in new[] { "camp", "written", "giveup", "owner", "dead" })
         {
             var owners = new AccountOwners();
             var repository = new CharacterRepository(fixture.Database);
@@ -95,6 +137,17 @@ internal static class AntonRaidRejoinPresentationTests
                 That(start.Start(actors[0], registry.Find(actors[0])!, definition with { StartMinimum = 1 }).Receipt is not null,
                     "重入发送泵夹具按正式事务开战");
                 uint key = registry.Find(actors[0])!.Key;
+                if (scenario == "camp")
+                {
+                    original.PrepareAntonRejoinDisconnect(); parties.Detach(original); original.End(); leases[1].Dispose();
+                    var login = Open(1, false);
+                    var restored = login.CaptureRaidActor(registry)!;
+                    var rejoinCommands = new GameCommandRegistry();
+                    new RaidHandler(log, RaidCatalog.Empty, registry, rejoin: candidates, parties: parties, town: town).Register(rejoinCommands);
+                    rejoinCommands.Seal();
+                    await VerifyCampAsync(fixture, parties, leader, restored, rejoinCommands, key);
+                    continue;
+                }
                 That(entry.Select(leader, 210, parties.Current(leader), out _).Length == 2 &&
                     dungeons.Enter(leader, 210, 2, main, rooms, null, null, null, null).Length == 2,
                     "重入发送泵夹具沿原Battle准入进入两人原Run");

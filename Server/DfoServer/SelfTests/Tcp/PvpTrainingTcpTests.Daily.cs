@@ -122,11 +122,19 @@ internal static partial class PvpTrainingTcpTests
             // UTC06:00后服务日worker先等待东八区下一06:00，即同日UTC22:00。
             await clock.WaitForOneShotTimerAsync(reset.AddHours(16));
             notices.AddRange(PartyDungeonTcpTests.Drain(peer));
-            That(notices.All(row => row.Kind == 0 && row.Opcode is 21 or 36 or 356 or 541 or 550 or 574 or 746 or 1343 or 1349 or 1536 or 578 or 579) &&
+            // 服务日 36 后还会投影本人的练习重置 Player；不是任意城镇 Actor 或其它玩家的资料。
+            var practice = notices.Single(p => p is { Kind: 0, Opcode: 2 });
+            That(practice.Body is [1, 1, 0, ..] && practice.Body.Length > 24 && U16(practice.Body, 22) == peer.Id &&
+                practice.Body[^21] == 0 && practice.Body[^20] == 0 && practice.Body[^19] == 0 &&
+                practice.Body[^18] == 0 && practice.Body[^17] == 0 && practice.Body[^1] == 0 &&
+                notices.IndexOf(practice) > notices.FindIndex(p => p.Opcode == 36) &&
+                notices.IndexOf(practice) < notices.FindIndex(p => p.Opcode == 578), "日切本人练习次数清零先于任务下发");
+            That(notices.All(row => row.Kind == 0 && row.Opcode is 2 or 21 or 36 or 356 or 541 or 550 or 574 or 746 or 1343 or 1349 or 1536 or 578 or 579) &&
                 notices.Single(row => row.Opcode == 36).Body.Length == 10 &&
                 notices.Where(row => row.Opcode == 579).All(row => row.Body.Length == 56 && row.Body[1] == 3) &&
                 notices.Where(row => row.Opcode == 579).Select(row => row.Body[0]).SequenceEqual(new byte[] { 2, 4 }) &&
-                notices.Count(row => row.Opcode == 578) == 1, "无需请求即发送578及两组579，普通/总力均刷新且保留其他日切通知合同");
+                notices.Count(row => row.Opcode == 578) == 1, "无需请求即发送578及两组579，普通/总力均刷新且保留其他日切通知合同：" +
+                string.Join(",", notices.Select(row => $"{row.Kind}/{row.Opcode}:{row.Body.Length}")));
             That(f.Query("SELECT count(*) FROM character_pvp_daily_missions WHERE character_id=$p0", peer.Id) is [[2L]] && saved != Saved(peer.Id),
                 "在线日切先持久分配再发布，旧日账本保留");
             peer.Barrier();

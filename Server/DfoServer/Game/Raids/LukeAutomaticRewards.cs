@@ -9,6 +9,13 @@ namespace DfoServer.Game.Raids;
 internal sealed class LukeRewardPublicationException(IEnumerable<Exception> errors)
     : AggregateException("Luke reward publication failed after committed settlement", errors);
 
+// 仅注入的诊断时钟观察在线领取；不在资产事务或命令门内执行观测。
+internal interface IAutomaticRewardTrace
+{
+    void Attempt(Guid instance, int phase, ushort character, byte kind, bool acquired, string? rejection,
+        bool committed, bool confirmed);
+}
+
 // 每实例时钟串行调用；在线沿Session资产提交，离线只预约空闲账号，不接管在线玩家。
 internal sealed class LukeAutomaticRewards(ILukeRewardRecoveryStore store, AccountOwners owners, OnlineSessionDirectory online,
     Func<AccountOwners.Lease, ushort, Character?> load, ItemCatalog items, GoldLimitCatalog gold, EpicPieceCatalog pieces,
@@ -32,7 +39,13 @@ internal sealed class LukeAutomaticRewards(ILukeRewardRecoveryStore store, Accou
                     var session = online.Find(account);
                     if (session is not null)
                     {
-                        if (!session.CommandGate.Wait(0)) continue;
+                        var trace = clock as IAutomaticRewardTrace;
+                        if (!session.CommandGate.Wait(0))
+                        {
+                            trace?.Attempt(battle.Instance, eligibility.Phase, eligibility.Character, offer.Kind, false, "busy", false, false);
+                            continue;
+                        }
+                        string? rejection = null;
                         RaidRewardReceipt? receipt;
                         (bool Claimed, DfoServer.Game.Inventory.Models.InventoryResult? Refresh, PreparedRaidReward? Prepared) recovered = default;
                         try
@@ -42,7 +55,7 @@ internal sealed class LukeAutomaticRewards(ILukeRewardRecoveryStore store, Accou
                                 (battle.View.Phase != eligibility.Phase ||
                                     battle.HasConfirmedLukeReward(eligibility.Character, eligibility.Phase, offer.Kind))) continue;
                             if (session.Selected?.Id == eligibility.Character && session.RaidCombatView()?.Instance == battle.Instance)
-                                receipt = session.ClaimRaidReward(selectedOffer.Kind, selectedOffer.Card, store, items, gold, pieces, clock.GetUtcNow(), automaticLuke: true);
+                                receipt = session.ClaimRaidReward(selectedOffer.Kind, selectedOffer.Card, store, items, gold, pieces, clock.GetUtcNow(), out rejection, automaticLuke: true);
                             else
                             {
                                 receipt = null;
@@ -61,11 +74,17 @@ internal sealed class LukeAutomaticRewards(ILukeRewardRecoveryStore store, Accou
                             finally { battle.ConfirmAutomaticLukeReward(eligibility, recovered.Prepared!); }
                             continue;
                         }
-                        if (receipt is null) continue;
+                        if (receipt is null)
+                        {
+                            trace?.Attempt(battle.Instance, eligibility.Phase, eligibility.Character, offer.Kind, true, rejection, false, false);
+                            continue;
+                        }
                         // 资产已提交即满足自动结算义务；网络展示失败不重发资产，也不永久锁住全团。
                         try { if (session.AutomaticRaidRewardArrived is { } publish) await publish(receipt); }
                         catch (Exception error) { publicationErrors.Add(error); }
                         finally { battle.ConfirmAutomaticLukeReward(eligibility, receipt.Prepared); }
+                        trace?.Attempt(battle.Instance, eligibility.Phase, eligibility.Character, offer.Kind, true, null, true,
+                            battle.HasConfirmedLukeReward(eligibility.Character, eligibility.Phase, offer.Kind));
                         continue;
                     }
                     if (!owners.TryAcquire(account, static () => { }, DuplicateLoginPolicy.Reject, out var lease, out _)) continue;

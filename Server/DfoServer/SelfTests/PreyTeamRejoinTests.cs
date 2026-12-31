@@ -344,6 +344,8 @@ internal static class PreyTeamRejoinTests
             That(TcpPeer.U32(active) == 1 && TcpPeer.U32(active, 8) == 1 && TcpPeer.U32(active, 12) == original.Key &&
                 active[21 + original.TitleBytes.Length] == RaidProjection.DisplayState(original, battle.View) &&
                 active[21 + original.TitleBytes.Length] != 0, "取消勾选后返回原团真实战斗状态");
+            That(!parties.SetInformation(leader.Session, 0, PartySettings.Default).Accepted &&
+                !parties.Invite(leader.Session, actors[1].Session, 0).Accepted, "普雷待机空间只能自动拼队");
             That(actors.All(actor => parties.Current(actor.Session) is null), "开团保留全局编队标记，不据此建立实际Party");
             That(battle is { Kind: RaidKind.Prey, PreyGuide: false, SupportsLukeRejoin: true } && battle.LukeRejoinWindow == TimeSpan.FromSeconds(7),
                 "普通重返使用当前资源窗口且战场模式明确");

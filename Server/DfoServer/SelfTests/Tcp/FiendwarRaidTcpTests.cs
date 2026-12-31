@@ -110,6 +110,17 @@ internal static partial class FiendwarRaidTcpTests
         VerifyParties(fixture, resources, raid, new CharacterRepository(fixture.Database), clock, 4, policy, probeCase);
     }
 
+    internal static async Task RunBusyAsync(ServerOptions source, string root, TcpTestResources resources)
+    {
+        var clock = new LukeRaidClockTests.Clock();
+        await using var fixture = new TcpTestFixture(source, Path.Combine(root, "fiendwar-reward-busy"), resources: resources,
+            clock: clock, fiendwarMazeRandom: new MazeCoverageRandom());
+        await fixture.StartAsync();
+        var raid = RaidCatalog.Load(resources.Archive).PrepareResources(resources.Archive,
+            SelfTestCatalogs.Dungeons(resources.Archive), resources.ItemResources.Items).Find(2)!.Resources!;
+        VerifyParties(fixture, resources, raid, new CharacterRepository(fixture.Database), clock, 8, busyRewards: true);
+    }
+
     internal static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         FiendwarChannelTests.Run(resources.Towns, resources.Archive, resources.Characters, resources.ItemResources);

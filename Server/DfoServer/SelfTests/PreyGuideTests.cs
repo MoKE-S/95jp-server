@@ -110,6 +110,8 @@ internal static class PreyGuideTests
             var existingParty = parties.Current(session);
             var result = start.Start(actor!, party, definition);
             That(result.Error == 0 && result.Receipt?.Battle is not null, "普雷引导扣票与正式聚合原子启动：" + result.Reason);
+            That(!parties.Leave(session).Accepted && !parties.SetInformation(session, 1, PartySettings.Default).Accepted,
+                "引导开战不能手动拆改小队");
             That(ReferenceEquals(existingParty, parties.Current(session)), "引导开战复用已有普通单人队，不重复建队");
             var battle = session.CurrentRaidBattle(actor!)!;
             That(!battle.AllowsPreyEntry(291100391), "引导准备倒计时内不能提前进图");

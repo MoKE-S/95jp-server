@@ -25,8 +25,9 @@ internal sealed partial class AntonRaidBattle
         readonly RaidActor actor;
         readonly long death;
         bool finished;
-        internal bool BlocksEntry(RaidDungeonIdentity identity) => identity.PreyPartyId is { } party ? run.PreyPartyId == party :
-            identity.PreySoloCharacter is { } character ? run.PreySoloCharacter == character : run.Squad == identity.Squad;
+        internal bool BlocksEntry(RaidDungeonIdentity identity, (RaidActor Actor, DungeonRunIdentity Identity)[] incoming) =>
+            run.SameParty(identity) || identity.Kind == RaidKind.Luke && incoming.Any(row =>
+                row.Actor.Character == actor.Character || run.Actors.Any(old => old.Actor.Character == row.Actor.Character));
         internal AntonRaidBattleChange? Change { get; private set; }
         private RevivalReservation(AntonRaidBattle battle, RaidDungeonRun run, RaidActor actor, long death)
         { this.battle = battle; this.run = run; this.actor = actor; this.death = death; }

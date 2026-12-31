@@ -177,12 +177,15 @@ internal static class LukeRaidStartTcpTests
             That(inspection.Length==9 && inspection.All(row=>row.GetProperty("Problems").GetArrayLength()==0) &&
                 inspection.Sum(row=>row.GetProperty("Rooms").GetInt32())==61 && inspection.Sum(row=>row.GetProperty("CoveredRooms").GetInt32())==61,
                 "当前真实九maze的61个潜在房间完整覆盖，74113不能被忽略或缩组");
-            var evidence=fixture.Events().Single(row=>row.GetProperty("Kind").GetString()=="resource_warning" &&
+            var evidence=fixture.Events().Single(row=>row.GetProperty("Kind").GetString()=="resource_note" &&
                 row.GetProperty("Detail").TryGetProperty("Source",out var evidenceSource) && evidenceSource.GetString()=="Luke static object evidence").GetProperty("Detail");
-            That(evidence.GetProperty("Reasons").GetArrayLength()==10 && evidence.GetProperty("BlockingRouteIssues").GetArrayLength()==0 &&
-                evidence.GetProperty("RouteWarnings").GetArrayLength()==10 && evidence.GetProperty("RouteWarnings").EnumerateArray()
-                    .Select(row=>row.GetProperty("Reference").GetProperty("ActionPath").GetString()).Distinct().Count()==2,
-                "十次ETC2缺引用只映射两条已证未消费动作路径，保留warning而不假修文件");
+            var expected = from map in new[] { 74171, 74172, 74176, 74182, 74184 }
+                           from obj in new[] { 64252, 64287 }
+                           select $"luke-object-action-reference-missing:{map}:{obj}:2";
+            That(evidence.GetProperty("Reasons").EnumerateArray().Select(row => row.GetString()).Order().SequenceEqual(expected.Order()) &&
+                evidence.GetProperty("BlockingRouteIssues").GetArrayLength()==0 && evidence.GetProperty("RoomFailures").GetArrayLength()==0 &&
+                evidence.GetProperty("KnownUnconsumedReferences").GetInt32()==10,
+                "十次ETC2缺引用只映射两条已证未消费动作，按Runtime非阻塞摘要核对每一项");
         }
         var endpoints=ChannelTcpTests.Endpoints(fixture); var repository=new CharacterRepository(fixture.Database);
         var owners=new AccountOwners(); List<TcpPeer> peers=[];

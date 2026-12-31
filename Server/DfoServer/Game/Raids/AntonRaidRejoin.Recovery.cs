@@ -7,7 +7,7 @@ namespace DfoServer.Game.Raids;
 
 internal sealed record AntonRaidRejoinReservation(RaidActor Original, AntonRaidBattle Battle,
     AntonRaidBattle.AntonMemberReservation Member, GameSession.AntonRejoinState State,
-    ushort Party, SemaphoreSlim Commands, byte PartySlot, byte Leader,
+    ushort? Party, SemaphoreSlim? Commands, byte PartySlot, byte Leader,
     ImmutableArray<(ushort Character, byte Slot)> Members, PartyDungeonInstance? Run)
 {
     internal RaidActor? Bound { get; set; }
@@ -26,14 +26,14 @@ internal sealed partial class RaidRegistry
         if (fact.Attempted || reserved.Bound is not null) return new(false, "duplicate-rejoin");
         var raid = Find(key, actor.Channel);
         var party = parties.Snapshot().SingleOrDefault(p => p.Id == reserved.Party && ReferenceEquals(p.Commands, reserved.Commands));
-        if (raid is not { Type: 0, Started: { } started } || started.InstanceId != fact.Instance || party is null)
+        if (raid is not { Type: 0, Started: { } started } || started.InstanceId != fact.Instance || reserved.Run is not null && party is null)
             return new(false, "original-party-unavailable");
         var actors = raid.Members.Select(m => m.Actor).Append(actor).ToArray();
         var held = new List<SemaphoreSlim>();
         try
         {
             // Handler已持本人命令门禁；其余门禁只尝试一次，忙时不消费候选，客户端可重试。
-            foreach (var command in actors.Where(a => a != actor).Select(a => a.Session.CommandGate).Append(party.Commands).Distinct())
+            foreach (var command in actors.Where(a => a != actor).Select(a => a.Session.CommandGate).Concat(party is null ? [] : new[] { party.Commands }).Distinct())
             {
                 if (!command.Wait(0)) return new(false, "command-busy");
                 held.Add(command);
@@ -45,25 +45,37 @@ internal sealed partial class RaidRegistry
                     !reserved.Member.CanRestore() || !reserved.State.CanInstall(actor.Session, party, reserved.Run, reserved.Member))
                     return new AntonRaidRecovery(false, "stale-run-or-session");
                 reserved.State.CommitPosition(actor.Session);
-                var restored = parties.RestoreAntonRaidMember(party, reserved, actor, planned =>
+                bool Install(PartySnapshot? planned)
                 {
                     lock (gate)
                     {
                         if (!IsCurrent(raid) || FindCore(actor) is not null || raid.Members.Length >= raid.Capacity ||
                             raid.Members.Any(m => m.Slot == fact.Slot || m.Actor.Character == actor.Character) ||
                             raid.Started?.InstanceId != fact.Instance) return false;
-                        if (!reserved.Member.Restore(actor, () => reserved.State.Install(actor.Session, actor, planned, reserved.Run))) return false;
-                        this.parties[key] = raid with { Members = raid.Members.Add(new(actor, fact.Slot, fact.Squad)), Revision = ++revision };
+                        if (!reserved.Member.Restore(actor, () => reserved.State.Install(actor.Session, actor, parties, planned, reserved.Run))) return false;
+                        StoreNativeRaid(raid with { Members = raid.Members.Add(new(actor, fact.Slot, fact.Squad)), Revision = ++revision });
                         reserved.Bound = actor;
                         fact.Attempted = true;
                         return true;
                     }
-                });
-                if (restored is null) return new(false, "binding-conflict");
+                }
+                PartySnapshot? restored;
+                if (reserved.Run is null)
+                {
+                    if (party is not null && party.Members.Any(m => !reserved.Members.Any(old => old.Character == m.Actor.Character.Id)))
+                        party = null;
+                    if (!parties.RestoreRaidCamp(party, fact.Instance, actor, reserved.PartySlot, Install, out restored))
+                        return new(false, "binding-conflict");
+                }
+                else
+                {
+                    restored = parties.RestoreAntonRaidMember(party!, reserved, actor, Install);
+                    if (restored is null) return new(false, "binding-conflict");
+                }
                 var scene = actor.Session.CurrentFormalDungeonScene();
                 return new(true, "original-state-restored", fact.Instance, fact.Run, restored,
                     scene is null ? null : new(PartyDungeonNoticeKind.AntonRejoinScene,
-                        restored.Members.Single(member => ReferenceEquals(member.Actor.Session, actor.Session)), restored.Members, scene));
+                        restored!.Members.Single(member => ReferenceEquals(member.Actor.Session, actor.Session)), restored.Members, scene));
             });
         }
         catch (InvalidOperationException) when (actors.Any(a => !a.IsCurrent)) { return new(false, "owner-changed"); }

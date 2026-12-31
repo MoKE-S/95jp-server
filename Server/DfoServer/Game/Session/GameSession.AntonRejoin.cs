@@ -22,15 +22,16 @@ internal sealed partial class GameSession
             owner.Execute(() =>
             {
                 var fact = registry.CaptureAntonDisconnect(combat.Actor, combat.Battle, PartyDungeon?.Id, Phase == SessionPhase.Loading);
-                if (fact is null || CurrentParty?.Invoke() is not { } party ||
-                    party.Members.SingleOrDefault(m => ReferenceEquals(m.Actor.Session, this)) is not { } own ||
+                var party = CurrentParty?.Invoke();
+                var own = party?.Members.SingleOrDefault(m => ReferenceEquals(m.Actor.Session, this));
+                if (fact is null || own is null && (party is not null || Phase != SessionPhase.Town || formalDungeon is not null || PartyDungeon is not null) ||
                     AntonRaidBattle.AntonMemberReservation.Capture(combat.Battle, combat.Actor, fact.Run) is not { } member ||
                     formalDungeon is { } dungeon && (ScriptedNavigationBlocked(dungeon, allowDead: true) || dungeon.PendingDeathReward is not null ||
                         dungeon.PendingQuestDrop is not null || dungeon.PendingInventoryDiscard is not null)) return false;
                 var state = new AntonRejoinState(this);
-                preparedAntonDisconnect = fact with { Anton = new(combat.Actor, combat.Battle, member, state, party.Id,
-                    party.Commands, own.Slot, party.Leader,
-                    party.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToImmutableArray(), PartyDungeon) };
+                preparedAntonDisconnect = fact with { Anton = new(combat.Actor, combat.Battle, member, state, party?.Id,
+                    party?.Commands, own?.Slot ?? 0, party?.Leader ?? 0,
+                    party?.Members.Select(m => (m.Actor.Character.Id, m.Slot)).ToImmutableArray() ?? [], PartyDungeon) };
                 return true;
             });
         }
@@ -62,13 +63,13 @@ internal sealed partial class GameSession
                     ?? throw new InvalidOperationException("原攻坚候战室位置无法保存");
         }
 
-        internal bool CanInstall(GameSession target, PartySnapshot party, PartyDungeonInstance? run,
+        internal bool CanInstall(GameSession target, PartySnapshot? party, PartyDungeonInstance? run,
             AntonRaidBattle.AntonMemberReservation reservation)
         {
             if (!target.CanChangeTownParty || target.raidCombat is not null || target.formalDungeon is not null || target.PartyDungeon is not null ||
                 target.raidRegistry is null || target.CurrentParty?.Invoke() is not null) return false;
             if (dungeon is null) return run is null && phase == SessionPhase.Town;
-            if (run is null || run.Id != dungeon.Run.Snapshot.Identity.InstanceId || run.Members.Length == 0) return false;
+            if (party is null || run is null || run.Id != dungeon.Run.Snapshot.Identity.InstanceId || run.Members.Length == 0) return false;
             var snapshot = dungeon.Run.Snapshot;
             return party.Members.All(m => ReferenceEquals(m.Actor.Session.PartyDungeon, run) &&
                 m.Actor.Session.DungeonSnapshot is { } current && current.Identity.InstanceId == run.Id &&
@@ -79,7 +80,7 @@ internal sealed partial class GameSession
                 current.LivingMonsters.SequenceEqual(snapshot.LivingMonsters)) && run.CanRestoreAntonMember();
         }
 
-        internal bool Install(GameSession target, RaidActor actor, PartySnapshot restored, PartyDungeonInstance? run)
+        internal bool Install(GameSession target, RaidActor actor, PartyService parties, PartySnapshot? restored, PartyDungeonInstance? run)
         {
             // 调用方已持本次新owner、原分队和原Battle；不复制旧Selected，不修改数据库或票据。
             if (!target.MatchesRaidCombatActor(actor) || !target.CanChangeTownParty || target.raidCombat is not null) return false;
@@ -95,8 +96,10 @@ internal sealed partial class GameSession
                 {
                     target.raidDungeonAdmission = admission is null ? null : admission with
                     {
-                        Actor = actor, IsCurrent = () => actor.IsCurrent && target.StartedRaid?.InstanceId == combat.Battle.Instance,
-                        PublicationCurrent = () => actor.IsCurrent && target.NativeStartedRaid?.InstanceId == combat.Battle.Instance
+                        Actor = actor, IsCurrent = () => actor.IsCurrent && target.StartedRaid?.InstanceId == combat.Battle.Instance &&
+                            admission.Group?.Matches(parties.CurrentNative(target)?.Snapshot) != false,
+                        PublicationCurrent = () => actor.IsCurrent && target.NativeStartedRaid?.InstanceId == combat.Battle.Instance &&
+                            admission.Group?.Matches(parties.CurrentNative(target)?.Snapshot) != false
                     };
                     target.formalDungeon = dungeon;
                     target.PartyDungeon = run;
@@ -108,7 +111,7 @@ internal sealed partial class GameSession
                 }
                 return true;
             }
-            return run is null ? InstallContext() : run.RestoreAntonMember(restored.Members.Single(m => m.Actor.Session == target), InstallContext);
+            return run is null ? InstallContext() : run.RestoreAntonMember(restored!.Members.Single(m => m.Actor.Session == target), InstallContext);
         }
     }
 }

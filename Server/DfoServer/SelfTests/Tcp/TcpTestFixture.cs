@@ -359,7 +359,8 @@ internal sealed class TcpTestFixture : IAsyncDisposable
     internal static async Task RunFixtureReopenAsync(ServerOptions options, string root, string selection)
     {
         if (!Path.GetFullPath(root).Equals(Directory.GetCurrentDirectory(), StringComparison.OrdinalIgnoreCase) ||
-            (selection, Path.GetFileName(root)) is not (("shop", "shop-target-batch") or ("adventure-weekly", "adventure-weekly")) || !File.Exists(Path.Combine(root, "Data", "game.db")))
+            (selection, Path.GetFileName(root)) is not (("shop", "shop-target-batch") or ("adventure-weekly", "adventure-weekly") or
+                ("fiendwar-recovery", "fiendwar-recovery-process")) || !File.Exists(Path.Combine(root, "Data", "game.db")))
             throw new InvalidOperationException("独立重启必须使用父夹具原目录和已有账本");
         using var resources = new TcpTestResources(options);
         await using var fixture = new TcpTestFixture(options, root, resources: resources);
@@ -463,7 +464,9 @@ internal sealed class TcpTestFixture : IAsyncDisposable
                     authentication.Create(account, account == LoginCredentials.DevelopmentAccount
                         ? LoginCredentials.DevelopmentDigest : NativeLoginWire.Digest);
                 }
-                repository.RecoverInterruptedFiendwar(UtcNow);
+                var recovery = repository.RecoverInterruptedFiendwar(UtcNow);
+                log.Write("startup", new { Stage = "Fiendwar interruption recovery", State = "complete",
+                    recovery.Refunded, recovery.Abandoned, recovery.MissingPayment });
                 repository.OpenAdventureLedger(DateTimeOffset.UtcNow);
                 var runtime = ServerRuntime.Create(options, resources.Archive, repository, townCatalog ?? resources.Towns,
                     resources.Characters, resources.Learning, resources.ItemResources, log, quests, resources.Tutorials,
@@ -488,7 +491,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
             var start = StartInfo(packetCapture ? ["--packet-capture"] : []);
             if (reopenGroup is not null)
             {
-                if (reopenGroup is not ("shop" or "adventure-weekly")) throw new ArgumentOutOfRangeException(nameof(reopenGroup));
+                if (reopenGroup is not ("shop" or "adventure-weekly" or "fiendwar-recovery")) throw new ArgumentOutOfRangeException(nameof(reopenGroup));
                 start.ArgumentList.Add("--selftest-tcp");
                 start.ArgumentList.Add(reopenGroup);
                 start.Environment[FixtureReopenRoot] = Root;

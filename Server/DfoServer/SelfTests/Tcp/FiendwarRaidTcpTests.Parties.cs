@@ -24,7 +24,7 @@ namespace DfoServer.Testing;
 internal static partial class FiendwarRaidTcpTests
 {
     static void VerifyParties(TcpTestFixture fixture, TcpTestResources resources, RaidResources raid,
-        CharacterRepository repository, LukeRaidClockTests.Clock clock, int count, BattlePassMissionPolicy? battlePassProbe = null, int battlePassCase = 0)
+        CharacterRepository repository, LukeRaidClockTests.Clock clock, int count, BattlePassMissionPolicy? battlePassProbe = null, int battlePassCase = 0, bool busyRewards = false)
     {
         var peers = new List<TcpPeer>();
         var locations = new Dictionary<ushort, int>();
@@ -605,18 +605,7 @@ internal static partial class FiendwarRaidTcpTests
             }
             if (count == 8)
             {
-                // 屏障ACK可先于命令门释放；先等上条请求真正收尾，截止回调期间不再发探针抢门。
-                foreach (var session in Sessions(peers.ToArray()))
-                {
-                    That(session.CommandGate.Wait(TimeSpan.FromSeconds(5)), "自动发奖截止前原命令已结束");
-                    session.CommandGate.Release();
-                }
-                clock.Advance(20);
-                That(SpinWait.SpinUntil(AutomaticRewardsCommitted, TimeSpan.FromSeconds(10)),
-                    "八人不发送659确认或手动660，到20秒即全部提交两类奖励，不多等120秒");
-                That(SpinWait.SpinUntil(() => Sessions(peers.ToArray()).All(session =>
-                    session.RaidCombatView()?.State == AntonRaidBattleState.Completed), TimeSpan.FromSeconds(10)),
-                    "自动发奖全员确认后沿原完成态收尾");
+                VerifyAutomaticRewards(freshBattle);
                 foreach (var peer in peers) Drain(peer);
             }
             foreach (var peer in peers)
@@ -683,9 +672,115 @@ internal static partial class FiendwarRaidTcpTests
                 is [[150L, 150L]]), "团队翻牌直接到账150不渝，完整团队和本人结果不重复发放");
             That(guildSnapshot == fixture.Snapshot("SELECT * FROM guild_contribution_events WHERE source=5 ORDER BY character_id"),
                 "通关贡献不依赖660翻牌，领取及重复请求均不再发分");
+            if (busyRewards)
+            {
+                // 已补领的原忙门成员断线再选角，不能把已完成局当作新恢复权益。
+                var old = peers[0];
+                var owner = Sessions([old])[0].ReadLukeDisconnectActorHint()!.Owner;
+                string Ledger() => fixture.Snapshot("SELECT * FROM character_raid_reward_receipts WHERE character_id=$p0 ORDER BY kind", old.Id) +
+                    fixture.Snapshot("SELECT * FROM character_inventory_items WHERE character_id=$p0 ORDER BY item_uid", old.Id) +
+                    fixture.Snapshot("SELECT * FROM account_material_balances ORDER BY account,item_id") +
+                    fixture.Snapshot("SELECT * FROM inventory_audit_log WHERE character_id=$p0 ORDER BY audit_id", old.Id);
+                string before = Ledger();
+                old.Dispose();
+                That(SpinWait.SpinUntil(() => !owner.IsCurrent, TimeSpan.FromSeconds(5)), "补领后原连接已释放");
+                using var fresh = Open(fixture, owner.Account, gamePort: ChannelTcpTests.Endpoints(fixture)[39], channelNumber: 39);
+                // 同频道从57/1招募街重登走非房间恢复序列，124后才有最终24。
+                fresh.Select(resumeTown: true, room: false, premiumContracts: true);
+                var replay = AntonTcpProbe.Barrier(fresh, "fiendwar reward reconnect");
+                That(fresh.Id == old.Id && !replay.Any(row => row is { Kind: 0, Opcode: 600 }) && Ledger() == before, "补领后同角色断线重登不重复发奖，不增加库存、余额或审计");
+            }
             Console.WriteLine("PASS fiendwar native encounter roster=" + count);
         }
         finally { foreach (var peer in peers) peer.Dispose(); }
+
+        void VerifyAutomaticRewards(AntonRaidBattle battle)
+        {
+            var sessions = Sessions(peers.ToArray());
+            int phase = battle.View.Phase;
+            var frozen = peers.Select(p => battle.LukeEligibility(p.Id, phase)).ToArray();
+            long Deadline() => clock.PendingDeadlines.Single(row => row.Instance == battle.Instance).Due;
+            long deadline = Deadline();
+            That(deadline == clock.GetTimestamp() + 20_000 && frozen.All(row => row is { Eligible: true }),
+                "八人权益已冻结，按原实例登记的20秒演出期限结算");
+            clock.DrainBeforeReward(deadline);
+            foreach (var session in sessions)
+            {
+                That(session.CommandGate.Wait(TimeSpan.FromSeconds(5)), "自动发奖截止前原命令已结束");
+                session.CommandGate.Release();
+            }
+            That(Deadline() == deadline && battle.DueLukeRewards().Length == 0 && peers.All(p => Kinds(p).Length == 0),
+                "排空非团本回调不提前领取或移动奖励截止");
+            var attempts = new System.Collections.Concurrent.ConcurrentQueue<LukeRaidClockTests.Clock.AttemptRow>();
+            long retry = 0;
+            bool whole = false, partial = false;
+            clock.Trace = row =>
+            {
+                // 诊断回调在释放命令门、确认第一份原回执之后，下一kind尝试之前。
+                if (busyRewards && row.Character == peers[1].Id && row.Confirmed && row.Kind == 1)
+                    partial = sessions[1].CommandGate.Wait(0);
+                attempts.Enqueue(row);
+            };
+            try
+            {
+                if (busyRewards) That(whole = sessions[0].CommandGate.Wait(0), "指定成员整轮占门");
+                clock.Advance(20);
+                if (busyRewards)
+                {
+                    That(SpinWait.SpinUntil(() => attempts.Count == 16 && clock.PendingDeadlines.Any(row =>
+                        row.Instance == battle.Instance && row.Due > deadline), TimeSpan.FromSeconds(10)),
+                        "首轮结束后由原实例重新登记下一奖励deadline");
+                    retry = Deadline();
+                    That(partial && retry == deadline + 1000 && battle.View.State == AntonRaidBattleState.Reward &&
+                        peers.Select(p => battle.LukeEligibility(p.Id, phase)).SequenceEqual(frozen),
+                        "忙门不丢冻结资格，不以局部到账冒充完成，第21秒重调度");
+                    for (int i = 0; i < peers.Count; i++)
+                    {
+                        byte[] expected = i == 0 ? [] : i == 1 ? [1] : [0, 1];
+                        That(Kinds(peers[i]).SequenceEqual(expected) && new byte[] { 0, 1 }.All(kind =>
+                            battle.HasConfirmedLukeReward(peers[i].Id, phase, kind) == expected.Contains(kind)),
+                            "首轮整人忙零条、部分忙仅第一种，其余六人均两条；库与确认集合一致");
+                    }
+                    sessions[1].CommandGate.Release(); partial = false;
+                    sessions[0].CommandGate.Release(); whole = false;
+                    clock.Advance(checked((int)((retry - clock.GetTimestamp()) / 1000)));
+                }
+                That(SpinWait.SpinUntil(AutomaticRewardsCommitted, TimeSpan.FromSeconds(10)), busyRewards
+                    ? "实际重排截止仅补未完成的三条，八人全部提交两类奖励"
+                    : "八人不发送659确认或手动660，到20秒即全部提交两类奖励，不多等120秒");
+                That(SpinWait.SpinUntil(() => sessions.All(session =>
+                    session.RaidCombatView()?.State == AntonRaidBattleState.Completed), TimeSpan.FromSeconds(10)),
+                    "自动发奖全员确认后沿原完成态收尾");
+                That(attempts.Count == (busyRewards ? 19 : 16) && attempts.All(row => row.Instance == battle.Instance &&
+                    row.Phase == phase && (row.Acquired ? row.Committed && row.Confirmed && row.Rejection is null :
+                        !row.Committed && !row.Confirmed && row.Rejection == "busy" && row.Tick == deadline)) &&
+                    !clock.PendingDeadlines.Any(row => row.Instance == battle.Instance), "仅忙门未提交，完成即撤销本实例时钟");
+                foreach (var peer in peers)
+                {
+                    That(Kinds(peer) is [0, 1], "原实例本阶段两类回执各一条");
+                    foreach (byte kind in new byte[] { 0, 1 })
+                    {
+                        bool busy = busyRewards && (peer == peers[0] || peer == peers[1] && kind == 0);
+                        var rows = attempts.Where(row => row.Character == peer.Id && row.Kind == kind).ToArray();
+                        That(rows.Length == (busy ? 2 : 1) && rows[0].Acquired != busy && rows[^1].Confirmed &&
+                            rows[^1].Tick == deadline + (busy ? 1000 : 0), "只在原deadline或实登重试刻确认一次");
+                    }
+                }
+            }
+            finally
+            {
+                clock.Trace = null;
+                if (whole) sessions[0].CommandGate.Release();
+                if (partial) sessions[1].CommandGate.Release();
+                long next = clock.PendingDeadlines.SingleOrDefault(row => row.Instance == battle.Instance).Due;
+                foreach (var row in attempts)
+                    Console.WriteLine($"fiendwar-auto {row} deadline={deadline} next={(row.Tick == deadline && retry != 0 ? retry : next)}");
+            }
+
+            byte[] Kinds(TcpPeer peer) => fixture.Query("SELECT kind FROM character_raid_reward_receipts WHERE character_id=$p0 " +
+                "AND raid_type=2 AND instance_id=$p1 AND phase=$p2 ORDER BY kind", peer.Id, battle.Instance.ToString("N"), phase)
+                .Select(row => Convert.ToByte(row[0])).ToArray();
+        }
 
         bool AutomaticRewardsCommitted() => peers.All(peer => fixture.Query(
             "SELECT count(*) FROM character_raid_reward_receipts WHERE character_id=$p0 AND raid_type=2", peer.Id) is [[2L]]);

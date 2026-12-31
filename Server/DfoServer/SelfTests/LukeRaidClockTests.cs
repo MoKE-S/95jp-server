@@ -402,8 +402,30 @@ internal static class LukeRaidClockTests
         }
     }
 
-    internal sealed class Clock(DateTimeOffset? origin = null) : TimeProvider
+    internal sealed class Clock(DateTimeOffset? origin = null) : TimeProvider, IAutomaticRewardTrace
     {
+        internal readonly record struct AttemptRow(Guid Instance, int Phase, ushort Character, byte Kind,
+            bool Acquired, string? Rejection, bool Committed, bool Confirmed, long Tick);
+        internal Action<AttemptRow>? Trace;
+        void IAutomaticRewardTrace.Attempt(Guid instance, int phase, ushort character, byte kind, bool acquired,
+            string? rejection, bool committed, bool confirmed) =>
+            Trace?.Invoke(new(instance, phase, character, kind, acquired, rejection, committed, confirmed, GetTimestamp()));
+
+        // 漩涡战场可只推进时间不执行回调。先在当前刻排空积压，不能把触发 Delay
+        // 当作异步投影已完成：本夹具的循环过门并释放后才重新登记下一轮等待。
+        internal void DrainBeforeReward(long deadline)
+        {
+            bool Active(Timer t) => !t.Stopped && !t.Inert && t.Due != long.MaxValue;
+            int delays;
+            lock (gate) delays = timers.Count(t => Active(t) && t.State is Task);
+            Advance(0);
+            That(SpinWait.SpinUntil(() =>
+            {
+                lock (gate) return timers.Count(t => Active(t) && t.State is Task && t.Due > deadline) >= delays &&
+                    !timers.Any(t => Active(t) && t.State is not LukeRaidClocks.Lease && t.Due <= deadline);
+            }, TimeSpan.FromSeconds(5)), "非团本到期投影已重挂，奖励截止前无其它待触发工作");
+        }
+
         readonly List<Timer> timers = [];
         readonly object gate = new();
         long stamp;

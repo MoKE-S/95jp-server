@@ -49,14 +49,22 @@ internal static class PartyProjection
         })
     ];
 
-    internal static void PostRelayHint(GameConnectionContext context, PartySnapshot party, Func<bool> current)
+    internal static void PostRelayHint(GameConnectionContext context, PartySnapshot? party, Func<bool> current, bool returning = false)
     {
-        if (context.Session.Phase != SessionPhase.Town || context.PartyRelay is not { } relay ||
-            !party.Members.Any(m => m.Slot == party.Leader && ReferenceEquals(m.Actor.Session, context.Session)) ||
-            relay.AutoHint(party.Id, context.Session) is not { } hint) return;
+        var session = context.Session;
+        if (session.Phase != SessionPhase.Town || context.PartyRelay is not { } relay) return;
+        long visit = session.TownVisit;
+        long membership = session.PartyMembershipVersion;
+        if (party is not null && !party.Members.Any(m => m.Slot == party.Leader && ReferenceEquals(m.Actor.Session, session))) return;
+        var candidate = returning ? relay.ReturnHint(session, session.SelectionEpoch, visit, party?.Id, membership) : null;
+        if (candidate is null && party is not null)
+            candidate = relay.AutoHint(party.Id, session);
+        if (candidate is not { } hint) return;
         context.Sender.TryPost(0, (ushort)NotiPacketType.SERVER_NOTICE_MESSAGE,
             ServerNoticePackets.Chat("检测到队伍内直连不稳定。重新组队后可尝试 UDP 中继。"), "party_relay_auto_hint",
-            () => current() && context.Session.Phase == SessionPhase.Town && hint.Current(), afterWritten: hint.Written);
+            () => current() && session.Phase == SessionPhase.Town && session.TownVisit == visit &&
+                session.PartyMembershipVersion == membership && (party is null || context.PartyPublished?.Invoke(party) != false) &&
+                hint.Current(), afterWritten: hint.Written);
     }
 
     // 名册本身是业务通知。展示过期不能取消成员/队长更新；写后仅唤醒本连接补发最新增量。

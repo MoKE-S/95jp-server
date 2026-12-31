@@ -86,6 +86,21 @@ internal static class LukeRaidRunTests
             That(first.All(row => battle.HasDungeonContribution(row.Actor, row.Identity.InstanceId)), "释放占用不丢已提交的当前成员参与事实");
         }
         var quiet = script with { Phases = script.Phases.Select(phase => phase with { Rules = [] }).ToImmutableArray() };
+        // 三支小队并存，前两支源自同一个原始分队。第三支使用已满展示板的回退编号。
+        var split = Battle(quiet with { Phases = quiet.Phases.SetItem(0, quiet.Phases[0] with
+            { Dungeons = [new(10, RaidDungeonState.Open, "[hp]", 1, 1), new(11, RaidDungeonState.Open, "[hp]", 1, 1),
+                new(12, RaidDungeonState.Open, "[hp]", 1, 1)] }) });
+        for (ushort i = 0; i < 3; i++)
+        {
+            var pair = Bindings(i * 2)[..2];
+            var splitParty = new RaidRunGroup(new(i, [], 0, 1), 1);
+            using var token = split.ReserveDungeon(new(split.Instance, 0, 1, RaidKind.Luke) { Group = splitParty }, 10u + i, pair);
+            That(token is not null && splitParty.Squad == (i == 1 ? 2 : 1), "卢克拆队空槽优先，满槽回退");
+            token!.Install();
+            That(split.ReportStatusHp(pair[0].Actor, pair[0].Identity, new(splitParty.Squad,
+                [pair[0].Actor.Character, pair[1].Actor.Character], 0, 17, [88])) is not null, "拆队独立上报HP");
+        }
+        That(split.StatusSnapshot(split.View).Length == 3, "三队三图各自持有战况");
         var retained = Battle(quiet);
         var original = Bindings(0);
         var admission = new RaidDungeonIdentity(retained.Instance, 0, 1, RaidKind.Luke);

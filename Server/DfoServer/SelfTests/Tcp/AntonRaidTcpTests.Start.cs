@@ -95,8 +95,6 @@ internal static partial class AntonRaidTcpTests
             fixture.Query("SELECT count(DISTINCT action_name) FROM inventory_audit_log WHERE action_name LIKE 'anton_raid_start:%'") is [[1L]],
             "全团一笔持久扣票、迁移及同实例审计，不依赖通知推断SQL成功");
         string committed = fixture.Snapshot(), committedInventory = fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY 1,2");
-        members[1].Send(13);
-        Bytes(ReadUntil(members[1], 1, 13).Body, [0, 19, 0], "候战室普通13不能绕过攻坚队冻结名单");
 
         // 完整复现594多人分队消费者的C2S11：非首成员向本分队首成员发送mode0，无mode10邀请。
         for (int i = 1; i < members.Length; i++)
@@ -129,6 +127,19 @@ internal static partial class AntonRaidTcpTests
         That(fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY 1,2") == committedInventory &&
             fixture.Query("SELECT count(DISTINCT action_name) FROM inventory_audit_log WHERE action_name LIKE 'anton_raid_start:%'") is [[1L]],
             "多人选图返回不重复扣票，门票审计仍属于原开战实例");
+        // 132 已独立完成返营落点保存；以此刻的完整行核对 13 是否额外写库。
+        committed = fixture.Snapshot();
+        members[1].Send(13);
+        Bytes(ReadUntil(members[1], 1, 13).Body, [1], "候战室13只退普通小队");
+        leader.Send(1361, Build(w => { w.Write((byte)1); w.Write(key); }));
+        var afterPartyLeave = ReadUntil(leader, 1, 1361).Body;
+        var frozen = ReadMembers(afterPartyLeave, 6);
+        That(afterPartyLeave[0] == 1 && afterPartyLeave[1] == 1 && U32(afterPartyLeave, 2) == key &&
+            frozen.Length == 20 && frozen.Any(m => m.Character == members[1].Id && m.Squad == 1),
+            "13保留完整攻坚名册与原始分队");
+        That(fixture.Snapshot() == committed && fixture.Query("SELECT count(*) FROM characters WHERE town=19 AND area=2") is [[20L]] &&
+            fixture.Snapshot("SELECT * FROM character_inventory_items ORDER BY 1,2") == committedInventory,
+            "13保留完整攻坚名册、营地位置和原票据");
         var leaving = members[3]; ushort originalParty = U16(frames[3].Single(p => p.Opcode == 9).Body, 4);
         // 665 只允许退团者保存一次返街位置；其他角色仍逐列比较。
         var unchanged = string.Join(",", fixture.Query("SELECT name FROM pragma_table_info('characters') WHERE name NOT IN ('revision','area','x','y','direction') ORDER BY cid")

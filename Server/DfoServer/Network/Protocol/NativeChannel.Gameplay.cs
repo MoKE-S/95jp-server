@@ -46,12 +46,16 @@ internal sealed partial class NativeChannel
         var party = origin.PartyDungeon;
         if (party is null && (!ReferenceEquals(origin, destination) || records.Any(row => row.Appearance is null && row.Kind != 0))) return false;
         if (party is not null && !ReferenceEquals(party, destination.PartyDungeon)) return false;
-        var roster = party is not null && initial.Entry.RaidEntry is null &&
+        var roster = party is not null &&
             origin.Phase == Game.Session.SessionPhase.Dungeon && destination.Phase == Game.Session.SessionPhase.Dungeon &&
             !ReferenceEquals(origin, destination) && autoRelay?.NeedsAutoNativeSample(origin, destination) == true &&
             records.Any(NativeGameplayRecords.IsCombatEvidence)
             ? origin.CurrentParty?.Invoke() : null;
-        var recordFailure = roster is null ? null : autoRelay?.AutoNativeWritten(roster.Id, origin, destination);
+        var captain = roster?.Members.Single(m => m.Slot == roster.Leader);
+        var recordFailure = roster is null ? null : autoRelay?.AutoNativeWritten(roster.Id, origin, destination,
+            captain is not null && ReferenceEquals(captain.Actor.Session.PartyDungeon, party)
+                ? (new(captain.Actor.Session, captain.Actor.Character.Id, captain.Actor.Epoch), captain.Actor.Session.TownVisit,
+                    roster.FiendwarBattleId is not null || roster.PreyBattleId is not null) : null);
         void CombatWritten()
         {
             if (roster is null || !Current() || origin.Phase != Game.Session.SessionPhase.Dungeon ||

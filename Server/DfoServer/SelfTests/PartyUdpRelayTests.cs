@@ -11,6 +11,100 @@ namespace DfoServer;
 
 internal static partial class PartyUdpRelayTests
 {
+    static async Task ArenaGenerationAsync(bool same)
+    {
+        var clock = new TestClock();
+        await using var relay = new PartyUdpRelay(IPAddress.Loopback, IPAddress.Loopback, new int[4], clock, auto: true);
+        relay.Start();
+        var other = same ? IPAddress.Loopback : IPAddress.Parse("127.0.0.2");
+        using var a = OpenClient(); using var b = OpenClient(other); using var c = OpenClient(other);
+        var clients = new[] { a, b, c };
+        var players = clients.Select((client, i) =>
+        {
+            var player = new UdpRelayParticipant(new object(), (ushort)(41 + i), 1, () => true);
+            relay.Observe(player.Session, i == 0 ? IPAddress.Loopback : other, ClientPort(client));
+            return player;
+        }).ToArray();
+        var room = UdpRelayGroup.Arena(Guid.NewGuid());
+        ushort[] Start(int opponent)
+        {
+            var match = Guid.NewGuid();
+            int[] ids = [0, opponent];
+            relay.SetRoster(room, match, [players[0], players[opponent]]);
+            return relay.Rewrite(room, ids.Select(i => new PartyEndpointRow(players[i].Actor,
+                new(5, 1, 2, ClientPort(clients[i]), 512), 0)).ToArray(), match).Select(row => row.Endpoint.Port).ToArray();
+        }
+        var old = Start(1);
+        await ExchangeAsync(a, b, old[0], old[1]);
+        // Exchange 会重试探测；在上一局尚未释放时收完本机重复探测，不能将其当作迟到注入。
+        await Task.WhenAll(ExpectNoPacketAsync(a), ExpectNoPacketAsync(b));
+        var next = Start(2);
+        await ExchangeAsync(a, c, next[0], next[1], 32);
+        Send(a, old[1], 90); Send(b, old[0], 91);
+        await Task.WhenAll(ExpectNoPacketAsync(c), ExpectNoPacketAsync(a), ExpectNoPacketAsync(b));
+        That(old[1] != next[1] && old[0] != next[0], "同会话换对手避开上局两个方向");
+        relay.SetRoster(room, default, []);
+        room = UdpRelayGroup.Arena(Guid.NewGuid());
+        clock.Advance(TimeSpan.FromSeconds(29));
+        var third = Start(1);
+        if (same) That(third.SequenceEqual(new[] { ClientPort(a), ClientPort(b) }), "同 IP 四入口均退休时整组回退");
+        else That(third[0] != old[0] && third[1] != old[1] && third[0] != next[0] && third[1] != next[1] &&
+            third.All(relay.PortNumbers.Contains), "换房仍按方向避让，不冻结跨 IP 其它入口");
+        relay.SetRoster(room, default, []);
+        clock.Advance(TimeSpan.FromSeconds(1)); relay.MaintainAutoRetired();
+        var latest = Start(2);
+        That(latest.SequenceEqual(old), "30秒后原入口可安全复用");
+        await ExchangeAsync(a, c, latest[0], latest[1], 64);
+    }
+
+    static async Task SharedArenaIngressAsync()
+    {
+        var clock = new TestClock();
+        await using var relay = new PartyUdpRelay(IPAddress.Loopback, IPAddress.Loopback, new int[4], clock, auto: true);
+        relay.Start();
+        var clients = Enumerable.Range(0, 6).Select(_ => OpenClient()).ToArray();
+        try
+        {
+            var players = clients.Select((client, i) =>
+            {
+                var player = new UdpRelayParticipant(new object(), (ushort)(71 + i), 1, () => true);
+                relay.Observe(player.Session, IPAddress.Loopback, ClientPort(client));
+                return player;
+            }).ToArray();
+            var rooms = Enumerable.Range(0, 3).Select(_ => UdpRelayGroup.Arena(Guid.NewGuid())).ToArray();
+            ushort[] Publish(int room)
+            {
+                var match = Guid.NewGuid();
+                var pair = players[(2 * room)..(2 * room + 2)];
+                relay.SetRoster(rooms[room], match, pair);
+                return relay.Rewrite(rooms[room], pair.Select(p => new PartyEndpointRow(p.Actor,
+                    new(5, 1, 2, 1234, 512), 0)).ToArray(), match).Select(r => r.Endpoint.Port).ToArray();
+            }
+            var old = Publish(0);
+            var separate = Publish(1);
+            var live = Publish(2);
+            That(old.SequenceEqual(live) && old.All(relay.PortNumbers.Contains) && !old.Intersect(separate).Any(),
+                "同IP三局同时通告，第一局尚未学习，第三局与它共用入口");
+            await ExchangeAsync(clients[4], clients[5], live[0], live[1]);
+            relay.SetRoster(rooms[0], default, []);
+            relay.Forget(players[0].Session); relay.Forget(players[1].Session);
+            await ExchangeAsync(clients[4], clients[5], live[0], live[1], 32);
+            clock.Advance(TimeSpan.FromSeconds(27)); // 超过重绑定空闲期；旧来源没有精确退休记录。
+            Send(clients[0], old[1], 90); Send(clients[1], old[0], 91);
+            await Task.WhenAll(clients.Select(ExpectNoPacketAsync));
+            await ExchangeAsync(clients[4], clients[5], live[0], live[1], 48);
+            await ExchangeAsync(clients[2], clients[3], separate[0], separate[1], 64);
+            using var changed = OpenClient();
+            relay.Observe(players[4].Session, IPAddress.Loopback, ClientPort(changed));
+            clock.Advance(TimeSpan.FromSeconds(2));
+            Send(changed, live[1], 89);
+            await ExpectNoPacketAsync(clients[5]);
+            clock.Advance(TimeSpan.FromSeconds(1));
+            await ExchangeAsync(changed, clients[5], live[0], live[1], 96);
+        }
+        finally { foreach (var client in clients) client.Dispose(); }
+    }
+
     internal static async Task RunAsync()
     {
         var arguments = new Dictionary<string, string>
@@ -34,6 +128,8 @@ internal static partial class PartyUdpRelayTests
         }
         catch (InvalidDataException error) { That(error.Message.Contains("4..16", StringComparison.Ordinal), "启动说明端口数不足"); }
 
+        await SharedArenaIngressAsync();
+        foreach (bool same in new[] { true, false }) await ArenaGenerationAsync(same);
         await SameAddressSharedReportAsync(sourceMatchesReport: false);
         await SameAddressSharedReportAsync(sourceMatchesReport: true);
 
@@ -99,6 +195,10 @@ internal static partial class PartyUdpRelayTests
             foreach (var participant in participants) relay.Forget(participant.Session);
             relay.Observe(participants[0].Session, IPAddress.Loopback, ClientPort(firstIp));
             relay.Observe(participants[1].Session, IPAddress.Parse("127.0.0.2"), ClientPort(otherIp));
+            relay.SetRoster(solo, default, participants[..2]);
+            That(ReferenceEquals(relay.Rewrite(solo, rows), rows), "不完整名册不能部分改写");
+            That(relay.Rewrite(solo, rows[..2]).SequenceEqual(rows[..2]), "旧决斗占满本 IP 全部入口，普通组队整组回退");
+            clock.Advance(TimeSpan.FromSeconds(30));
             relay.SetRoster(solo, default, participants[..2]);
             var soloPorts = relay.Rewrite(solo, rows[..2]).Select(row => row.Endpoint.Port).ToArray();
             await ExchangeAsync(firstIp, otherIp, soloPorts[0], soloPorts[1], 96);

@@ -75,6 +75,7 @@ internal static class TcpRegressionTests
         ("battle-pass-period-weekly", BattlePassOnlinePeriodTcpTests.WeeklyAsync),
         ("battle-pass-period-utc", BattlePassOnlinePeriodTcpTests.UtcAsync),
         ("fiendwar-raid-flow", FiendwarRaidTcpTests.RunAsync),
+        ("fiendwar-reward-busy", FiendwarRaidTcpTests.RunBusyAsync),
         ("fiendwar-board-rules", (_, _, resources) => FiendwarBattlefieldTests.RunBoardProjectionAsync(resources.Archive)),
         ("fiendwar-tick-rules", async (_, _, resources) =>
         {
@@ -246,6 +247,7 @@ internal static class TcpRegressionTests
         ("party-directory", async (_, _, _) => await PartyFramePublicationTests.RunAsync()),
         ("party-dungeon", PartyDungeonTcpTests.RunAsync),
         ("party-detach-stale-gen", PartyDungeonTcpTests.RunDetachStressAsync),
+        ("raid-relay-auto", AntonRaidRejoinTcpTests.RunAutoAsync),
         ("party-relay-auto-wire", PartyDungeonTcpTests.RunAutoRelayAsync),
         ("party-relay-auto", (_, _, _) => PartyUdpRelayTests.RunAutoAsync()),
         ("party-udp-relay-core", (_, _, _) => PartyUdpRelayTests.RunAsync()),
@@ -937,6 +939,7 @@ internal static class TcpRegressionTests
         ("chat-emoticon", ChatEmoticonTcpTests.RunAsync),
         ("packet-compatibility", (_, _, resources) => { PacketCompatibilityTests.Run(resources.Characters); return Task.CompletedTask; }),
         ("luke-scene-namespace", LukeSceneNamespaceTcpTests.RunAsync),
+        ("raid-regroup", (_, _, _) => { RaidCreateFlowTests.RunCore(); return Task.CompletedTask; }),
         ("raid-create", RaidCreateTcpTests.RunAsync),
         ("anton-raid", AntonRaidTcpTests.RunAsync),
         ("anton-raid-rejoin", AntonRaidRejoinTcpTests.RunAsync),
@@ -1088,7 +1091,7 @@ internal static class TcpRegressionTests
 
     public static async Task RunAsync(ServerOptions options, string? selection = null)
     {
-        if (selection is "shop" or "adventure-weekly" && Environment.GetEnvironmentVariable(TcpTestFixture.FixtureReopenRoot) is { } reopenRoot)
+        if (selection is "shop" or "adventure-weekly" or "fiendwar-recovery" && Environment.GetEnvironmentVariable(TcpTestFixture.FixtureReopenRoot) is { } reopenRoot)
         {
             Environment.SetEnvironmentVariable(TcpTestFixture.FixtureReopenRoot, null);
             await TcpTestFixture.RunFixtureReopenAsync(options, reopenRoot, selection);

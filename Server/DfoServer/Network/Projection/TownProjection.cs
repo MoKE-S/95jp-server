@@ -887,6 +887,7 @@ internal sealed partial class TownProjection(TownCatalog towns, CharacterStatCom
         // 先安装城镇场景，再启动本阶段演出，避免24重建场景清掉刚收到的601/587。
         if (receipt.RaidBattleChange is not null && CanSend()) context.Session.PublishRaidCombat();
         RaidCombatProjection.RestoreStatusForScene(context, SceneCurrent);
+        PartyProjection.PostRelayHint(context, context.Session.CurrentParty?.Invoke(), SceneCurrent, returning: true);
     }
 
     internal static async Task PublishExitEnterCountsAsync(GameConnectionContext context,

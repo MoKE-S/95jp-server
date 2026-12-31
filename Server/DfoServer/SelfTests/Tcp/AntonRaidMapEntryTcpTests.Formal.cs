@@ -131,8 +131,9 @@ internal static partial class AntonRaidMapEntryTcpTests
                     "全分队29保留真实起点与完整22B演员列表");
                 Bytes(map, first.Single(p => p.Opcode == 29).Body, "共享Run同房间、seed、演员key");
             }
-            That(sessions[0].PartyDungeon == sessions[1].PartyDungeon && scene.Entry.RaidEntry ==
-                new RaidDungeonIdentity(sessions[0].StartedRaid!.InstanceId, 0, 1) && scene.Entry.DisableClearReward &&
+            That(sessions[0].PartyDungeon == sessions[1].PartyDungeon && scene.Entry.RaidEntry is { Group: { } group } identity &&
+                group.Matches(parties.Current(sessions[0])) && identity == sessions[1].CurrentFormalDungeonScene()!.Entry.RaidEntry &&
+                identity == new RaidDungeonIdentity(sessions[0].StartedRaid!.InstanceId, 0, 1) { Group = group } && scene.Entry.DisableClearReward &&
                 scene.Entry.DisableMonsterAndClearExperience && scene.Entry.CoinLimit == 12 && scene.Entry.AllowsCompanionAi,
                 "实际Run绑定原Battle/阶段/分队，保留DGN共享12币且不授予普通经济，保留GM同伴资源准入");
             string loadingCommitted = fixture.Snapshot("SELECT * FROM character_dungeon_state ORDER BY character_id");

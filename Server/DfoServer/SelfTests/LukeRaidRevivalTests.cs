@@ -29,6 +29,26 @@ internal static class LukeRaidRevivalTests
             [new(0, 1, [new(100, 1)], [])], new(0, (byte)phase, 1, 0, 0, 0))).ToImmutableArray();
         var battle = new AntonRaidBattle(script, kind: RaidKind.Luke, revival: new("fixture/shared-manual-coins"));
         foreach (var actor in actors) That(battle.Join(actor, policies), "配额领域登记同一当前actor");
+        // 原分队拆开后，第一队的未完成复活不应独占该展示号。
+        var splitScript = script with { Phases = script.Phases.SetItem(0, script.Phases[0] with
+            { Dungeons = script.Phases[0].Dungeons.Add(script.Phases[0].Dungeons[0] with { Id = 11 }) }) };
+        var split = new AntonRaidBattle(splitScript, kind: RaidKind.Luke, revival: new("fixture/shared-manual-coins"));
+        foreach (var member in actors[..4]) That(split.Join(member, policies), "原同分队角色登记");
+        RaidDungeonIdentity Team(ushort id) => new(split.Instance, 0, 1, RaidKind.Luke) { Group = new(new(id, [], 0, 1), 1) };
+        var group = Team(1); var otherGroup = Team(2);
+        var firstId = Guid.NewGuid(); var secondId = Guid.NewGuid();
+        var left = actors[..2].Select(a => (a, new DungeonRunIdentity(a.Character, 0, 1, firstId, 1))).ToArray();
+        var right = actors[2..4].Select(a => (a, new DungeonRunIdentity(a.Character, 0, 1, secondId, 1))).ToArray();
+        using (var reserved = split.ReserveDungeon(group, 10, left)!) reserved.Install();
+        using (var revival = split.ReserveLukeRevival(left[0].a, left[0].Item2, 1))
+        {
+            That(revival is not null, "第一队已占复活事务");
+            foreach (var row in left) split.ReleaseDungeon(row.a, firstId);
+            That(split.ReserveDungeon(group, 11, right) is null && split.ReserveDungeon(Team(3), 11, left) is null,
+                "原组与原成员不能跨未完成的复活预留");
+            using var independent = split.ReserveDungeon(otherGroup, 11, right);
+            That(independent is not null, "原同分队其他两人可以在复活事务期间独立入图");
+        }
         var first = Enter(0, 10, 1, actors.Take(4).ToArray());
         That(battle.ReportStatusHp(first[0].Actor, first[0].Identity,
             new(1, [.. first.Select(row => row.Actor.Character)], 0, 17, [73, 41])) is not null,

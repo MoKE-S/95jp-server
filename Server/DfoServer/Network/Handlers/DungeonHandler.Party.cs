@@ -253,8 +253,6 @@ internal sealed partial class DungeonHandler
             await context.Reply(CmdPacketType.EPLP_COMMAND, DungeonSettlementPackets.ResultCommand(1, (byte)DungeonResultOption.ReturnTown),
                 "party_result_return", () => context.Session.CanPublishTravel(travel));
             await town.ReturnFromFormalDungeonAsync(context, travel, "party_result_town");
-            if (context.Session.CurrentParty?.Invoke() is { } party)
-                PartyProjection.PostRelayHint(context, party, () => context.Session.MatchesSelection(travel.SelectionEpoch, travel.Character.Id));
             return;
         }
         if (notice.Kind is PartyDungeonNoticeKind.RaidSelection or PartyDungeonNoticeKind.Selection or PartyDungeonNoticeKind.ResultSelection && notice.Selection is { } selection)

@@ -28,10 +28,14 @@ internal static class AntonRaidRejoinTcpTests
     public static Task RunClientNotifyGapAsync(ServerOptions source, string root, TcpTestResources resources) =>
         RunCaseAsync(source, root, resources, enabled: true, inRun: true, clientNotifyGap: true);
 
+    internal static Task RunAutoAsync(ServerOptions source, string root, TcpTestResources resources) =>
+        RunCaseAsync(source with { PartyRelayEnabled = true, PartyRelayAuto = true, PartyRelayPorts = "auto",
+            PartyRelayAddress = "127.0.0.10" }, root, resources, enabled: true, relay: true);
+
     static async Task RunCaseAsync(ServerOptions source, string root, TcpTestResources resources, bool enabled,
-        bool inRun = false, bool clientNotifyGap = false)
+        bool inRun = false, bool clientNotifyGap = false, bool relay = false)
     {
-        string name = clientNotifyGap ? "anton-raid-rejoin-client-notify" : inRun ? "anton-raid-rejoin-recover" :
+        string name = relay ? "raid-relay-auto" : clientNotifyGap ? "anton-raid-rejoin-client-notify" : inRun ? "anton-raid-rejoin-recover" :
             enabled ? "anton-raid-rejoin" : "anton-raid-rejoin-off";
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, name), resources: resources);
         Directory.CreateDirectory(fixture.Options.DataDirectory);
@@ -66,7 +70,7 @@ internal static class AntonRaidRejoinTcpTests
                 new InventoryService(items.Items, items.GoldLimits, items.EpicPieces).Grant(created, [new(10096296, 2)]));
         }
         using var leader = Open(fixture, "antonrejoin0", gamePort: endpoints[19], channelNumber: 19);
-        using var member = Open(fixture, "antonrejoin1", gamePort: endpoints[19], channelNumber: 19);
+        using var member = Open(fixture, "antonrejoin1", gamePort: endpoints[19], channelNumber: 19, localAddress: relay ? "127.0.0.2" : null);
         leader.Select();
         member.Select();
         AntonRaidTcpTests.Drain(leader);
@@ -86,7 +90,7 @@ internal static class AntonRaidRejoinTcpTests
         AntonRaidTcpTests.Drain(member);
         leader.Send(669, Build(w => { w.Write(0u); w.Write((uint)leader.Id); w.Write(1u); }));
         AntonRaidTcpTests.Until(leader, 1, 669);
-        leader.Send(669, Build(w => { w.Write(0u); w.Write((uint)member.Id); w.Write(1u); }));
+        leader.Send(669, Build(w => { w.Write(0u); w.Write((uint)member.Id); w.Write(relay ? 2u : 1u); }));
         AntonRaidTcpTests.Until(leader, 1, 669);
         AntonRaidTcpTests.Drain(leader);
         AntonRaidTcpTests.Drain(member);
@@ -94,6 +98,11 @@ internal static class AntonRaidRejoinTcpTests
         Bytes(ReadUntil(leader, 1, 666).Body, [1], "两人覆盖完成开战");
         QuietDrain(leader);
         QuietDrain(member);
+        if (relay)
+        {
+            await PartyDungeonTcpTests.RaidRelayAsync(fixture, leader, member);
+            return;
+        }
         RaidDungeonCatalog? runCatalog = null;
         byte[]? recordedResult = null;
         byte[]? runInfo = null, runMap = null, entrySnapshot = null;

@@ -78,6 +78,48 @@ internal static class AntonRaidEntryTests
                 member.Actor.Session.CurrentDungeonSelection!.Id))).ToArray();
         leader.CancelRaidDungeonSelection(latest);
         foreach (var member in party.Members) member.Actor.Session.ReturnFromDungeonSelection(restorePosition: false);
+        var original = leader.StartedRaid!;
+        var a = actors[2].Session; var b = actors[3].Session; var cross = actors[7].Session;
+        That(parties.Leave(b, leaveWaitingRoom: true).Accepted && parties.Leave(leader, 2).Accepted &&
+            a.StartedRaid == original && b.StartedRaid == original && a.Selected!.Position is { Town: 19, Area: 2 },
+            "13/14只离开小队，不返街或退团");
+        That(parties.SetInformation(a, 0, PartySettings.Default with { Capacity = 1 }).Accepted &&
+            !parties.Invite(a, b, 0).Accepted && parties.SetInformation(a, 1, PartySettings.Default).Accepted &&
+            parties.Invite(b, a, 0).Accepted && parties.Respond(a, actors[3].Character, 0, true).Accepted,
+            "建单人队、修改容量、申请入队");
+        That(parties.Leave(cross).Accepted && parties.Invite(a, cross, 1).Accepted, "另一分队成员可收邀");
+        var left = service.Select(leader, 210, parties.Current(leader), out _);
+        var right = service.Select(a, 210, parties.Current(a), out _);
+        That(left.Length == 2 && right.Length == 2 && !parties.Leave(a).Accepted, "同分队拆成两队独立选图，不能在选图时退队");
+        var g1 = leader.CurrentDungeonSelection!.Raid!.Admission.Group!;
+        var g2 = a.CurrentDungeonSelection!.Raid!.Admission.Group!;
+        using (var one = battle.ReserveDungeon(identity with { Group = g1 }, 210, Bind(actors[..2])))
+        using (var two = battle.ReserveDungeon(identity with { Group = g2 }, 210, Bind(actors[2..4])))
+        {
+            That(one is not null && two is not null && g1.Squad == 1 && g2.Squad == 2 &&
+                b.CurrentDungeonSelection!.Raid!.Admission.Squad == 2 &&
+                battle.ReserveDungeon(identity with { Group = g1 }, 210, Bind(actors[4..6])) is null,
+                "并存预留按真实小队互斥，队长原展示槽被占用后全队共享空槽");
+        }
+        leader.CancelRaidDungeonSelection([..left, ..right]);
+        foreach (var row in actors[..4]) row.Session.ReturnFromDungeonSelection(false);
+        That(!parties.Respond(cross, actors[2].Character, 1, true).Accepted, "选图后回营不能复活旧邀请");
+        That(parties.Invite(a, cross, 2).Accepted && parties.Respond(cross, actors[2].Character, 2, true).Accepted &&
+            parties.TransferLeader(a, 2).Accepted, "跨分队重组并委任新队长");
+        var mixed = service.Select(cross, 210, parties.Current(cross), out _);
+        That(mixed.Length == 3 && mixed[0].Recipient.Actor.Session == cross &&
+            mixed.All(m => m.Recipient.Actor.Session.CurrentDungeonSelection!.Raid!.Admission.Squad == 2) &&
+            leader.StartedRaid == original && original.Participants.Count(p => p.Squad == 1) == 4,
+            "混编按新队长入场，原始翻牌分组不变");
+        cross.CancelRaidDungeonSelection(mixed);
+        foreach (var m in mixed) m.Recipient.Actor.Session.ReturnFromDungeonSelection(false);
+        foreach (var m in new[] { a, b, cross }) That(parties.Leave(m).Accepted, "解散混编队");
+        foreach (var i in new[] { 2, 3, 7 })
+        {
+            int host = i == 7 ? 4 : 0;
+            That(parties.Invite(actors[host].Session, actors[i].Session, 0).Accepted &&
+                parties.Respond(actors[i].Session, actors[host].Character, 0, true).Accepted, "同团原地重新组队");
+        }
         PhaseProgress(actors[0], actors[1], actors[2]);
         PhaseZeroRemaining(actors);
 
