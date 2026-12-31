@@ -1,20 +1,16 @@
-using System.Collections.Immutable;
 using DfoServer.Game.Party;
 
 namespace DfoServer.Game.Raids;
 
 // 预约仅保存原身份与聚合引用，不保存离线角色资产。
-internal sealed record LukeRaidPartyIdentity(ushort Id, SemaphoreSlim Commands,
-    ImmutableArray<(ushort Character, byte Slot)> Members);
+internal sealed record LukeRaidPartyIdentity(ushort Id, SemaphoreSlim Commands);
 internal sealed class LukeRaidRejoinReservation(RaidActor original, AntonRaidBattle battle,
     PartySnapshot? party, byte partySlot, int phase)
 {
     internal RaidActor Original { get; } = original;
     internal AntonRaidBattle Battle { get; } = battle;
-    readonly LukeRaidPartyIdentity? originalParty = party is null ? null : new(party.Id, party.Commands,
-        party.Members.Select(member => (member.Actor.Character.Id, member.Slot)).ToImmutableArray());
-    internal LukeRaidPartyIdentity OriginalParty => originalParty ?? throw new InvalidOperationException("漩涡重返不恢复旧临时队伍");
-    internal ushort? OriginalPartyId => originalParty?.Id;
+    internal LukeRaidPartyIdentity? OriginalParty { get; } = party is null ? null : new(party.Id, party.Commands);
+    internal ushort? OriginalPartyId => OriginalParty?.Id;
     internal int? FiendwarArea { get; init; }
     internal byte PartySlot { get; } = partySlot;
     internal int Phase { get; } = phase;
@@ -65,8 +61,8 @@ internal sealed class LukeRaidRejoin(RaidRegistry registry, PartyService parties
         var member = expected.Members.Single(m => m.Actor == actor);
         var party = parties.Current(actor.Session);
         var own = party?.Members.SingleOrDefault(m => ReferenceEquals(m.Actor.Session, actor.Session));
-        if (battle.Kind == RaidKind.Luke && (party is null || own is null ||
-            party.Settings != RaidPreparationPlan.NativePartySettings(member.Squad))) return null;
+        if (battle.Kind == RaidKind.Luke && party is not null && (own is null || party.Members.Any(m =>
+            !expected.Members.Any(r => ReferenceEquals(m.Actor.Session, r.Actor.Session) && m.Actor.Epoch == r.Actor.Epoch)))) return null;
         var fact = new AntonRaidDisconnectFact(actor.Owner.Account, actor.Character, actor.Epoch, actor.Owner,
             expected.Key, battle.Instance, actor.Channel, member.Slot, member.Squad, null, false)
             { Luke = new(actor, battle, party, own?.Slot ?? 0, battle.View.Phase)
@@ -113,11 +109,10 @@ internal sealed class LukeRaidRejoin(RaidRegistry registry, PartyService parties
             return new(false, "instance-unavailable");
         bool preyTeam = raid is { Type: 3, Guide: false } && !reservation.Battle.PreyGuide;
         if (reservation.Bound is { } bound)
-            return bound == actor && ReferenceEquals(actor.Session.CurrentRaidBattle(actor), reservation.Battle) && registry.Find(actor) is { } current &&
-                (raid.Type == 2 || preyTeam || parties.Current(actor.Session) is not null)
+            return bound == actor && ReferenceEquals(actor.Session.CurrentRaidBattle(actor), reservation.Battle) && registry.Find(actor) is { } current
                 ? new(true, "already-bound", current, parties.Current(actor.Session), reservation.Battle.View) : new(false, "reservation-consumed");
-        var ordinary = raid.Type == 2 || preyTeam ? null : parties.Snapshot().SingleOrDefault(p => p.Settings == RaidPreparationPlan.NativePartySettings(fact.Squad) &&
-            p.Members.Any(m => raid.Members.Any(r => r.Squad == fact.Squad && ReferenceEquals(r.Actor.Session, m.Actor.Session))));
+        var ordinary = raid.Type == 1 && reservation.OriginalParty is { } original
+            ? parties.Snapshot().SingleOrDefault(p => p.Id == original.Id && ReferenceEquals(p.Commands, original.Commands)) : null;
         var actors = raid.Members.Select(m => m.Actor).Append(actor).ToArray();
         var gates = actors.Select(m => m.Session.CommandGate).Concat(ordinary is null ? [] : new[] { ordinary.Commands })
             .Where(command => !callerCommandHeld || !ReferenceEquals(command, actor.Session.CommandGate)).Distinct().ToArray();
@@ -167,13 +162,14 @@ internal sealed class LukeRaidRejoin(RaidRegistry registry, PartyService parties
                     return new(true, "bound-without-wire", restoredPrey, null, reservation.Battle.View);
                 }
                 RaidParty? restored = null;
-                var restoredParty = parties.RestoreLukeRaidMember(ordinary, reservation.OriginalParty, actor, reservation.PartySlot, fact.Squad, _ =>
+                bool Install(PartySnapshot? _)
                 {
                     restored = registry.RestoreLukeMember(raid, fact, actor, () => reservation.Battle.RestoreLukeMember(reservation, actor,
                         () => actor.Session.InstallLukeRejoin(actor, reservation.Battle)));
                     return restored is not null;
-                });
-                if (restoredParty is null) return new(false, "binding-conflict");
+                }
+                if (raid.Type != 1 || !parties.RestoreRaidCamp(ordinary, fact.Instance, actor, reservation.PartySlot, Install, out var restoredParty))
+                    return new(false, "binding-conflict");
                 if (!candidates.MarkLukeCandidateBound(fact)) throw new InvalidOperationException("卢克重返成功后候选已失效");
                 reservation.Bound = actor;
                 return new(true, "bound-without-wire", restored, restoredParty, reservation.Battle.View);

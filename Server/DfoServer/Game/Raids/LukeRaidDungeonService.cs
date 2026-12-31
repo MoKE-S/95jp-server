@@ -30,10 +30,13 @@ internal sealed class LukeRaidDungeonService(RaidRegistry registry, PartyService
             return ([], "luke-not-party-leader");
         var anchor = raid.Members.SingleOrDefault(member => ReferenceEquals(member.Actor.Session, leader));
         if (anchor is null || anchor.Squad is not (1 or 2)) return ([], "luke-squad-unassigned");
-        var members = raid.Members.Where(member => member.Squad == anchor.Squad).OrderBy(member => member.Slot).ToArray();
-        if (members.Length is < 1 or > 4 || members.Length != party.Members.Length ||
+        var group = new RaidRunGroup(party, anchor.Squad);
+        var members = party.Members.OrderBy(m => m.Slot == party.Leader ? -1 : m.Slot)
+            .Select(m => raid.Members.SingleOrDefault(row => ReferenceEquals(row.Actor.Session, m.Actor.Session)))
+            .OfType<RaidMember>().ToArray();
+        if (members.Length is < 1 or > 4 || members[0] != anchor || members.Length != party.Members.Length ||
             members.Any(member => !party.Members.Any(other => ReferenceEquals(member.Actor.Session, other.Actor.Session) &&
-                ReferenceEquals(member.Actor.Owner, other.Actor.Owner) && member.Actor.Character == other.Actor.Character.Id))) return ([], "luke-squad-party-mismatch");
+                ReferenceEquals(member.Actor.Owner, other.Actor.Owner) && member.Actor.Epoch == other.Actor.Epoch && member.Actor.Character == other.Actor.Character.Id))) return ([], "luke-squad-party-mismatch");
         return AccountOwners.Lease.ExecuteGroup<(PartyDungeonNotice[], string?)>(members.Select(member => (member.Actor.Owner, member.Actor.Character)).ToArray(), () =>
         {
             if (!parties.IsCurrent(party) || members.Any(member => !MemberCurrent(member))) return ([], "luke-member-stale");
@@ -49,9 +52,9 @@ internal sealed class LukeRaidDungeonService(RaidRegistry registry, PartyService
                 !view.Dungeons.TryGetValue(chosen, out var state) || state != RaidDungeonState.Open ||
                 members.Any(member => !battle.AllowsLukeMemberRoute(member.Actor, view.Phase, chosen)))) return ([], "luke-dungeon-not-open");
             var admissions = members.Select(member => new RaidDungeonAdmission(start.InstanceId, member.Actor, view.Phase,
-                member.Squad, catalog, () => MemberCurrent(member), id => Allows(battle, view.Phase, id) &&
+                anchor.Squad, catalog, () => MemberCurrent(member), id => Allows(battle, view.Phase, id) &&
                     battle.AllowsLukeMemberRoute(member.Actor, view.Phase, id), RaidKind.Luke)
-                { LukePolicy = policy, Battle = battle, LukeObjects = objects, PublicationCurrent = () => MemberCurrent(member, true) }).ToArray();
+                { Group = group, LukePolicy = policy, Battle = battle, LukeObjects = objects, PublicationCurrent = () => MemberCurrent(member, true) }).ToArray();
             if (admissions.Any(admission => !ReferenceEquals(admission.Actor.Session.CurrentRaidBattle(admission.Actor), battle) ||
                 !admission.Actor.Session.CanBeginRaidDungeonSelection(admission))) return ([], "luke-member-scene-unavailable");
             // 空15只建立全分队的原生选图上下文，不预选地图或预留Run；直入同样必须先建立scene2。
@@ -68,7 +71,8 @@ internal sealed class LukeRaidDungeonService(RaidRegistry registry, PartyService
             var current = publication ? registry.FindNative(member.Actor) : registry.Find(member.Actor);
             return member.Actor.IsCurrent && RaidAdmissionPlan.Rejection(member.Actor.Session.ChannelEntry, member.Actor.Session.Selected!) is null &&
                 current is { Type: 1, Started: { } started } && current.Key == raid.Key && started.InstanceId == start.InstanceId &&
-                current.Members.Any(other => other.Actor == member.Actor && other.Squad == member.Squad);
+                current.Members.Any(other => other.Actor == member.Actor && other.Squad == member.Squad) &&
+                group.Matches(parties.CurrentNative(member.Actor.Session)?.Snapshot);
         }
         bool Allows(AntonRaidBattle battle, int phase, int id)
         {

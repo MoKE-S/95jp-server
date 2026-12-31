@@ -78,12 +78,13 @@ internal static partial class PartyUdpRelayTests
         var committed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         That(pump.Post(new byte[13], () => true, () =>
         {
-            relay.AutoNativeWritten(1, a.Session, d.Session)!();
+            relay.AutoNativeWritten(1, a.Session, d.Session, (a.Identity, 3, false))!();
             committed.SetResult();
         }), "有效战斗帧经写泵保存样本");
         await committed.Task.WaitAsync(TimeSpan.FromSeconds(3));
         That(!relay.NeedsAutoNativeSample(a.Session, d.Session) && !relay.NeedsAutoNativeSample(d.Session, a.Session),
             "Auto 首次写出后双向均跳过重采样");
+        That(relay.ReturnHint(a.Session, a.SelectionEpoch, 3, null, a.Epoch + 1) is null, "普通队主动退出不继承原提示");
         var hint = relay.AutoHint(1, a.Session);
         That(hint is { } shown && shown.Current(), "对可改善边生成重组提示");
         hint!.Value.Written();
@@ -185,6 +186,7 @@ internal static partial class PartyUdpRelayTests
             await RetiredLegacyIngressAsync(legacyArena, learned: true);
             await RetiredLegacyIngressAsync(legacyArena, learned: false);
         }
+        foreach (bool sameIp in new[] { false, true }) await ArenaAndAutoAsync(sameIp);
         await LegacyRecipientMissingEndpointAsync();
         await AutoSelectionEpochAsync();
         foreach (string layout in new[] { "AABB", "ABCD", "AABC", "AAB" })
@@ -312,6 +314,92 @@ internal static partial class PartyUdpRelayTests
                     relay.AutoNativeWritten(id, members[i].Session, members[j].Session)!();
             relay.SetAutoRoster(id, []);
         }
+    }
+
+    static async Task ArenaAndAutoAsync(bool sameIp)
+    {
+        var clock = new TestClock();
+        var local = IPAddress.Loopback; var remote = IPAddress.Parse("127.0.0.2");
+        await using var relay = new PartyUdpRelay(local, local, new int[4], clock, auto: true);
+        relay.Start();
+        using var left = OpenClient(); using var right = OpenClient(remote);
+        using var host = OpenClient(); using var guest = OpenClient(sameIp ? local : remote);
+        UdpRelayParticipant Register(ushort actor, UdpClient client)
+        {
+            var participant = new UdpRelayParticipant(new object(), actor, 1, () => true, "mixed-" + actor);
+            relay.Observe(participant.Session, ((IPEndPoint)client.Client.LocalEndPoint!).Address, ClientPort(client));
+            return participant;
+        }
+        var a = Register(1, left); var b = Register(2, right);
+        var c = Register(3, host); var d = Register(4, guest);
+        PartyEndpointRow[] Rows(ushort x, ushort y) => [new(x, new(5, 1, 2, 31720, 512), 0), new(y, new(5, 1, 2, 31721, 512), 0)];
+        ushort Auto(UdpRelayParticipant receiver, int opposite)
+        {
+            var rows = relay.RewriteAuto(1, 0, receiver.Session, [a.Identity, b.Identity], Rows(1, 2), out var written, out _)!;
+            written!.Invoke(); return rows[opposite].Endpoint.Port;
+        }
+        relay.SetPartyRoster(1, [a, b]); Auto(a, 1); Auto(b, 0);
+        relay.AutoNativeWritten(1, a.Session, b.Session, (a.Identity, 7, true))!();
+        relay.SetPartyRoster(1, [a, b, c]);
+        var scene = relay.AutoHint(1, a.Session);
+        var active = relay.ReturnHint(a.Session, a.SelectionEpoch, 7, 1, a.Epoch);
+        That(active is not null && scene is not null && relay.ReturnHint(a.Session, a.SelectionEpoch, 7, 2, a.Epoch) is null &&
+            relay.ReturnHint(a.Session, a.SelectionEpoch, 7, 1, a.Epoch + 2) is null, "换队或同号重建不能承接旧提示");
+        if (!sameIp)
+        {
+            scene!.Value.Written();
+            That(!active!.Value.Current() && relay.ReturnHint(a.Session, a.SelectionEpoch, 7, 1, a.Epoch) is null,
+                "新名册场景提示先写成，旧回营票据不能再消费");
+        }
+        relay.SetPartyRoster(1, []);
+        var pending = relay.ReturnHint(a.Session, a.SelectionEpoch, 7, null, a.Epoch + 1);
+        That(relay.ReturnHint(b.Session, b.SelectionEpoch, 7, null, b.Epoch + 1) is null &&
+            relay.ReturnHint(a.Session, a.SelectionEpoch + 1, 7, null, a.Epoch + 1) is null &&
+            relay.ReturnHint(a.Session, a.SelectionEpoch, 8, null, a.Epoch + 1) is null &&
+            relay.ReturnHint(a.Session, a.SelectionEpoch, 7, null, a.Epoch + 3) is null,
+            "临时队自动拆散，限原行程、原选角、原队长且没有二次入队");
+        if (sameIp)
+        {
+            That(pending is { } live && live.Current(), "自动拆队后原队长提示仍可投递");
+            pending!.Value.Written();
+            That(!pending.Value.Current() && !active!.Value.Current(), "名册换版仍共用一次写成资格");
+        }
+        else That(pending is null, "拆队不能复活已写提示");
+        relay.SetPartyRoster(1, [a, b]);
+        ushort pa = Auto(b, 0), pb = Auto(a, 1);
+        var room = UdpRelayGroup.Arena(Guid.NewGuid());
+        async Task Arena(bool retired)
+        {
+            var match = Guid.NewGuid();
+            relay.SetRoster(room, match, [c, d]);
+            var rows = relay.Rewrite(room, Rows(3, 4), match);
+            if (retired && sameIp)
+            {
+                That(rows.SequenceEqual(Rows(3, 4)), "同 IP 仅剩一个入口时整组回退，不接收旧 Auto 数据");
+                Send(left, pb, 79); Send(right, pa, 80);
+                await Task.WhenAll(ExpectNoPacketAsync(host), ExpectNoPacketAsync(guest));
+                relay.SetRoster(room, match, []);
+                return;
+            }
+            ushort pc = rows[0].Endpoint.Port, pd = rows[1].Endpoint.Port;
+            That(pc != pd && relay.PortNumbers.Contains(pc) && relay.PortNumbers.Contains(pd) && pd != pb &&
+                pc != (sameIp ? pb : pa), "Arena 按来源地址避开 Auto 在用或退休入口");
+            await ExchangeAsync(host, guest, pc, pd, 32);
+            if (!retired) await ExchangeAsync(left, right, pa, pb, 48);
+            else { Send(left, pb, 79); Send(right, pa, 80); await Task.WhenAll(ExpectNoPacketAsync(host), ExpectNoPacketAsync(guest)); }
+            relay.SetRoster(room, match, []);
+            Send(host, pd, 81); Send(guest, pc, 82);
+            await Task.WhenAll(ExpectNoPacketAsync(left), ExpectNoPacketAsync(right), ExpectNoPacketAsync(host), ExpectNoPacketAsync(guest));
+        }
+        await Arena(false);
+        await ExchangeAsync(left, right, pa, pb, 64);
+        relay.SetPartyRoster(1, []);
+        clock.Advance(TimeSpan.FromSeconds(29)); relay.MaintainAutoRetired();
+        await Arena(true);
+        clock.Advance(TimeSpan.FromSeconds(30)); relay.MaintainAutoRetired();
+        relay.SetPartyRoster(1, [a, b]);
+        That(Auto(b, 0) == pa && Auto(a, 1) == pb, "两类退役入口到期可复用");
+        await ExchangeAsync(left, right, pa, pb, 24);
     }
 
     static async Task RetiredLegacyIngressAsync(bool arena, bool learned)

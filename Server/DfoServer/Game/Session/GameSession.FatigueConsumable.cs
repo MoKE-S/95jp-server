@@ -55,7 +55,10 @@ internal sealed partial class GameSession
                 return Reject("source-or-qualification-expired");
             }
             pendingConsumableUse = null;
+            var before = FatigueForClient(expected);
             Selected = committed;
+            var after = FatigueForClient(committed);
+            if ((before.Remaining, before.Maximum) != (after.Remaining, after.Maximum)) FatiguePanelChanged();
             CommitDungeonItemUse(plan.Source.Core.ItemId);
             if (plan.Definition.CoolTime > 0)
                 usedConsumables[plan.Definition.CoolGroup] = new(null, plan.Source.Uid, service.Clock.GetTimestamp(), plan.Definition.CoolTime, service.Clock)

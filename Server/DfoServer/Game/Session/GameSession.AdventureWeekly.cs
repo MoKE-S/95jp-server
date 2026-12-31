@@ -11,6 +11,18 @@ internal sealed partial class GameSession
     // 718名册与719次数共用：从各玩法权威账本按各自重置周期读取；选角期与已就绪角色都可查询，不改变会话阶段。
     public ImmutableArray<AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(RaidWeeklyCycle? lukeCycle = null) =>
         repository.ReadAdventureWeeklyRoster(owner, (timeProvider ?? TimeProvider.System).GetUtcNow(), incounts, lukeCycle);
+    internal WeeklyRosterReceipt CaptureWeeklyRoster(RaidWeeklyCycle? cycle) => owner.Execute(() =>
+    {
+        var now = IncountNow();
+        var limits = RaidLimitsSnapshot;
+        return new WeeklyRosterReceipt(limits, QuotaDisplayRevision, SelectionEpoch, DungeonIncountPolicy.Period(now),
+            repository.ReadAdventureWeeklyRoster(owner, now, incounts, cycle, limits));
+    });
+
+    internal bool WeeklyCurrent(WeeklyRosterReceipt receipt) => owner.IsCurrent && receipt.Epoch == SelectionEpoch &&
+        ReferenceEquals(receipt.Limits, RaidLimitsSnapshot) && receipt.Quota == QuotaDisplayRevision &&
+        receipt.Period == DungeonIncountPolicy.Period(IncountNow());
+
     public ImmutableArray<byte> ReadAdventureWeeklyConfig() => repository.ReadAdventureWeeklyConfig(owner);
 
     // 每周地下城配置是账号级排列，保存后不推进冒险团信息包，也不重建Actor。
@@ -27,6 +39,9 @@ internal sealed partial class GameSession
         result.Accepted && Ready && result.Generation == owner.Generation && result.Epoch == SelectionEpoch &&
         result.Phase == Phase && ReferenceEquals(Selected, result.Selected));
 }
+
+internal sealed record WeeklyRosterReceipt(RaidLimitSnapshot? Limits, long Quota, long Epoch, DungeonIncountPeriod Period,
+    ImmutableArray<AdventureWeeklyCharacter> Rows);
 
 internal sealed record AdventureWeeklyResult(bool Accepted, ushort Error)
 {

@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using DfoServer.Game.Adventure;
 using DfoServer.Game.Raids;
+using DfoServer.Game.Session;
 using DfoServer.Infrastructure;
 using DfoServer.Network.Builders;
 using DfoServer.Network.Protocol;
@@ -14,6 +15,45 @@ internal sealed class AdventureWeeklyProjection(AdventureWeeklyMode mode, Server
 {
     public AdventureWeeklyMode Mode => mode;
     internal RaidWeeklyCycle? LukeCycle { get; set; }
+
+    // 718 不带次数，仅 719 重读。确认的是写泵实际写出而非成功入队；790 保留原 key 与点名集合。
+    internal static async Task PublishRosterAsync(GameConnectionContext context, RaidWeeklyCycle? cycle, byte key,
+        string action, Func<bool> guard, IReadOnlyList<string>? names = null, WeeklyRosterReceipt? receipt = null)
+    {
+        if (!guard()) return;
+        var initial = receipt ?? context.Session.CaptureWeeklyRoster(cycle);
+        var request = new WeeklyReply(cycle, key, action, guard, names, initial.Epoch);
+        var pending = request.SendAsync(context, initial);
+        if (context.DispatchGates is not null)
+        {
+            // 原位置入队，保证业务 FIFO；释放分派门禁再等慢连接，重读不占用共享门禁，也不在写泵读库。
+            var previous = context.AfterDispatch;
+            context.AfterDispatch = async () =>
+            {
+                if (previous is not null) await previous();
+                await ConfirmAsync();
+            };
+        }
+        else await ConfirmAsync();
+
+        async Task ConfirmAsync()
+        {
+            var captured = initial;
+            for (int attempt = 1; attempt <= 3; attempt++)
+            {
+                if (await pending || !request.Current(context) || context.Session.WeeklyCurrent(captured)) return;
+                if (attempt == 3)
+                {
+                    context.DeferWeekly(request);
+                    return;
+                }
+                if (attempt == 2) await Task.Delay(100, context.Stop);
+                if (!request.Current(context)) return;
+                captured = context.Session.CaptureWeeklyRoster(cycle);
+                pending = request.SendAsync(context, captured);
+            }
+        }
+    }
 
     public async Task DeliverAsync(GameConnectionContext context, bool includeReset = false)
     {
@@ -43,9 +83,7 @@ internal sealed class AdventureWeeklyProjection(AdventureWeeklyMode mode, Server
         if (mode != AdventureWeeklyMode.Full) return;
         try
         {
-            var rows = context.Session.ReadAdventureWeeklyRoster(LukeCycle);
-            await context.Notify(NotiPacketType.WEEKLY_DUNGEON_INFO,
-                AdventurePackets.WeeklyDungeonInfo(context.Channel.ServerIndex, rows), "adventure_weekly_info", Guard);
+            await PublishRosterAsync(context, LukeCycle, context.Channel.ServerIndex, "adventure_weekly_info", Guard);
         }
         catch (Exception error)
         {

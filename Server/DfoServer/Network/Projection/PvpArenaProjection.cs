@@ -14,7 +14,7 @@ internal static class PvpArenaProjection
             ? context.Session.CanPublishPvpArenaDeparture(departure)
             : notice.Recipient.IsCurrent && (notice.Kind != PvpArenaNoticeKind.ResultReturned ||
                 notice.Recipient.Room.Match is null && notice.Recipient.Room.Revision == notice.View.Revision) &&
-                (notice.Kind is not (PvpArenaNoticeKind.Start or PvpArenaNoticeKind.Loaded or
+                (notice.Kind is not (PvpArenaNoticeKind.Start or PvpArenaNoticeKind.Endpoints or PvpArenaNoticeKind.Loaded or
                 PvpArenaNoticeKind.Connected or PvpArenaNoticeKind.Death or PvpArenaNoticeKind.TotalSelected or
                 PvpArenaNoticeKind.TotalProgress) || notice.Recipient.Room.Match?.Id == notice.View.MatchId);
         if (!Current()) return;

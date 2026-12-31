@@ -195,6 +195,12 @@ internal sealed class PlayerInteractionHandler(PartyService parties, OnlineSessi
         }
         if (context.Session.PartyDungeon is { } instance && partyDungeons is not null)
         {
+            // 13/14 不能走普通副本离队旁路拆散攻坚 Run；断线、撤退及退团仍走各自原入口。
+            if (context.Session.NativeStartedRaid is not null)
+            {
+                await context.Reply((CmdPacketType)request.Opcode, SocialPackets.Ack(19), "party_leave_result");
+                return CommandResult.Handled;
+            }
             using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, instance.Members);
             var departure = partyDungeons.Depart(context.Session, kick ? request.Body[0] : null);
             log.Write(departure.Error == 0 ? "party_left" : "party_rejected", new { Connection = context.Id,

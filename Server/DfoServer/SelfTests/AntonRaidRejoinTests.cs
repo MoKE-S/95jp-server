@@ -51,7 +51,7 @@ internal static class AntonRaidRejoinTests
             registry.BindRejoin(rejoin);
             var owners = new AccountOwners();
             var repository = new CharacterRepository(Path.Combine(root, "game.db"));
-            var parties = new PartyService(repository);
+            var parties = new PartyService(repository, inviteAntiEvil: _ => 0);
             var pieces = new EpicPieceCatalog("[piece list]\n9001 9002\n[/piece list]");
             var script = new RaidScript("synthetic/anton-rejoin.etc", new(19, 2), new(100, 1), null,
                 ImmutableDictionary<string, int>.Empty.Add("[hp]", 1), [new("first",
@@ -169,6 +169,29 @@ internal static class AntonRaidRejoinTests
                 loading.Reason == "recovery-sequence-unknown", "加载中的断线只生成复用计划，不写回屏障");
             That(registry.Find(actors[0])!.Members.Any(m => m.Actor == rejoined), "缺少加载能力的拒绝不能移除已恢复成员");
 
+            // 连续换新 owner，依次覆盖原队满、无队、原队解散；均须保留同一团的发布身份。
+            var returning = rejoined;
+            foreach (string mode in new[] { "full", "solo", "gone" })
+            {
+                var leader = actors[0].Session;
+                if (mode == "gone")
+                    That(parties.SetInformation(leader, 1, PartySettings.Default).Accepted &&
+                        parties.Invite(leader, returning.Session, 1).Accepted &&
+                        parties.Respond(returning.Session, actors[0].Character, 1, true).Accepted, "安徒恩重组后再断线");
+                returning.Session.PrepareAntonRejoinDisconnect();
+                parties.Detach(returning.Session);
+                returning.Session.End(); returning.Owner.Dispose();
+                if (mode == "full") That(parties.SetInformation(leader, 1, PartySettings.Default with { Capacity = 1 }).Accepted, "原队已满");
+                if (mode == "gone") That(parties.Leave(leader).Accepted, "离线期间原队解散");
+                var lease = owners.Acquire("anton-rejoin-2", () => { }); leases.Add(lease);
+                var session = new GameSession(repository, towns, lease, entry: new(new(2, 19), 23, "[raid]"));
+                sessions.Add(session); session.CurrentParty = () => parties.Current(session);
+                session.Select(0); session.MarkReady(); returning = session.CaptureRaidActor(registry)!;
+                That(registry.RestoreAnton(returning, key, rejoin, parties) is { Restored: true, Party: null, Scene: null } &&
+                    parties.Current(session) is null && session.NativeStartedRaid?.InstanceId == fact.Instance &&
+                    session.ManualPartyScope == fact.Instance && session.CaptureDirectoryIdentity()!.VisibleTo(leader.CaptureDirectoryIdentity()!, true),
+                    "安徒恩营地恢复仅回原团：" + mode);
+            }
             var disabled = new RaidRegistry();
             disabled.BindRejoin(new AntonRaidRejoin(false));
             That(disabled.CaptureAntonDisconnect(actors[0], actors[0].Session.CurrentRaidBattle(actors[0])!, null, false) is null,

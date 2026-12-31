@@ -342,6 +342,13 @@ internal static class LukeRaidStartTests
             await DelayedPublicationAsync(result!.Receipt!,actors[2],sessions[2].ReturnToRoster,"完整重放排队后换角");
             That(sessions[2].RaidCombatView() is null&&!sessions[2].CanPublishRaidBattle(actors[2],selectionView)&&
                 sessions[3].RaidCombatView()?.Instance==instance,"正常返回选角清除精确旧实例，不清其它成员");
+            parties.Detach(sessions[2]);
+            That(parties.Leave(sessions[7]).Accepted, "卢克营地退队");
+            That(parties.Leave(sessions[4], 2).Accepted, "卢克营地队长踢人");
+            That(parties.Invite(sessions[7], sessions[0], 0).Accepted, "卢克跨分队申请");
+            That(parties.Respond(sessions[0], actors[7].Character, 0, true).Accepted, "卢克跨分队接受");
+            That(parties.TransferLeader(sessions[0], 1).Accepted && parties.Current(sessions[7])?.Leader == 1 &&
+                sessions[7].StartedRaid?.InstanceId == instance, "卢克跨原分队申请、退踢、委任不影响攻坚身份");
             var stale=actors[3];
             using(var replacement=owners.Acquire(stale.Owner.Account,()=>{}))
             {

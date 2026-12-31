@@ -46,7 +46,9 @@ internal sealed partial class PartyUdpRelay : IAsyncDisposable
         internal IPEndPoint EndPoint() => new(new IPAddress(Address), Port);
     }
 
-    readonly record struct RetiredSource(object Session, long At);
+    // UDP 正文不带局次。已学习的完整源与只发布未收包的方向都必须随原局退休。
+    readonly record struct Direction(UdpRelayGroup Key, Guid Generation, ushort From, ushort To);
+    readonly record struct RetiredSource(object Session, Direction Path, long At);
 
     sealed class Port(Socket socket)
     {
@@ -55,12 +57,15 @@ internal sealed partial class PartyUdpRelay : IAsyncDisposable
         internal readonly ConcurrentDictionary<Source, Binding> Routes = new();
         internal readonly ConcurrentDictionary<Source, RetiredSource> Retired = new();
         internal readonly ConcurrentDictionary<uint, long> RetiredPublished = new();
+        // 只在 gate 内访问；同 IP 的普通队退出不能缩短或延长决斗的隔离期。
+        internal readonly Dictionary<uint, (Direction Path, long At)> ArenaRetired = [];
     }
 
     sealed record Peer(uint Address, ushort ReportedPort, byte Nat);
 
-    sealed class Group(Guid generation)
+    sealed class Group(UdpRelayGroup key, Guid generation)
     {
+        internal readonly UdpRelayGroup Key = key;
         internal readonly Guid Generation = generation;
         internal readonly object Gate = new();
         internal Member?[] ByPort = [];
@@ -73,7 +78,7 @@ internal sealed partial class PartyUdpRelay : IAsyncDisposable
         internal Peer Peer = peer;
         internal readonly int Index = index;
         internal readonly Binding?[] Sources = new Binding?[portCount];
-        internal readonly bool[] Published = new bool[portCount];
+        internal readonly ushort?[] Published = new ushort?[portCount];
         internal bool Active = true;
         internal bool IsCurrent => Active && Participant.Current();
     }
@@ -179,7 +184,7 @@ internal sealed partial class PartyUdpRelay : IAsyncDisposable
             if (roster.Length < 2 || roster.Length > ports.Length) return;
             if (group is null)
             {
-                group = new Group(generation) { ByPort = new Member?[ports.Length] };
+                group = new Group(key, generation) { ByPort = new Member?[ports.Length] };
                 groups.Add(key, group);
             }
             lock (group.Gate)
@@ -193,7 +198,13 @@ internal sealed partial class PartyUdpRelay : IAsyncDisposable
                         group.ByPort.Any(member => member is not null && SameParticipant(member.Participant, participant)))
                         continue;
                     int index = ChoosePort(group, participant, peer, roster);
-                    if (index < 0) continue;
+                    if (index < 0)
+                    {
+                        // 没有安全入口时不可留下半组可学习的路由。下一次名册更新仍可重试。
+                        foreach (var row in group.ByPort) if (row is not null) Remove(row);
+                        groups.Remove(key);
+                        return;
+                    }
                     group.ByPort[index] = new Member(group, participant, peer, index, ports.Length);
                 }
             }
@@ -236,17 +247,24 @@ internal sealed partial class PartyUdpRelay : IAsyncDisposable
     void Retire(Member member, int index, bool retirePublished = false)
     {
         var port = ports[index];
-        if (retirePublished && member.Published[index])
+        long now = Now();
+        Direction Path(ushort target) => new(member.Group.Key, member.Group.Generation, member.Participant.Actor, target);
+        if (retirePublished && member.Published[index] is { } target)
         {
-            member.Published[index] = false;
-            port.RetiredPublished[member.Peer.Address] = Now();
+            member.Published[index] = null;
+            port.RetiredPublished[member.Peer.Address] = now;
+            if (member.Group.Key.ArenaInstance != Guid.Empty)
+                port.ArenaRetired[member.Peer.Address] = (Path(target), now);
         }
         if (member.Sources[index] is not { } prior) return;
         member.Sources[index] = null;
         port.Routes.TryRemove(prior.Source, out _);
-        if (port.Retired.Count >= RetiredSourceLimit) PruneRetired(port, Now());
+        var path = Path(prior.Target.Participant.Actor);
+        if (retirePublished && path.Key.ArenaInstance != Guid.Empty)
+            port.ArenaRetired[prior.Source.Address] = (path, now);
+        if (port.Retired.Count >= RetiredSourceLimit) PruneRetired(port, now);
         if (port.Retired.Count < RetiredSourceLimit)
-            port.Retired[prior.Source] = new(member.Participant.Session, Now());
+            port.Retired[prior.Source] = new(member.Participant.Session, path, now);
     }
 
     internal PartyEndpointRow[] Rewrite(UdpRelayGroup key, PartyEndpointRow[] rows, Guid generation = default, object? recipient = null)
@@ -283,7 +301,7 @@ internal sealed partial class PartyUdpRelay : IAsyncDisposable
             void MarkPublished(Member source)
             {
                 foreach (var target in members)
-                    if (!ReferenceEquals(source, target)) source.Published[target.Index] = true;
+                    if (!ReferenceEquals(source, target)) source.Published[target.Index] = target.Participant.Actor;
             }
             return rewritten;
         }
@@ -333,6 +351,9 @@ internal sealed partial class PartyUdpRelay : IAsyncDisposable
         lock (gate)
         {
             if (port.Routes.TryGetValue(source, out var existing)) return existing;
+            // 满池共用入口时，另一局可能在本组分配后才退休。迟到包未必有精确源端口记录；
+            // 仅阻止同地址、同入口的歧义新学习，不撤销上方已命中的合法绑定。
+            if (port.ArenaRetired.TryGetValue(source.Address, out var arena) && now - arena.At < RetiredSourceMs) return null;
             if (AutoOwnsEntry(source.Address, ingress)) return null;
             bool isRetired = port.Retired.TryGetValue(source, out var retired) && now - retired.At < RetiredSourceMs;
             object? reportingSession = null;
@@ -369,10 +390,13 @@ internal sealed partial class PartyUdpRelay : IAsyncDisposable
             }
             // 不透明 UDP 没有会话凭据。同 IP、同入口的新来源必须能唯一关联到当前成员。
             var sender = known ?? (reportingSession is not null ? reported : possible == 1 ? candidate : null);
-            if (isRetired && (sender is null || !ReferenceEquals(sender.Participant.Session, retired.Session)))
-                return null;
             if (sender is null || sender.Group.ByPort[ingress] is not { } recipient ||
                 ReferenceEquals(sender, recipient) || !recipient.IsCurrent) return null;
+            // 普通组队仍允许同会话重学。决斗即使复用同一 socket，也不能借上一局身份重学。
+            if (isRetired && (!ReferenceEquals(sender.Participant.Session, retired.Session) ||
+                (retired.Path.Key.ArenaInstance != Guid.Empty || sender.Group.Key.ArenaInstance != Guid.Empty) &&
+                retired.Path != new Direction(sender.Group.Key, sender.Group.Generation, sender.Participant.Actor, recipient.Participant.Actor)))
+                return null;
             lock (sender.Group.Gate)
             {
                 if (sender.Sources[ingress] is { } prior)

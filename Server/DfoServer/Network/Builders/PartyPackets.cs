@@ -52,18 +52,18 @@ internal static class PartyPackets
         w.Write((byte)0); w.Write(error); w.Write(mode);
     });
     public static byte[] Information(ushort id, byte server, byte channel, (byte Slot, ushort Actor)[] members, byte leader, bool removed,
-        PartySettings? settings = null) => SocialPackets.Build(w =>
+        PartySettings? settings = null, PartyPanel? panel = null) => SocialPackets.Build(w =>
     {
         // 023B9E70：本频道成员已由Actor安装，名册不附跨频道角色块。
         w.Write((ushort)1); w.Write((ushort)9999);
-        InformationBlock(w, id, server, channel, members, leader, removed ? (byte)3 : (byte)0, settings);
+        InformationBlock(w, id, server, channel, members, leader, removed ? (byte)3 : (byte)0, settings, panel);
     });
 
     public static byte[] Members(ushort id, byte server, byte channel, (byte Slot, ushort Actor)[] members, byte leader,
-        PartySettings settings) => SocialPackets.Build(w =>
+        PartySettings settings, PartyPanel? panel = null) => SocialPackets.Build(w =>
     {
         w.Write((ushort)1); w.Write((ushort)9999);
-        InformationBlock(w, id, server, channel, members, leader, 2, settings);
+        InformationBlock(w, id, server, channel, members, leader, 2, settings, panel);
     });
 
     public static byte[] Directory(byte server, byte channel, PartySnapshot[] rows, int total) => SocialPackets.Build(w =>
@@ -77,7 +77,7 @@ internal static class PartyPackets
     });
 
     static void InformationBlock(BinaryWriter w, ushort id, byte server, byte channel,
-        (byte Slot, ushort Actor)[] members, byte leader, byte action, PartySettings? settings)
+        (byte Slot, ushort Actor)[] members, byte leader, byte action, PartySettings? settings, PartyPanel? panel = null)
     {
         w.Write(id); w.Write(server); w.Write(channel);
         w.Write((byte)0); w.Write(action); w.Write((byte)0);
@@ -95,7 +95,8 @@ internal static class PartyPackets
         }
         // 023BA64E/023BB88C：action2只更新成员及扩展，不读取设置段。
         w.Write(checked((byte)members.Length));
-        foreach (var member in members.OrderBy(m => m.Slot))
+        var ordered = members.OrderBy(m => m.Slot).ToArray();
+        foreach (var member in ordered)
         {
             w.Write(member.Slot); w.Write(member.Actor);
             w.Write(new byte[5]); // 023BAF86/99/AB/C0/FFE，五个独立u8。
@@ -104,6 +105,25 @@ internal static class PartyPackets
         w.Write((byte)0); w.Write(leader); w.Write(new byte[5]);
         // 023BB427/43F用末u8覆盖模型+82；芮兹0399E450读取对应类型，完整名册和成员增量都必须保留它。
         w.Write(info.Kind);
-        w.Write((byte)0); // 023BB8A9扩展类型；0不带后续数据。
+        // 023BB88C..023BC084：扩展没有角色标识，按前面的非空槽升序隐式配对。
+        if (panel is null) { w.Write((byte)0); return; }
+        if (panel.Type is not (4 or 5 or 6 or 8 or 9) || panel.Rows.Length != ordered.Length)
+            throw new InvalidDataException("队伍扩展与成员数不匹配");
+        w.Write(panel.Type);
+        w.Write((uint)ordered.Length);
+        for (int i = 0; i < ordered.Length; i++)
+        {
+            var row = panel.Rows[i];
+            if ((row.Slot, row.Actor) != ordered[i] || row.Slot > 7 || i > 0 && ordered[i - 1].Slot == row.Slot)
+                throw new InvalidDataException("队伍扩展槽位与成员不匹配");
+            if (panel.Type is 8 or 9)
+            {
+                w.Write(Math.Min(row.Used, row.Maximum)); w.Write(row.Maximum);
+            }
+            if (panel.Type != 9)
+            {
+                w.Write(Math.Max(0, row.Daily)); w.Write(Math.Max(0, row.Weekly));
+            }
+        }
     }
 }

@@ -34,6 +34,7 @@ internal static class OperationHopeSessionTests
         var resources = new Resources(towns,pvf,characters,items);
         VerifyFatigueAdmission(resources,pvf);
         VerifyIncountHudProjection(resources);
+        VerifyLiveHopePanels(resources).GetAwaiter().GetResult();
         VerifyHopeRewards(pvf,items,resources);
         using (var f = new Fixture(resources))
         {
@@ -600,7 +601,7 @@ internal static class OperationHopeSessionTests
         public Character Created { get; }
         public GameSession Session { get; }
         public Fixture(Resources resources, bool preserveDirectory = false, BattlePassMissionPolicy? policy = null, TimeProvider? clock = null,
-            OperationHopeCatalog? hope = null, ushort? fatigueRemaining = null)
+            OperationHopeCatalog? hope = null, ushort? fatigueRemaining = null, bool hopeChannel = false)
         {
             this.resources = resources; this.clock = clock ?? TimeProvider.System;
             this.preserveDirectory = preserveDirectory; Path = System.IO.Path.Combine(root,"game.db");
@@ -614,7 +615,8 @@ internal static class OperationHopeSessionTests
             Repository.InitializeAdventure(Owner,resources.Adventure,this.clock.GetUtcNow());
             if (fatigueRemaining is { } remaining)
                 Sql($"UPDATE character_fatigue SET used=maximum-{remaining},remaining={remaining}");
-            Session = new(Repository,resources.Towns,Owner,questCatalog:resources.Quests,operationHope:hope ?? resources.Hope,incounts:resources.Incounts,timeProvider:clock);
+            Session = new(Repository,resources.Towns,Owner,questCatalog:resources.Quests,operationHope:hope ?? resources.Hope,incounts:resources.Incounts,timeProvider:clock,
+                entry: hopeChannel ? new(new(2, 19), 49, "[hope]") : null);
             Session.Select(Created.Slot,resumeTown: true); Session.MarkReady();
             That(Session.Selected!.Position is { Town: 54, Area: 4 },"正式换频道选角保留已存档的希望入口快照");
         }
@@ -640,6 +642,74 @@ internal static class OperationHopeSessionTests
         public void Dispose() { Owner.Dispose(); if (!preserveDirectory && Directory.Exists(root)) TestFiles.DeleteDirectory(root,true); }
     }
 
+    // 正式频道表未开放 type49；用真实 Session+账本及发送泵验证 HUD 和头像两个不同消费者。
+    static async Task VerifyLiveHopePanels(Resources resources)
+    {
+        var clock = new HopeClock(DateTimeOffset.Parse("2026-10-27T21:59:59Z"));
+        using var f = new Fixture(resources, clock: clock, hopeChannel: true);
+        using var log = new ServerLog(Path.GetDirectoryName(f.Path)!);
+        using var stop = new CancellationTokenSource();
+        using var stream = new MemoryStream();
+        var frames = new List<(ushort Opcode, byte[] Body)>();
+        await using var sender = new GameConnectionSender(f.Owner, stream, stop, 0, (_, op, _, body, _) =>
+        {
+            if (op == 9 || op == 550 && BitConverter.ToUInt32(body.Span) == 8523) frames.Add((op, body.ToArray()));
+        });
+        var session = f.Session;
+        var actor = session.CaptureSocialActor()!;
+        var party = new Game.Party.PartySnapshot(1, [new(actor, session.PublicCharacter(actor.Character.Id)!, 0)], 0, 1);
+        session.CurrentParty = () => party;
+        var context = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, stream, stop), f.Owner, session, sender)
+            { PartyPublished = p => ReferenceEquals(party, p) };
+        var town = new TownProjection(resources.Towns, new CharacterStatComputer(resources.Characters), null, resources.Items.EpicPieces, clock: clock);
+        await using var days = new ServiceDayProjection(context, log, town, clock);
+        That(await days.PublishAsync(), "希望驻图前初始化服务日");
+        await sender.DrainAsync(); frames.Clear();
+        async Task Check(int daily, int weekly, int hud, int weekHud, string stage)
+        {
+            await sender.DrainAsync();
+            That(frames is [{ Opcode: 550 }, { Opcode: 9 }], stage + " 希望先550后9且各一次");
+            Bytes(frames[0].Body, [75,33,0,0,(byte)hud,(byte)weekHud], stage + " 550仅驻图补偿");
+            var body = frames[1].Body;
+            That(body[9] == 2 && body[^13] == 6 && BitConverter.ToUInt32(body,body.Length-12) == 1 &&
+                BitConverter.ToInt32(body,body.Length-8) == daily && BitConverter.ToInt32(body,body.Length-4) == weekly,
+                stage + " 头像只报真实剩余");
+            frames.Clear();
+        }
+        foreach (int visit in new[] { 1, 2 })
+        {
+            That(session.BeginOperationHope(resources.Hope, resources.Dungeons, _ => 0), "驻图前抽签");
+            var entry = f.Enter();
+            That(session.CompleteFormalDungeonLoading() is not null, "驻图后触发热切换");
+            int remaining = 3 - visit;
+            That(entry.EnterCounts.Single() == new DungeonEnterCount(8523, (byte)(remaining + 1), (byte)(remaining + 1)), "入场550受周次数约束");
+            f.Repository.RaidLimits.Replace(new(EvildomWar: visit == 1));
+            That(await days.PublishAsync(), "无关配置变更");
+            await Check(2, remaining, remaining + 1, remaining + 1, "第" + visit + "次热切换");
+            clock.Now = clock.Now.AddSeconds(1);
+            That(await days.PublishAsync(), "希望驻图跨日");
+            await Check(3, remaining, remaining + 1, remaining + 1, "第" + visit + "次跨日");
+            var exit = session.ReturnFromFormalDungeon()!;
+            await TownProjection.PublishExitEnterCountsAsync(context, exit.EnterCounts, () => true);
+            PartyProjection.RefreshPanel(context);
+            await Check(3, remaining, 3, remaining, "第" + visit + "次回城");
+            clock.Now = clock.Now.AddDays(1).AddSeconds(-1);
+        }
+        clock.Now = DateTimeOffset.Parse("2026-11-01T21:59:59Z");
+        That(await days.PublishAsync(), "周一05:59:59仍属旧周");
+        await Check(3, 1, 3, 1, "旧周城镇");
+        That(session.BeginOperationHope(resources.Hope, resources.Dungeons, _ => 0), "周界前抽签");
+        f.Enter();
+        That(session.CompleteFormalDungeonLoading() is not null && f.Usage() == new DungeonIncountUsage(1, 3), "本周末次已扣");
+        clock.Now = clock.Now.AddSeconds(1);
+        That(await days.PublishAsync() && f.Usage() == default, "周一06:00有效日周已用同时归零");
+        await Check(3, 3, 4, 3, "跨周驻图HUD自减后为3");
+        var townExit = session.ReturnFromFormalDungeon()!;
+        await TownProjection.PublishExitEnterCountsAsync(context, townExit.EnterCounts, () => true);
+        PartyProjection.RefreshPanel(context);
+        await Check(3, 3, 3, 3, "跨周回城");
+    }
+
     static void VerifyIncountHudProjection(Resources resources)
     {
         var hopeRow = resources.Incounts.Find(8523) ?? throw new InvalidDataException("希望缺少次数行");
@@ -655,6 +725,15 @@ internal static class OperationHopeSessionTests
             DungeonIncountPolicy.EntryViews(hopeRow, new(1, 1, 1, 1), true).Single() == new DungeonEnterCount(8523, 4, 4) &&
             DungeonIncountPolicy.EntryViews(hopeRow, new(4, 4, 1, 1), true).Single() == new DungeonEnterCount(8523, 1, 1),
             "希望EntryViews精确区分首次/二次/三次/跨日周约束/追加券与非希望副本");
+
+        foreach (var usage in new DungeonIncountUsage[] { new(0, 1, 0, 3), new(0, 0, 2, 0), new(1, 0, 4, 1), new(0, 0, 260, 270) })
+        {
+            var real = DungeonIncountPolicy.Views(hopeRow, usage).Single();
+            var hud = DungeonIncountPolicy.EntryViews(hopeRow, usage, true).Single();
+            That(hud.Daily == Math.Min(255, Math.Min(real.Daily, real.Weekly) + 1) &&
+                hud.Weekly == Math.Min(255, 3 + usage.WeeklyExtra - Math.Max(0, usage.WeeklyUsed - 1)) &&
+                DungeonIncountPolicy.EntryViews(hopeRow, usage, false).Single() == real, "不对称追加券、驻图补偿与字节饱和");
+        }
 
         // 2026-10-27 为周二（业务日），经过周三日切与下周一 06:00 周重置，验证进/退场回执次数与重连一致。
         var clock = new HopeClock(new DateTimeOffset(2026, 10, 27, 12, 0, 0, TimeSpan.FromHours(8)).ToUniversalTime());

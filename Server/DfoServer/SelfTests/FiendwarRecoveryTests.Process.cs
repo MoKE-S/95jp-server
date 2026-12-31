@@ -14,7 +14,7 @@ internal static partial class FiendwarRecoveryTests
     {
         await using var fixture = new TcpTestFixture(options with { FileLogsEnabled = true }, root, resources: resources);
         string checkpoint = "before-crash";
-        await fixture.StartAsync(isolatedProcess: true);
+        await fixture.StartAsync(isolatedProcess: true, reopenGroup: "fiendwar-recovery");
         var repository = new CharacterRepository(fixture.Database, resources.Quests);
         foreach (bool guide in new[] { false, true })
         {
@@ -46,11 +46,11 @@ internal static partial class FiendwarRecoveryTests
             checkpoint = "after-crash-before-restart";
             That(await QueryAfterCrashAsync() is [[2L]], "突然终止没有执行断线/离团收尾");
         }
-        await fixture.StartAsync("after-crash", isolatedProcess: true);
+        await fixture.StartAsync("after-crash", isolatedProcess: true, reopenGroup: "fiendwar-recovery");
         checkpoint = "after-first-restart";
         Verify();
         await fixture.StopAsync();
-        await fixture.StartAsync("second-restart", isolatedProcess: true);
+        await fixture.StartAsync("second-restart", isolatedProcess: true, reopenGroup: "fiendwar-recovery");
         checkpoint = "after-second-restart";
         Verify();
         await fixture.StopAsync();
@@ -58,7 +58,7 @@ internal static partial class FiendwarRecoveryTests
         int recovery = log.IndexOf("Fiendwar interruption recovery", StringComparison.Ordinal);
         int ready = log.IndexOf("server_ready", StringComparison.Ordinal);
         That(recovery >= 0 && ready > recovery,
-            "真实宿主在ready之前执行并记录中断恢复阶段");
+            "独立夹具宿主在ready之前执行并记录中断恢复阶段");
 
         void Verify()
         {

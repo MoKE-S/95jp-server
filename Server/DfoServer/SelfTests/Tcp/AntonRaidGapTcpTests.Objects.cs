@@ -139,7 +139,7 @@ internal static partial class AntonRaidGapTcpTests
         writer.Write((byte)0); writer.Write(body); });
 
     // 固定旋转/XOR及独立CRC向量；请求不借用生产Parser或对象Builder。
-    static byte[] ObjectRecord(byte opcode, byte[] plain, uint sequence)
+    internal static byte[] ObjectRecord(byte opcode, byte[] plain, uint sequence)
     {
         uint crc = uint.MaxValue;
         foreach (byte value in plain)

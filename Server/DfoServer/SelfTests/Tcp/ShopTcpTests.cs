@@ -550,7 +550,7 @@ internal static partial class ShopTcpTests
         }
         await fixture.StopAsync();
         // 真正启动子进程；不以同进程重建ServerRuntime冒充持久恢复。
-        await fixture.StartAsync("target-reopened", isolatedProcess: true, reopenShop: true);
+        await fixture.StartAsync("target-reopened", isolatedProcess: true, reopenGroup: "shop");
         using (var peer = Open(fixture))
         {
             Restored(peer.Select(), "真实进程重启");

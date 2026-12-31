@@ -137,7 +137,7 @@ internal sealed partial class GameSession
 
     static bool MatchesRaidDungeon(DungeonEntryPlan entry, RaidDungeonAdmission? current, bool publication) => entry.RaidEntry is not { } raid ||
         current is { } admission && admission.InstanceId == raid.InstanceId && admission.Phase == raid.Phase &&
-        admission.Squad == raid.Squad && admission.PreyPartyId == raid.PreyPartyId &&
+        ReferenceEquals(admission.Group, raid.Group) && admission.Squad == raid.Squad && admission.PreyPartyId == raid.PreyPartyId &&
         admission.PreySoloCharacter == raid.PreySoloCharacter && admission.Kind == raid.Kind &&
         (raid.Kind != RaidKind.Prey || admission.PreyGuide == raid.PreyGuide) && (publication ? admission.NativeCurrent : admission.Current);
 
@@ -187,7 +187,7 @@ internal sealed partial class GameSession
                 : admission.Battle?.UsesLukeRoute(admission.Phase) == true || admission.LukePolicy?.Maze(admission.Phase, selected.Dungeon) != selected.MazeOrdinal)))
             return RejectFormal(prefix + "-entry-selection-changed");
         var identity = new RaidDungeonIdentity(admission.InstanceId, admission.Phase, admission.Squad, admission.Kind)
-            { PreyGuide = admission.PreyGuide, PreyPartyId = admission.PreyPartyId, PreySoloCharacter = admission.PreySoloCharacter,
+            { Group = admission.Group, PreyGuide = admission.PreyGuide, PreyPartyId = admission.PreyPartyId, PreySoloCharacter = admission.PreySoloCharacter,
                 FiendwarTarget = selected?.FiendwarTarget };
         var sharedEntry = shared?.Session.PreparedParty(shared).Dungeon.Entry;
         if (sharedEntry is not null && sharedEntry.RaidEntry != identity)

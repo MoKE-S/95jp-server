@@ -32,7 +32,7 @@ internal static class AntonRaidStartTests
                 [(19, 2)] = new(19, 2, 1, [], [], [], null, waiting, [], []) }, origin, origin, new(0, [], []), [], new Dictionary<uint, uint[]>());
             var registry = new RaidRegistry(); var ownership = new AccountOwners();
             var repository = new CharacterRepository(Path.Combine(root, "game.db"));
-            var parties = new PartyService(repository);
+            var parties = new PartyService(repository, inviteAntiEvil: _ => 0);
             var pieces = new EpicPieceCatalog("[piece list]\n9001 9002\n[/piece list]");
             var script = new RaidScript("synthetic/anton.etc", new(19, 2), new(100, 1), null,
                 ImmutableDictionary<string, int>.Empty.Add("[hp]", 1), [new("first",
@@ -138,8 +138,8 @@ internal static class AntonRaidStartTests
                 "重复开战只回放已提交成功，不再扣票或分配新实例");
             That(registry.Assign(actors[0], actors[1].Character, 2) is null && registry.TransferLeadership(actors[0], actors[1].Character) is null,
                 "开战冻结分队；尚未闭合的战中委任不借招募合同放行");
-            That(parties.Leave(sessions[3]).Error == 19 && parties.Current(sessions[3])?.Members.Length == 4,
-                "普通13不能绕过开战冻结名单拆队，应通过攻坚队665退出");
+            That(!parties.Invite(sessions[0], sessions[20], 0).Accepted && !parties.Invite(sessions[20], sessions[0], 0).Accepted,
+                "团内与团外散人双向隔离");
             AntonRaidEntryTests.RunCore(registry, parties, actors, script);
 
             var ten = Recruit(actors[20..]);
@@ -148,9 +148,16 @@ internal static class AntonRaidStartTests
             That(racing.All(r => r.Error == 0) && racing.Count(r => r.Receipt is not null) == 1 && racing.Count(r => r.Replay) == 1 &&
                 Scalar(balance) == 30 && sessions.All(s => s.StartedRaid is not null) && parties.Snapshot().Length == 8,
                 "十人并发重复开战只有一笔实际提交，4/4/2分队不截断成员");
+            var viewer = sessions[21].CaptureDirectoryIdentity()!;
+            That(!sessions[0].CaptureDirectoryIdentity()!.VisibleTo(viewer, true) &&
+                sessions[20].CaptureDirectoryIdentity()!.VisibleTo(viewer, true), "J目录只可见同实例，不按同频道放行");
             var saved = repository.LoadCharacter(actors[0].Owner, 0);
             That(saved.Position == landing && saved.Inventory.Items.Single().Core.Count == 1,
                 "新仓储读取实际已落库门票和候战室，不用在线快照证明持久化");
+            That(parties.Leave(sessions[21]).Accepted && !parties.Invite(sessions[0], sessions[21], 1).Accepted &&
+                !parties.Invite(sessions[21], sessions[0], 2).Accepted, "同频道两个开战实例隔离");
+            That(parties.Leave(sessions[3]).Accepted && parties.Invite(sessions[0], sessions[3], 3).Accepted,
+                "团内散人可以收到邀请");
             var departing = sessions[3].Selected!;
             var left = service.Leave(actors[3], actors[3].Character);
             That(left is not null && left.Before.Started?.InstanceId == receipt.Party.Started!.InstanceId && left.After?.Members.Length == 19 &&
@@ -160,6 +167,7 @@ internal static class AntonRaidStartTests
                 repository.LoadCharacter(actors[3].Owner, 0).Position == arrived.Position && Scalar(balance) == 30,
                 "665在原owner内同时清除攻坚与普通分队身份，剩余名册取实际结果且不凭未知退款合同改资产");
 
+            That(!parties.Respond(sessions[3], actors[0].Character, 3, true).Accepted, "退团后旧邀请不可接受");
             var soloDefinition = new RaidStartSettings { StartMinimumOverride = 1 }
                 .Apply(new RaidCatalog(ImmutableDictionary<byte, RaidDefinition>.Empty.Add(0, definition))).Find(0)!;
             var solo = Recruit([actors[3]]);

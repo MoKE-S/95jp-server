@@ -18,6 +18,21 @@ internal sealed partial class GameSession
     public RaidStarted? StartedRaid => raidRegistry?.FindCurrent(this, SelectionEpoch)?.Started;
     internal RaidStarted? NativeStartedRaid => raidRegistry?.FindCurrentNative(this, SelectionEpoch)?.Started;
 
+    // 无锁读原团发布。null 是未开战，空 Guid 表示不允许手动编队，非空值只在本团营地有效。
+    internal Guid? ManualPartyScope
+    {
+        get
+        {
+            var raid = raidRegistry?.FindCurrentNative(this, SelectionEpoch);
+            if (raid?.Started is not { } start) return null;
+            if (!raid.Guide && raidCombat is { Actor.IsCurrent: true } combat && combat.Battle.Instance == start.InstanceId &&
+                Phase == SessionPhase.Town && PartyDungeon is null &&
+                (raid.Type, Selected?.Position) is (0, { Town: 19, Area: 2 }) or (1, { Town: 32, Area: 4 }))
+                return start.InstanceId;
+            return Guid.Empty;
+        }
+    }
+
     // 必须在进入城镇成员锁前捕获；发布只借用原聚合身份，不建立第二份团名册。
     internal RaidTownScope CaptureRaidTownScope(Characters.Character character) => owner.Execute(() =>
     {

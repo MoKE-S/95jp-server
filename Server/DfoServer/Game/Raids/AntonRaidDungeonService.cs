@@ -40,8 +40,9 @@ internal sealed class AntonRaidDungeonService(RaidRegistry registry, PartyServic
         var anchor = raid.Members.SingleOrDefault(member => ReferenceEquals(member.Actor.Session, leader));
         if (anchor is null || !preyBoarding && anchor.Squad is < 1 or > 5) return [];
         if (preyBoarding && (party.PreyBattleId != start.InstanceId || party.PreyBoardingArea is not (4 or 5))) return [];
-        // 普雷标记只用于名册；真实参战名单、顺序和队长来自当前左右空间的普通Party。
-        var members = preyBoarding ? party.Members.OrderBy(member => member.Slot == party.Leader ? -1 : member.Slot)
+        var group = kind == RaidKind.Anton && !raid.Guide ? new RaidRunGroup(party, anchor.Squad) : null;
+        // 开战分队只用于名册和翻牌；参战顺序以当前队长为首，其余按小队槽位。
+        var members = preyBoarding || group is not null ? party.Members.OrderBy(member => member.Slot == party.Leader ? -1 : member.Slot)
             .Select(member => raid.Members.SingleOrDefault(other => ReferenceEquals(other.Actor.Session, member.Actor.Session)))
             .OfType<RaidMember>().ToArray() : raid.Members.Where(member => member.Squad == anchor.Squad).OrderBy(member => member.Slot).ToArray();
         if (members.Length is < 1 or > 4 || members[0] != anchor || members.Length != party.Members.Length ||
@@ -76,7 +77,7 @@ internal sealed class AntonRaidDungeonService(RaidRegistry registry, PartyServic
                         member.Actor.Session.ReplayAntonLoading(dungeon) is not { Entry.RaidEntry: { } identity } ||
                         identity.InstanceId != start.InstanceId || identity.Phase != phase ||
                         (preyBoarding ? solo ? identity.PreySoloCharacter != anchor.Actor.Character : identity.PreyPartyId != party.Id :
-                            identity.Squad != anchor.Squad))) return [];
+                            group is not null ? identity.Group?.Matches(party) != true : identity.Squad != anchor.Squad))) return [];
                 // 只重放请求者的原Run；不重新授权、不建Run、不改变全员37屏障。
                 return [new(PartyDungeonNoticeKind.LoadingReplay,
                     party.Members.Single(member => ReferenceEquals(member.Actor.Session, leader)), party.Members,
@@ -88,9 +89,9 @@ internal sealed class AntonRaidDungeonService(RaidRegistry registry, PartyServic
             reason = "anton-entry-maze-unproven";
             if (mazes.Length != 1) return [];
             var selections = members.Select(member => new RaidDungeonSelection(new(start.InstanceId, member.Actor, phase,
-                preyBoarding ? (byte)0 : member.Squad, selectedCatalog, () => MemberCurrent(member),
+                preyBoarding ? (byte)0 : anchor.Squad, selectedCatalog, () => MemberCurrent(member),
                 id => Allows(battle, id) && (!preyBoarding || battle.PreyMemberRetryReady(member.Actor, id)), kind)
-                { Battle = battle, PublicationCurrent = () => MemberCurrent(member, true), PreyGuide = kind != RaidKind.Prey || raid.Guide, PreyLanding = landing, PreyPartyId = preyBoarding && !solo ? party.Id : null,
+                { Battle = battle, Group = group, PublicationCurrent = () => MemberCurrent(member, true), PreyGuide = kind != RaidKind.Prey || raid.Guide, PreyLanding = landing, PreyPartyId = preyBoarding && !solo ? party.Id : null,
                     PreySoloCharacter = solo ? member.Actor.Character : null },
                 dungeon, mazes[0].SourceOrdinal)).ToArray();
             reason = "anton-entry-authorization-changed";
@@ -118,6 +119,7 @@ internal sealed class AntonRaidDungeonService(RaidRegistry registry, PartyServic
             return member.Actor.IsCurrent && RaidAdmissionPlan.Rejection(member.Actor.Session.ChannelEntry, member.Actor.Session.Selected!) is null &&
                 current is { Started: { } started } && current.Type == (byte)kind && current.Key == raid.Key && started.InstanceId == start.InstanceId &&
                 current.Members.Any(other => other.Actor == member.Actor && other.Squad == member.Squad) &&
+                (group is null || group.Matches(parties.CurrentNative(member.Actor.Session)?.Snapshot)) &&
                 (!preyBoarding || (publication
                     ? solo ? parties.CurrentNative(member.Actor.Session) is null :
                         parties.CurrentNative(member.Actor.Session) is { } actual && actual.Id == party.Id && actual.PreyBattleId == start.InstanceId

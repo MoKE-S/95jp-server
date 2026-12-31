@@ -96,15 +96,18 @@ internal sealed partial class GameSession
         var periods = incounts.Rows.Where(row => row.Limit > 0).Select(row => row.CountKey).Distinct()
             .ToDictionary(key => key, key => DungeonIncountPolicy.Period(now, incounts.WeeklyResetDay(key)));
         if (periods.Count == 0) return result;
+        var limits = RaidLimitsSnapshot;
         var usageByKey = repository.LoadEntryDisplay(owner, character.Id, periods);
         foreach (var row in incounts.Rows)
             if (row.Limit > 0)
             {
                 var usage = usageByKey.GetValueOrDefault(row.CountKey);
                 // 两祭坛由专用入场账本投影；通用账本从不扣这两项，不能随后以满次数覆盖真实剩余。
-                var viewRow = repository.RaidLimits?.DungeonUnlimited(row.CountKey) == true ? row with { Unlimited = true } : incounts.Dimension?.Contains(row.CountKey) == true
+                var viewRow = limits?.DungeonUnlimited(row.CountKey) == true ? row with { Unlimited = true } : incounts.Dimension?.Contains(row.CountKey) == true
                     ? row with { Limit = row.Limit + DimensionEntryTicketService.Extra(character.Inventory, IncountNow()) } : row;
-                result.AddRange(DungeonIncountPolicy.Views(viewRow, usage)
+                // 0084FFD0 只在希望驻图 HUD 自减一次；离场 EnterCountsFor 与队伍头像仍读真实剩余。
+                bool hopeHud = formalDungeon?.Entry.Hope is not null && row.CountKey == 8523;
+                result.AddRange(DungeonIncountPolicy.EntryViews(viewRow, usage, hopeHud)
                     .Where(count => count.Dungeon is not (11006 or 11007)));
             }
         return result;

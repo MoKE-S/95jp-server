@@ -171,8 +171,7 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
                     if (preyRejoin) context.PreyRejoinPending = null;
                     if (before is not null) registry.Publish(new(before, raid));
                     if (restored.Party is { } squad)
-                        parties!.Publish(squad.Members.Select(member => new Game.Party.PartyNotice(Game.Party.PartyNoticeKind.Updated,
-                            member, Party: squad)));
+                        parties!.PublishRaidRejoin(squad, actor, landedBattle);
                     bool RejoinCurrent()
                     {
                         bool current = actor.IsCurrent && registry.Find(actor) is { Type: 2, Started: { } started } currentRaid &&
@@ -256,7 +255,7 @@ internal sealed partial class RaidHandler(ServerLog log, RaidCatalog catalog, Ra
         }
         var decision = Decide(actor, key);
         var recovery = decision.Matched && parties is not null ? registry.RestoreAnton(actor, key, rejoin, parties) : null;
-        if (recovery is { Restored: true, Party: not null })
+        if (recovery is { Restored: true })
         {
             await PublishAntonRejoinAsync(context, actor, key, recovery);
             return CommandResult.Handled;

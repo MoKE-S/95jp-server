@@ -28,13 +28,13 @@ internal sealed class AdventureWeeklyHandler(AdventureWeeklyProjection? weekly =
         if (selected is null && !context.Session.CheckState(UserState.CharacterSelect)) return CommandResult.Handled;
         bool Guard() => context.Session.SelectionEpoch == epoch && ReferenceEquals(context.Session.Selected, selected) &&
             (selected is null ? context.Session.CheckState(UserState.CharacterSelect) : context.Session.Ready);
-        var rows = context.Session.ReadAdventureWeeklyRoster(weekly?.LukeCycle);
-        await context.Notify(NotiPacketType.SERVER_CHARACTER_LIST, AdventurePackets.ServerCharacters(server, rows),
+        var receipt = context.Session.CaptureWeeklyRoster(weekly?.LukeCycle);
+        await context.Notify(NotiPacketType.SERVER_CHARACTER_LIST, AdventurePackets.ServerCharacters(server, receipt.Rows),
             "adventure_server_characters", Guard);
         // 718只负责名册；719按客户端请求的服务器序号整份下发，打开面板后客户端仍会按可见行逐名请求790。
         if (Mode != AdventureWeeklyMode.Off)
-            await context.Notify(NotiPacketType.WEEKLY_DUNGEON_INFO, AdventurePackets.WeeklyDungeonInfo(server, rows),
-                "adventure_weekly_info", Guard);
+            await AdventureWeeklyProjection.PublishRosterAsync(context, weekly?.LukeCycle, server,
+                "adventure_weekly_info", Guard, receipt: receipt);
         return CommandResult.Handled;
     }
 
@@ -47,9 +47,8 @@ internal sealed class AdventureWeeklyHandler(AdventureWeeklyProjection? weekly =
         long epoch = context.Session.SelectionEpoch;
         bool Guard() => context.Session.SelectionEpoch == epoch && ReferenceEquals(context.Session.Selected, selected) &&
             (selected is null ? context.Session.CheckState(UserState.CharacterSelect) : context.Session.Ready);
-        var rows = context.Session.ReadAdventureWeeklyRoster(weekly?.LukeCycle);
-        await context.Notify(NotiPacketType.WEEKLY_DUNGEON_INFO, AdventurePackets.WeeklyDungeonInfo(request.Key, rows, request.Names),
-            "adventure_weekly_info_reply", Guard);
+        await AdventureWeeklyProjection.PublishRosterAsync(context, weekly?.LukeCycle, request.Key,
+            "adventure_weekly_info_reply", Guard, request.Names);
         return CommandResult.Handled;
     }
 

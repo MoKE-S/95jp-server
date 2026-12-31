@@ -73,6 +73,8 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
         get => ready;
         private set { InvalidateNativeScenePublication(); ready = value; }
     }
+    long townVisit;
+    internal long TownVisit => Volatile.Read(ref townVisit);
     volatile SessionPhase phase = SessionPhase.Unselected;
     public SessionPhase Phase
     {
@@ -82,7 +84,11 @@ internal sealed partial class GameSession(ICharacterRepository repository, TownC
             InvalidateNativeScenePublication();
             if (phase != value)
             {
-                if (phase == SessionPhase.Town) streetArrival = null;
+                if (phase == SessionPhase.Town)
+                {
+                    Interlocked.Increment(ref townVisit);
+                    streetArrival = null;
+                }
                 InvalidateHelperAssetSafety();
                 ResetGuildHallWaitClock(clearPublishedDeadline: true);
                 hiddenAreaEnteredAt = value == SessionPhase.Town ? HiddenQuestTimestamp() : null;

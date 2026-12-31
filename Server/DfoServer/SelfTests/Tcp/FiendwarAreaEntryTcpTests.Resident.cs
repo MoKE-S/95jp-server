@@ -74,12 +74,13 @@ internal static partial class FiendwarAreaEntryTcpTests
             var protocol = host.GetType().GetFields(flags).Select(field => field.GetValue(host)).OfType<GameProtocolHandler>().Single();
             var parties = typeof(GameProtocolHandler).GetFields(flags).Select(field => field.GetValue(protocol)).OfType<PartyService>().Single();
             var grouped = AccountOwners.Lease.ExecuteGroup(actors.Select(actor => (actor.Owner, actor.Character)).ToArray(),
-                () => parties.GroupFiendwar(battle.Instance, actors));
+                () => parties.GroupFiendwar(battle.Instance, [actors[^1], .. actors[..^1]]));
             That(grouped is not null, "原PartyService按固定四人建立临时小队");
             parties.Publish(grouped!.Value.Notices);
-            var transferred = parties.TransferLeader(sessions[0], checked((byte)(peers.Count - 1)));
-            That(transferred.Error == 0, "真实PartyService移交至非零临时队长槽");
-            parties.Publish(transferred.Notices);
+            That(!parties.TransferLeader(sessions[^1], 1).Accepted && !parties.Leave(sessions[^1]).Accepted &&
+                !parties.Leave(sessions[^1], 1).Accepted && !parties.Invite(sessions[^1], sessions[0], 1).Accepted &&
+                !parties.SetInformation(sessions[^1], 1, PartySettings.Default).Accepted && parties.IsCurrent(grouped.Value.Party),
+                "漩涡自动队按遭遇顺序选首位，禁止普通委任、退踢、邀请与改队");
             foreach (var peer in peers) read(peer, "resident existing leader");
         }
         int coordinator = peers.Count == 4 ? peers.Count - 1 : 0;

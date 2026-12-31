@@ -18,7 +18,13 @@ internal sealed class RaidLimitSettings
     public const int ExemptPeriod = 1;
     RaidLimitSnapshot current = new();
     public RaidLimitSnapshot Current => Volatile.Read(ref current);
-    public void Replace(RaidLimitSnapshot snapshot) => Volatile.Write(ref current, snapshot);
+    // 订阅者只投递合并唤醒，不在配置锁内访问会话、查库或等待网络。
+    internal event Action? Changed;
+    public void Replace(RaidLimitSnapshot snapshot)
+    {
+        Volatile.Write(ref current, snapshot);
+        Changed?.Invoke();
+    }
     public bool Unlimited(RaidKind kind) => Current.Unlimited(kind);
     public bool DungeonUnlimited(int dungeon) => Current.DungeonUnlimited(dungeon);
 }

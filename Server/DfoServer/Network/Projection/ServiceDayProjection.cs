@@ -22,6 +22,10 @@ internal sealed class ServiceDayProjection(GameConnectionContext context, Server
     long missionEpoch = -1;
     (long Epoch, long Revision)? quotaPublished;
     DfoServer.Game.Raids.RaidLimitSnapshot? raidLimitsPublished;
+    long diamondUntil;
+    long refundPublished, panelPublished, entryResetPublished, fatiguePanelPublished, refundFatiguePublished;
+    readonly System.Threading.Channels.Channel<bool> wake = System.Threading.Channels.Channel.CreateBounded<bool>(1);
+    void Wake() => wake.Writer.TryWrite(true);
     public async Task<bool> PublishAsync()
     {
         if (!context.Session.CanAdvanceServiceDay()) return false;
@@ -82,34 +86,68 @@ internal sealed class ServiceDayProjection(GameConnectionContext context, Server
         if (context.DailyAttendance is { } attendance) await attendance.RefreshAsync();
         if (context.MonsterMockBattle is { } mockBattle) await mockBattle.RefreshAsync();
         town.PublishLukeChannelCards(context);
-        var limitSnapshot = context.Session.RaidLimitsSnapshot;
-        if (!ReferenceEquals(raidLimitsPublished, limitSnapshot))
-        {
-            bool CurrentLimits() => ReferenceEquals(context.Session.RaidLimitsSnapshot, limitSnapshot) && context.Owner.IsCurrent;
-            RaidClearProjection.Refresh(context, CurrentLimits);
-            foreach (var count in context.Session.EnterCounts())
-                await context.Notify(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Remaining(count),
-                    "raid_limits_count_refresh", CurrentLimits);
-            await town.RefreshRevisedBeastCountsAsync(context, CurrentLimits);
-            raidLimitsPublished = limitSnapshot;
-        }
-        var quota = (Epoch: context.Session.SelectionEpoch, Revision: context.Session.QuotaDisplayRevision);
-        if (quotaPublished is { } previousQuota && previousQuota.Epoch == quota.Epoch && previousQuota.Revision != quota.Revision)
-            await town.RefreshRevisedBeastCountsAsync(context, () => context.Session.SelectionEpoch == quota.Epoch &&
-                context.Session.QuotaDisplayRevision == quota.Revision);
-        quotaPublished = quota;
+        var session = context.Session;
+        var limitSnapshot = session.RaidLimitsSnapshot;
+        // 一次采样提交后的版本组，不能读到新退票疲劳版本却推进旧退票版本的发布水位。
+        var (quota, refund, panel, entryReset, fatigue, refundFatigue, diamond) = context.Owner.Execute(() =>
+            ((Epoch: session.SelectionEpoch, Revision: session.QuotaDisplayRevision), session.RefundRevision,
+                session.PanelRevision, session.EntryResetRevision, session.FatiguePanelRevision, session.RefundFatigueRevision,
+                session.ChannelEntry?.Type is 54 or 61 ? session.Selected?.BlackDiamondExpiresAt ?? 0 : 0));
+        bool reset = quotaPublished is { } previous && previous.Epoch == quota.Epoch && previous.Revision != quota.Revision;
+        bool resetEntries = reset && entryResetPublished != entryReset;
+        // 复用原连接的单次唤醒。到期后按当前时间重算旧角色已是普通上限，故用上轮活跃期限辨别边界。
+        long activeUntil = diamond > clock.GetUtcNow().ToUnixTimeSeconds() ? diamond : 0;
+        bool diamondExpired = diamondUntil > 0 && activeUntil == 0 && quotaPublished?.Epoch == quota.Epoch;
+        bool fatigueChanged = fatiguePanelPublished != fatigue || diamondExpired;
+        if (diamondExpired && diamond != 0 && fatiguePanelPublished == fatigue)
+            FatigueProjection.PostCurrent(context, "black_diamond_expired");
+        bool refunded = refundPublished != refund;
+        if (refunded && refundFatiguePublished != refundFatigue && quotaPublished?.Epoch == quota.Epoch)
+            FatigueProjection.PostCurrent(context, "evildom_war_refund_fatigue");
+        bool switched = !ReferenceEquals(raidLimitsPublished, limitSnapshot);
+        bool CurrentLimits() => context.Owner.IsCurrent && session.Ready && session.SelectionEpoch == quota.Epoch &&
+            session.QuotaDisplayRevision == quota.Revision && session.RefundRevision == refund &&
+            ReferenceEquals(session.RaidLimitsSnapshot, limitSnapshot);
         var now = clock.GetUtcNow();
-        long selectedEpoch = context.Session.SelectionEpoch;
+        long selectedEpoch = quota.Epoch;
         int localDay = FatigueDailyReset.Day(now, clock.LocalTimeZone);
         int legacyDay = ShopPurchaseCount.Today(now);
-        if (legacyPublished is { } legacy && legacy.Epoch == selectedEpoch && legacy.Day < legacyDay)
+        bool dayChanged = legacyPublished is { } legacy && legacy.Epoch == selectedEpoch && legacy.Day < legacyDay;
+        if (!dayChanged && (switched || resetEntries))
+        {
+            RaidClearProjection.Refresh(context, CurrentLimits, initialize: reset || raidLimitsPublished is not null);
+            foreach (var count in session.EnterCounts())
+                await context.Notify(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Remaining(count),
+                    "raid_limits_count_refresh", CurrentLimits);
+        }
+        else if (!dayChanged && refunded)
+        {
+            foreach (var count in session.EnterCountsFor(5428))
+                await context.Notify(NotiPacketType.DUNGEON_ENTER_COUNT_INFO, DungeonEnterCountPackets.Remaining(count),
+                    "evildom_war_refund_count", CurrentLimits);
+        }
+        if (!dayChanged && resetEntries) await TownProjection.RefreshEntryPanelsAsync(context, CurrentLimits);
+        if (!dayChanged && (reset || switched)) await town.RefreshRevisedBeastCountsAsync(context, CurrentLimits);
+        if (dayChanged)
         {
             await town.QuestCycleAsync(context);
             await town.LegacyServiceDayAsync(context);
-            RaidClearProjection.Refresh(context);
+            RaidClearProjection.Refresh(context, CurrentLimits, initialize: switched || resetEntries);
         }
+        if (!CurrentLimits()) return false;
+        bool localChanged = localPublished is { } last && last.Epoch == selectedEpoch && last.Day < localDay;
+        if (switched || resetEntries || refunded || dayChanged || panelPublished != panel || localChanged || fatigueChanged)
+            PartyProjection.RefreshPanel(context, wakePeers: resetEntries || refunded || localChanged || fatigueChanged);
+        quotaPublished = quota;
+        raidLimitsPublished = limitSnapshot;
+        entryResetPublished = entryReset;
+        fatiguePanelPublished = fatigue;
+        diamondUntil = activeUntil;
+        refundFatiguePublished = refundFatigue;
+        refundPublished = refund;
+        panelPublished = panel;
         if (!await PublishBattlePassAsync(now)) return false;
-        if (localPublished is { } local && local.Epoch == selectedEpoch && local.Day < localDay)
+        if (localChanged)
             await town.RefreshAssaultDailyAsync(context);
         if (legacyPublished is not { } oldLegacy || oldLegacy.Epoch != selectedEpoch || oldLegacy.Day <= legacyDay)
             legacyPublished = (selectedEpoch, legacyDay);
@@ -156,11 +194,19 @@ internal sealed class ServiceDayProjection(GameConnectionContext context, Server
     {
         try
         {
+            context.Session.QuotaChanged += Wake;
+            context.Session.LimitsChanged += Wake;
+            // 注册与首轮发布之间发生的变更也要补唤醒。只保留一个待办，不逐连接启动额外轮询。
+            if (!ReferenceEquals(raidLimitsPublished, context.Session.RaidLimitsSnapshot) ||
+                quotaPublished?.Revision != context.Session.QuotaDisplayRevision || refundPublished != context.Session.RefundRevision ||
+                panelPublished != context.Session.PanelRevision || fatiguePanelPublished != context.Session.FatiguePanelRevision) Wake();
             int retrySeconds = 0;
             while (!stop.IsCancellationRequested)
             {
                 var now = clock.GetUtcNow();
                 var next = context.Session.NextServiceWake(now);
+                if (diamondUntil > 0 && diamondUntil < next.ToUnixTimeSeconds())
+                    next = DateTimeOffset.FromUnixTimeSeconds(diamondUntil);
                 var buffWake = context.Session.NextVariousBuffWake(now);
                 if (buffWake < next) next = buffWake;
                 if (context.MonsterMockBattle is { } mockBattle && mockBattle.NextRefresh > now && mockBattle.NextRefresh < next)
@@ -178,7 +224,12 @@ internal sealed class ServiceDayProjection(GameConnectionContext context, Server
                 }
                 var delay = retrySeconds == 0 ? next - now : TimeSpan.FromSeconds(retrySeconds);
                 scheduledWake = now + delay;
-                await Task.Delay(delay, clock, stop);
+                if (delay > TimeSpan.Zero)
+                {
+                    using var timer = clock.CreateTimer(static state => ((ServiceDayProjection)state!).Wake(), this,
+                        delay, Timeout.InfiniteTimeSpan);
+                    await wake.Reader.ReadAsync(stop);
+                }
                 await context.CommandGate.WaitAsync(stop);
                 try
                 {
@@ -190,10 +241,16 @@ internal sealed class ServiceDayProjection(GameConnectionContext context, Server
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested || context.Stop.IsCancellationRequested) { }
+        catch (Game.Accounts.AccountOwners.Lease.StaleGenerationException error) when (error.Matches(context.Owner)) { }
         catch (Exception error) when (error is not OutOfMemoryException)
         {
             log.Write("fatigue_daily_reset_failed", new { Connection = context.Id, Epoch = selectedEpoch, Error = error.Message });
             context.Disconnect();
+        }
+        finally
+        {
+            context.Session.QuotaChanged -= Wake;
+            context.Session.LimitsChanged -= Wake;
         }
     }
 

@@ -660,6 +660,9 @@ internal sealed partial class GameSession
     {
         if (HasPendingInventoryCommit)
             throw new InvalidOperationException("当前业务结果待确认，不能覆盖账号契约快照");
+        // 在线充值与 GM 绝对设置共用此入口；只比较展示，不把黑钻附加池写回账本。
+        var previous = kind == CardMembershipKind.BlackDiamond && Ready && ChannelEntry?.Type is 54 or 61 ? Selected : null;
+        var before = previous is null ? null : FatigueForClient(previous);
         var result = repository.SetCardMembership(owner,name,kind,expires);
         if (Selected is { } selected)
             Selected = repository.LoadCharacter(owner, selected.Slot) with
@@ -668,6 +671,13 @@ internal sealed partial class GameSession
                 Disguise = selected.Disguise
             };
         cardMembershipPublication++;
+        if (before is not null && Selected is { } current)
+        {
+            var after = FatigueForClient(current);
+            if ((before.Remaining, before.Maximum) != (after.Remaining, after.Maximum)) FatiguePanelChanged();
+            else if (current.BlackDiamondExpiresAt < previous!.BlackDiamondExpiresAt)
+                QuotaChanged?.Invoke(); // 同值缩短期限只重排定时器，不推进面板版本。
+        }
         return result;
     });
 

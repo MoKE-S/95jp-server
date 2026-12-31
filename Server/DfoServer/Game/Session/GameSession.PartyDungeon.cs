@@ -302,6 +302,7 @@ internal sealed partial class GameSession
         if (installing.EvildomWarEntry is { } war)
             war.Charged = true;
         formalDungeon = installing;
+        if (!result.EnterCounts.IsDefaultOrEmpty) Interlocked.Increment(ref panelEntryRevision);
         if (installing.Entry.Hope is not null) hopeSelection = null;
         PartyDungeon = instance;
         partyDungeonRun = instance.Id;

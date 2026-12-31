@@ -9,6 +9,10 @@ using DfoServer.Game.Inventory.Models;
 using DfoServer.Game.Inventory.Services;
 using DfoServer.Game.Raids;
 using DfoServer.Game.Session;
+using DfoServer.Game.Party;
+using DfoServer.Network;
+using DfoServer.Network.Projection;
+using DfoServer.Network.Protocol;
 using DfoServer.GameWorld.Raids;
 using DfoServer.Persistence;
 using DfoServer.Testing;
@@ -27,6 +31,9 @@ internal static class RaidLimitTests
                 Raid(resources, kind, guide);
         BeastAndWar();
         WarEntryAndRefund(resources, root);
+        LatePanelAsync(resources, root).GetAwaiter().GetResult();
+        foreach (int type in new[] { 54, 61 })
+            AutoPanelAsync(resources, root, type).GetAwaiter().GetResult();
         Console.WriteLine($"PASS {Count - before} 六项次数开关定点断言");
     }
 
@@ -208,6 +215,199 @@ internal static class RaidLimitTests
             "魔兽五局免费奖励不计正式日周额度，关闭后原两次上限仍有效");
     }
 
+    static async Task LatePanelAsync(TcpTestResources resources, string root)
+    {
+        var catalog = GameWorld.Dungeons.EvildomWarCatalog.Load(resources.Archive, resources.Dungeons);
+        var incounts = GameWorld.Dungeons.DungeonIncountCatalog.Load(resources.Archive);
+        var repo = new CharacterRepository(Path.Combine(root, "late-panel.db"), resources.Quests);
+        var owners = new AccountOwners();
+        using var a = owners.Acquire("late-a", () => { });
+        using var b = owners.Acquire("late-b", () => { });
+        // GM 重置按仓储当前业务日执行，夹具起点必须与仓储同日。
+        var clock = new Testing.Inventory.DailyBoosterTestClock(DateTimeOffset.UtcNow);
+        var parties = new PartyService(repo, clock, inviteAntiEvil: _ => 0);
+        GameSession Role(AccountOwners.Lease lease, string name)
+        {
+            var seed = CharacterCreation.Prepare(name, resources.Characters.Get(0), catalog.WaitingArea, catalog.WaitingArea, resources.Learning.Get);
+            repo.Create(lease, seed with { Level = 95, AcceptedStoryLevel = 95 });
+            var session = new GameSession(repo, resources.Towns, lease, questCatalog: resources.Quests,
+                entry: new(new(2, 41), 54, "[evildom_war]"), timeProvider: clock, incounts: incounts);
+            session.Select(0, resumeTown: true); session.MarkReady();
+            session.CurrentParty = () => parties.Current(session);
+            session.SetPartyEndpoint(new(5, 0x0100007f, 0x0100007f, 32000, 512));
+            return session;
+        }
+        var first = Role(a, "LateAlpha"); var second = Role(b, "LateBeta");
+        That(parties.Invite(first, second, 1).Accepted && parties.Respond(second, first.Selected!.Id, 2, true).Accepted,
+            "延迟名册使用真实双人队伍");
+        var period = DungeonIncountPolicy.Period(clock.GetUtcNow());
+        using (var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + Path.Combine(root, "late-panel.db") + ";Pooling=False"))
+        {
+            db.Open(); using var command = db.CreateCommand();
+            command.CommandText = $"INSERT INTO character_dungeon_incount VALUES({second.Selected!.Id},'late-b',5428,{period.Day},1,{period.Week},2)";
+            command.ExecuteNonQuery();
+        }
+        using var stop = new CancellationTokenSource();
+        using var slow = new GameSenderBudgetTests.HeldStream();
+        using var fast = new MemoryStream();
+        var left = new List<byte[]>(); var right = new List<byte[]>();
+        await using var pumpA = new GameConnectionSender(a, slow, stop, 0, (_, op, _, body, _) => { if (op == 9) left.Add(body.ToArray()); });
+        await using var pumpB = new GameConnectionSender(b, fast, stop, 0, (_, op, _, body, _) => { if (op == 9) right.Add(body.ToArray()); });
+        var ca = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, slow, stop), a, first, pumpA) { PartyPublished = parties.IsPublished };
+        var cb = new GameConnectionContext(new(2, System.Net.IPAddress.Loopback, fast, stop), b, second, pumpB) { PartyPublished = parties.IsPublished };
+        var change = parties.TransferLeader(first, 1);
+        That(change.Accepted, "转队长提交");
+        var party = parties.Current(first)!;
+        var captured = PartyPanel.Capture(party)!;
+        That(captured.Rows[1].Weekly == 0, "旧版本第二人已耗尽");
+        var held = pumpA.Send(0, 2, [1], "held");
+        await slow.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        // A 的完整名册已排队；在同轮投递 B 之前先让 B 实际写出一次新额度。
+        first.PartyNoticeArrived = notice =>
+        {
+            PartyProjection.Notice(ca, notice);
+            repo.RaidLimits.Replace(new(EvildomWar: true));
+            PartyProjection.RefreshPanel(cb);
+            pumpB.DrainAsync().WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            That(right.Count == 1 && !captured.IsCurrent(party), "B的新额度先于旧轮名册写出");
+        };
+        second.PartyNoticeArrived = notice => PartyProjection.Notice(cb, notice);
+        try { parties.Publish(change.Notices.OrderBy(n => n.Recipient.Slot), false); }
+        finally { slow.Release.TrySetResult(); }
+        await held; await Task.WhenAll(pumpA.DrainAsync(), pumpB.DrainAsync());
+        That(first.PanelRevision > 0 && second.PanelRevision == 0, "A 过期名册写后请求补发，B 同轮已重新捕获");
+        PartyProjection.RefreshPanel(ca);
+        await pumpA.DrainAsync();
+        foreach (var rows in new[] { left, right })
+        {
+            That(rows.Count == 2 && rows.Count(p => p[9] == 0) == 1 && rows.All(p => p[^36] == 1), "两端保留完整新队长名册");
+            var last = rows[^1];
+            That(last[^29] == 8 && BitConverter.ToUInt32(last, last.Length - 8) == 1 && BitConverter.ToUInt32(last, last.Length - 4) == 2,
+                "最后写出的9为最新配置而非曾经收到过正确值");
+        }
+        repo.RaidLimits.Replace(new());
+        var beforeReset = PartyPanel.Capture(party)!;
+        second.ResetDungeonEntries();
+        That(!beforeReset.IsCurrent(party) && PartyPanel.Capture(party)!.Rows[1].Weekly == 2, "其他成员重置使全队旧凭据失效");
+        var beforeDay = PartyPanel.Capture(party)!;
+        clock.Advance(TimeSpan.FromDays(1));
+        That(!beforeDay.IsCurrent(party), "日周周期变化使面板过期");
+    }
+
+    sealed class PanelStream : MemoryStream
+    {
+        public GameSenderBudgetTests.HeldStream? Barrier { get; set; }
+        public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default) =>
+            Barrier?.WriteAsync(buffer, cancellationToken) ?? base.WriteAsync(buffer, cancellationToken);
+    }
+
+    static async Task AutoPanelAsync(TcpTestResources resources, string root, int type)
+    {
+        var clock = new Testing.Inventory.DailyBoosterTestClock(DateTimeOffset.UtcNow);
+        var settings = new Game.Settings.GameDebugSettings();
+        var owners = new AccountOwners();
+        using var a = owners.Acquire("auto-a", () => { });
+        using var b = owners.Acquire("auto-b", () => { });
+        var area = GameWorld.Dungeons.EvildomWarCatalog.Load(resources.Archive, resources.Dungeons).WaitingArea;
+        var repo = new CharacterRepository(Path.Combine(root, $"auto-panel-{type}.db"), resources.Quests);
+        var parties = new PartyService(repo, clock, inviteAntiEvil: _ => 0);
+        var incounts = GameWorld.Dungeons.DungeonIncountCatalog.Load(resources.Archive);
+        GameSession Role(AccountOwners.Lease lease, string name)
+        {
+            var seed = CharacterCreation.Prepare(name, resources.Characters.Get(0), area, area, resources.Learning.Get);
+            var character = repo.Create(lease, seed with { Level = 95, AcceptedStoryLevel = 95 });
+            if (lease == b)
+            {
+                using var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + Path.Combine(root, $"auto-panel-{type}.db") + ";Pooling=False");
+                db.Open(); using var command = db.CreateCommand();
+                command.CommandText = $"UPDATE character_fatigue SET used=56,remaining=100 WHERE character_id={character.Id}";
+                That(command.ExecuteNonQuery() == 1, "队员预置实际剩余100/156");
+            }
+            var session = new GameSession(repo, resources.Towns, lease, questCatalog: resources.Quests, debugSettings: settings,
+                entry: new(new(2, 41), type, "[evildom_war]"), timeProvider: clock, incounts: incounts);
+            session.Select(0, resumeTown: true); session.MarkReady();
+            session.CurrentParty = () => parties.Current(session);
+            session.SetPartyEndpoint(new(5, 0x0100007f, 0x0100007f, 32000, 512));
+            return session;
+        }
+        var first = Role(a, "AutoAlpha"); var second = Role(b, "AutoBeta");
+        That(parties.Invite(first, second, 1).Accepted && parties.Respond(second, first.Selected!.Id, 2, true).Accepted,
+            "真实双人组队等待自动投影");
+        using var stop = new CancellationTokenSource();
+        using var stream = new PanelStream(); using var held = new GameSenderBudgetTests.HeldStream();
+        using var other = new MemoryStream();
+        var left = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+        var right = System.Threading.Channels.Channel.CreateUnbounded<byte[]>();
+        await using var pumpA = new GameConnectionSender(a, stream, stop, 0, (_, op, _, body, _) => { if (op == 9) left.Writer.TryWrite(body.ToArray()); });
+        await using var pumpB = new GameConnectionSender(b, other, stop, 0, (_, op, _, body, _) => { if (op == 9) right.Writer.TryWrite(body.ToArray()); });
+        var ca = new GameConnectionContext(new(1, System.Net.IPAddress.Loopback, stream, stop), a, first, pumpA) { PartyPublished = parties.IsPublished };
+        var cb = new GameConnectionContext(new(2, System.Net.IPAddress.Loopback, other, stop), b, second, pumpB) { PartyPublished = parties.IsPublished };
+        using var log = new Infrastructure.ServerLog(root);
+        var town = new TownProjection(resources.Towns, new CharacterStatComputer(resources.Characters), null, resources.ItemResources.EpicPieces, clock: clock);
+        await using var daysA = new ServiceDayProjection(ca, log, town, clock);
+        await using var daysB = new ServiceDayProjection(cb, log, town, clock);
+        var timeout = TimeSpan.FromSeconds(5);
+        int tail = type == 54 ? 12 : 4;
+        async Task Check(System.Threading.Channels.Channel<byte[]> source, int max, int action = 2)
+        {
+            var frame = await source.Reader.ReadAsync().AsTask().WaitAsync(timeout);
+            That(frame[9] == action && frame[^(2 * tail + 5)] == (type == 54 ? 8 : 9) &&
+                BitConverter.ToUInt16(frame, frame.Length - tail) == (second.InfiniteFatigue ? 0 : 56) &&
+                BitConverter.ToUInt16(frame, frame.Length - tail + 2) == max &&
+                BitConverter.ToUInt16(frame, frame.Length - 2 * tail + 2) == 156, $"频道{type}名册{action}队员上限{max}且队长未串值");
+        }
+        await daysA.RefreshAsync(); await Check(left, 156);
+        // B 此时没有订阅日界，会员变更只唤醒 B 自身，A 只能由旧名册写后补刷。
+        first.PartyNoticeArrived = notice => PartyProjection.Notice(ca, notice);
+        var change = parties.TransferLeader(first, 1);
+        That(change.Accepted, "自动闭环使用真实委任");
+        long expires = clock.GetUtcNow().AddHours(1).ToUnixTimeSeconds();
+        void Set(long value) => second.SetCardMembership("AutoBeta", CardMembershipKind.BlackDiamond, value);
+        await ca.CommandGate.WaitAsync();
+        try
+        {
+            stream.Barrier = held;
+            var blocked = pumpA.Send(0, 2, [1], "held");
+            await held.Entered.Task.WaitAsync(timeout);
+            parties.Publish(change.Notices, false);
+            Set(expires);
+            That(first.PanelRevision == 0 && second.FatiguePanelRevision == 1, "黑钻提交尚未唤醒A");
+            held.Release.TrySetResult();
+            await blocked; await pumpA.DrainAsync();
+            await Check(left, 156, 0);
+            That(first.PanelRevision == 1 && !left.Reader.TryPeek(out _), "旧名册写成仅请求一次，命令门禁阻挡补发");
+        }
+        finally { held.Release.TrySetResult(); ca.CommandGate.Release(); }
+        await Check(left, 188);
+        That(first.PanelRevision == 1 && !left.Reader.TryPeek(out _), "自动纠正后恢复静默");
+        await daysB.RefreshAsync(); await Check(right, 188); await Check(left, 188);
+        async Task Quiet()
+        {
+            long before = first.PanelRevision;
+            foreach (var (context, days) in new[] { (cb, daysB), (ca, daysA) })
+            {
+                await context.CommandGate.WaitAsync();
+                try { That(await days.PublishAsync(), "稳定轮无需重试"); }
+                finally { context.CommandGate.Release(); }
+                await context.Sender.DrainAsync();
+            }
+            That(!left.Reader.TryPeek(out _) && !right.Reader.TryPeek(out _) && first.PanelRevision == before &&
+                second.PanelRevision == 0, "无外部变更时双方无残留、自激或同值重发");
+        }
+        await Quiet();
+        Set(expires + 60);
+        That(second.FatiguePanelRevision == 1, "同值续期不推进面板版本");
+        await Quiet();
+        Set(0); await Check(right, 156); await Check(left, 156);
+        settings.SetInfiniteFatigue(b.Account, true);
+        long end = clock.GetUtcNow().AddSeconds(30).ToUnixTimeSeconds();
+        Set(end); await Check(right, 188); await Check(left, 188);
+        await clock.WaitForOneShotTimerAsync(DateTimeOffset.FromUnixTimeSeconds(end));
+        clock.Advance(DateTimeOffset.FromUnixTimeSeconds(end) - clock.GetUtcNow());
+        await Check(right, 156); await Check(left, 156);
+        await Quiet();
+    }
+
     static void WarEntryAndRefund(TcpTestResources resources, string root)
     {
         var catalog = DfoServer.GameWorld.Dungeons.EvildomWarCatalog.Load(resources.Archive, resources.Dungeons);
@@ -228,9 +428,17 @@ internal static class RaidLimitTests
             var role = session.Selected!; var period = DungeonIncountPolicy.Period(clock.GetUtcNow());
             Sql($"INSERT INTO character_dungeon_incount VALUES({role.Id},'free-war',5428,{period.Day},1,{period.Week},2)");
             Sql($"INSERT INTO character_weekly_dungeon VALUES({role.Id},'free-war',{WeeklyDungeonPolicy.WeekKey(clock.GetUtcNow())},7,1)");
+            var counted = session.ReadAdventureWeeklyRoster().Single();
+            That(counted.UsedAt(7) == 2 && counted.DailyUsedAt(7) == 1, "719读取5428原日周用量");
             repo.RaidLimits.Replace(new(EvildomWar: true));
+            var exempt = session.ReadAdventureWeeklyRoster().Single();
+            That(exempt.UsedAt(7) == 0 && exempt.DailyUsedAt(7) == 0, "719无限时隐藏历史日周用量");
             That(parties.SetInformation(session, 0, DfoServer.Game.Party.PartySettings.Default with { Kind = 5, KindArgument = 0 }).Accepted &&
                 service.StartEvildomWar(session, catalog) is null, "正式额度耗尽后魔界运行开关允许新战役");
+            var roster = parties.Current(session)!;
+            That(parties.IsPublished(roster) && !parties.IsPublished(roster with { }) &&
+                Game.Party.PartyPanel.Capture(roster) is { Type: 8, Rows: [{ Daily: 1, Weekly: 2 }] },
+                "同ID不同快照不能沿用队伍扩展，当前无限次名册展示满额");
             var war = session.ReadEvildomWar()!; uint dungeon = checked((uint)war.Dungeons[0].Id);
             That(service.BeginSelection(session, dungeon).Length == 1, "免费魔界沿原选择路径");
             var entered = service.Enter(session, dungeon, 2, resources.Dungeons, SelfTestCatalogs.Rooms(resources.Archive), null, null, null, null);
@@ -242,7 +450,10 @@ internal static class RaidLimitTests
                 "支付凭据冻结不计次且仍真实扣30疲劳");
             That(repo.LoadDungeonIncount(owner, role.Id, 5428, period) == new DungeonIncountUsage(1, 2) && Scalar("SELECT used FROM character_weekly_dungeon WHERE slot=7") == 1,
                 "真实入场保留开启前日周与冒险团额度");
-            repo.RaidLimits.Replace(new()); clock.Advance(TimeSpan.FromSeconds(catalog.LimitTime + 1));
+            repo.RaidLimits.Replace(new());
+            var restored = session.ReadAdventureWeeklyRoster().Single();
+            That(restored.UsedAt(7) == 2 && restored.DailyUsedAt(7) == 1, "关闭无限恢复719历史日周用量");
+            clock.Advance(TimeSpan.FromSeconds(catalog.LimitTime + 1));
             var current = repo.LoadCharacter(owner, role.Slot);
             var refund = new CharacterRepository(path, resources.Quests).RefundExpiredEvildomWarSeats(owner, current, clock.GetUtcNow());
             That(refund.Seats == 1 && repo.LoadDungeonIncount(owner, role.Id, 5428, period) == new DungeonIncountUsage(1, 2) &&
@@ -250,6 +461,9 @@ internal static class RaidLimitTests
                 "关闭开关并重建仓储后免费局补偿不减原正式额度");
             That(repo.RefundExpiredEvildomWarSeats(owner, refund.Character, clock.GetUtcNow()).Seats == 0,
                 "免费局补偿同席位幂等，不重复退疲劳或正式次数");
+            using var next = owners.Acquire(owner.Account, () => { });
+            That(!owner.IsCurrent && next.IsCurrent && Game.Party.PartyPanel.Capture(roster) is null,
+                "接管后不读取旧租约成员资料，不以新代际补旧名册");
         }
         finally { session.End(); }
         void Sql(string sql) { using var db = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=" + path + ";Pooling=False"); db.Open(); using var c = db.CreateCommand(); c.CommandText = sql; c.ExecuteNonQuery(); }

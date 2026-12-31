@@ -191,7 +191,10 @@ internal static partial class LukeRaidRunTcpTests
                     That(notice.Body.Length == 7 && U32(notice.Body) == candidate.Key, "同频道835指向原团，不创建新实例");
                     leader.Send(668, Build(writer => writer.Write(candidate.Key)));
                     Bytes(Until(leader, 1, 668).Body, [1], "668恢复原团并返回候战，非仅内部绑定");
-                    Drain(leader, true);
+                    That(!Drain(leader, true).Any(p => p is { Kind: 0, Opcode: 26 }), "原单人队已散，668不重建小队");
+                    leader.Send(12, Build(w => { w.Write((byte)0); w.Write((byte)0); w.Write(Name("Party : 1")); w.Write((byte)4);
+                        w.Write(uint.MaxValue); w.Write((byte)5); w.Write((ushort)0); w.Write((byte)0); w.Write((byte)0); w.Write((ushort)0); w.Write((byte)7); }));
+                    That(Drain(leader, true).Any(p => p is { Kind: 0, Opcode: 26 }), "668后主动12建单人队再进图");
                     That(fixture.Query("SELECT count(*) FROM character_raid_runs WHERE account=$p0 AND raid_type=1", "lkprod1_0") is [[1L]],
                         "重返不增加账号入场计数");
                     That(fixture.Query("SELECT count(*) FROM character_raid_runs WHERE character_id=$p0", original) is [[1L]], "重返保留原实例账本，不重复扣票");

@@ -7,12 +7,18 @@ namespace DfoServer.Network.Relay;
 
 internal sealed partial class PartyUdpRelay
 {
+    // 临时小队可能在队长返城投影前已经拆掉。只携带本代提示资格，不延长端点或路由寿命。
+    sealed class Prompt { internal bool Written; }
+    sealed record ReturnPrompt(ushort Party, long Membership, bool Temporary, long Epoch, long Visit,
+        PartyRelayAutoCache.Pair Pair, Prompt Ticket);
+    readonly System.Runtime.CompilerServices.ConditionalWeakTable<object, ReturnPrompt> returnPrompts = new();
+
     sealed class AutoGroup
     {
         internal readonly List<AutoEdge> Edges = [];
         internal UdpRelayParticipant[] Roster = [];
         internal long Revision, PartyRevision;
-        internal bool Prompted;
+        internal Prompt Ticket = new();
     }
 
     sealed class AutoEdge(UdpRelayParticipant a, UdpRelayParticipant b, PartyRelayAutoCache.Pair? pair)
@@ -110,7 +116,10 @@ internal sealed partial class PartyUdpRelay
                 group.Roster.Length != roster.Length)
             {
                 group.Revision = ++autoRevision;
-                group.Prompted = false;
+                // 队友增减会换名册版本，但原队长本次行程的回营提示和场景提示仍共用一次写成凭据。
+                if (!roster.Any(p => returnPrompts.TryGetValue(p.Session, out var pending) &&
+                    pending.Party == id && pending.Membership == p.Epoch && pending.Epoch == p.SelectionEpoch &&
+                    ReferenceEquals(pending.Ticket, group.Ticket))) group.Ticket = new();
             }
             foreach (var edge in group.Edges.ToArray())
                 if (!roster.Any(p => SameParticipant(p, edge.A)) || !roster.Any(p => SameParticipant(p, edge.B)))
@@ -210,9 +219,19 @@ internal sealed partial class PartyUdpRelay
     bool AutoOwnsEntry(uint address, int port) => autoEntries.ContainsKey((address, port)) ||
         autoRetired.TryGetValue((address, port), out var retired) && Now() - retired.At < RetiredSourceMs;
 
-    bool LegacyConflicts(Group group, UdpRelayParticipant participant, Peer peer, int index, UdpRelayParticipant[] roster) =>
-        (!autoEntries.IsEmpty || autoRetired.Count != 0) && (group.ByPort.Any(m => m is not null && AutoOwnsEntry(peer.Address, m.Index)) ||
-            roster.Any(p => !SameParticipant(p, participant) && peers.TryGetValue(p.Session, out var other) && AutoOwnsEntry(other.Address, index)));
+    bool LegacyConflicts(Group group, UdpRelayParticipant participant, Peer peer, int index, UdpRelayParticipant[] roster)
+    {
+        long now = Now();
+        bool Occupied(uint address, int ingress)
+        {
+            var port = ports[ingress];
+            return AutoOwnsEntry(address, ingress) ||
+                port.ArenaRetired.TryGetValue(address, out var old) && now - old.At < RetiredSourceMs ||
+                group.Key.ArenaInstance != Guid.Empty && LegacyPublishedRetired(port, address, now);
+        }
+        return group.ByPort.Any(m => m is not null && Occupied(peer.Address, m.Index)) ||
+            roster.Any(p => !SameParticipant(p, participant) && peers.TryGetValue(p.Session, out var other) && Occupied(other.Address, index));
+    }
 
     void RetireAuto(AutoEdge edge)
     {
@@ -237,8 +256,14 @@ internal sealed partial class PartyUdpRelay
             PruneAutoRetired();
             long now = Now();
             foreach (var port in ports)
+            {
+                // 低流量下也释放旧来源对已结束会话的引用，不能只在达到上限时回收。
+                if (!port.Retired.IsEmpty) PruneRetired(port, now);
+                foreach (var row in port.ArenaRetired)
+                    if (now - row.Value.At >= RetiredSourceMs) port.ArenaRetired.Remove(row.Key);
                 foreach (var row in port.RetiredPublished)
                     if (now - row.Value >= RetiredSourceMs) port.RetiredPublished.TryRemove(row.Key, out _);
+            }
         }
     }
 
@@ -304,12 +329,14 @@ internal sealed partial class PartyUdpRelay
     internal bool NeedsAutoNativeSample(object source, object target) =>
         autoPairs.TryGetValue((source, target), out var edge) && !edge.SampleRecorded && edge.APublished && edge.BPublished;
 
-    internal Action? AutoNativeWritten(ushort id, object source, object target)
+    internal Action? AutoNativeWritten(ushort id, object source, object target,
+        (UdpRelayMemberIdentity Member, long Visit, bool Temporary)? captain = null)
     {
         lock (gate)
         {
             if (!autoGroups.TryGetValue(id, out var group) || FindEdge(group, source, target) is not { } edge ||
                 !edge.Current || !edge.APublished || !edge.BPublished || edge.SampleRecorded || edge.Pair is null) return null;
+            var ticket = group.Ticket;
             return () =>
             {
                 lock (gate)
@@ -320,6 +347,11 @@ internal sealed partial class PartyUdpRelay
                     {
                         var pair = edge.Pair.Value;
                         autoCache!.Record(pair);
+                        if (captain is { } leader && ReferenceEquals(ticket, group.Ticket) && !ticket.Written &&
+                            group.Roster.FirstOrDefault(row => row.Identity == leader.Member && row.Current()) is { } owner &&
+                            TryPorts(edge.A, edge.B, out _, out _))
+                            returnPrompts.AddOrUpdate(leader.Member.Session,
+                                new(id, owner.Epoch, leader.Temporary, leader.Member.SelectionEpoch, leader.Visit, pair, ticket));
                         if (shadowNat is not null)
                         {
                             byte a = peers[edge.A.Session].Nat, b = peers[edge.B.Session].Nat;
@@ -344,24 +376,43 @@ internal sealed partial class PartyUdpRelay
                 ? (group.Revision, !edge.APublished || !edge.BPublished ? "partial" : edge.Relay ? "l2" : "l1") : (0, "unknown");
     }
 
+    internal (Func<bool> Current, Action Written)? ReturnHint(object recipient, long epoch, long visit, ushort? party, long membership)
+    {
+        lock (gate)
+        {
+            if (!returnPrompts.TryGetValue(recipient, out var pending) || pending.Epoch != epoch || pending.Visit != visit ||
+                pending.Ticket.Written || autoCache?.Contains(pending.Pair) != true) return null;
+            // 同编号重建也会推进成员代次。只有自动临时队一次拆散后，允许散人收到原行程提示。
+            if (party is null ? !pending.Temporary || membership != pending.Membership + 1 :
+                party != pending.Party || membership != pending.Membership) return null;
+            bool Current()
+            {
+                lock (gate) return !pending.Ticket.Written && returnPrompts.TryGetValue(recipient, out var latest) &&
+                    ReferenceEquals(latest, pending) && autoCache.Contains(pending.Pair);
+            }
+            void Written() { lock (gate) pending.Ticket.Written = true; }
+            return (Current, Written);
+        }
+    }
+
     internal (Func<bool> Current, Action Written)? AutoHint(ushort id, object recipient)
     {
         lock (gate)
         {
-            if (autoCache is null || !autoGroups.TryGetValue(id, out var group) || group.Prompted ||
+            if (autoCache is null || !autoGroups.TryGetValue(id, out var group) || group.Ticket.Written ||
                 !group.Roster.Any(p => ReferenceEquals(p.Session, recipient))) return null;
             long revision = group.Revision;
+            var ticket = group.Ticket;
             bool Eligible() => group.Edges.Any(e => !e.Relay && e.APublished && e.BPublished &&
                 e.Pair is { } pair && autoCache.Contains(pair) && TryPorts(e.A, e.B, out _, out _));
             if (!Eligible()) return null;
             bool Current()
             {
-                lock (gate) return group.Revision == revision && !group.Prompted && Eligible();
+                lock (gate) return group.Revision == revision && !group.Ticket.Written && Eligible();
             }
             void Written()
             {
-                lock (gate)
-                    if (group.Revision == revision) group.Prompted = true;
+                lock (gate) ticket.Written = true;
             }
             return (Current, Written);
         }

@@ -54,7 +54,8 @@ internal static partial class AntonRaidGapTcpTests
     {
         await RunTicketsAsync(source, root, resources);
         await RunPhaseOffAsync(source, root, resources);
-        await RunPartyAsync(source, root, resources);
+        await RunPartyAsync(source, root, resources, mixed: false);
+        await RunPartyAsync(source, root, resources, mixed: true);
     }
 
     static void AssertHpProjection(TcpPeer leader, TcpPeer? member = null)
@@ -170,10 +171,10 @@ internal static partial class AntonRaidGapTcpTests
             "关闭阶段推进仍能进 210，且没有 anton_phase_progress");
     }
 
-    static async Task RunPartyAsync(ServerOptions source, string root, TcpTestResources resources)
+    static async Task RunPartyAsync(ServerOptions source, string root, TcpTestResources resources, bool mixed)
     {
         var clock = new LukeRaidClockTests.Clock();
-        await using var fixture = await BootAsync(source, root, resources, "anton-raid-gap-party",
+        await using var fixture = await BootAsync(source, root, resources, mixed ? "anton-raid-gap-mixed" : "anton-raid-gap-party",
             """{"StartMinimumOverride":1,"AntonFormalEntryEnabled":true,"AntonPhaseProgressEnabled":true}""", clock);
         Create(fixture, resources, "gaplead", "GapLead", 2);
         Create(fixture, resources, "gapmate", "GapMate", 2);
@@ -194,8 +195,8 @@ internal static partial class AntonRaidGapTcpTests
         AntonTcpProbe.Barrier(member, "双人邀请队员");
         leader.Send(669, Build(w => { w.Write(0u); w.Write((uint)leader.Id); w.Write(1u); }));
         Bytes(AntonRaidTcpTests.Until(leader, 1, 669).Body, [1], "队长进入第一分队");
-        leader.Send(669, Build(w => { w.Write(0u); w.Write((uint)member.Id); w.Write(1u); }));
-        Bytes(AntonRaidTcpTests.Until(leader, 1, 669).Body, [1], "队员进入同一分队");
+        leader.Send(669, Build(w => { w.Write(0u); w.Write((uint)member.Id); w.Write(mixed ? 2u : 1u); }));
+        Bytes(AntonRaidTcpTests.Until(leader, 1, 669).Body, [1], "队员按场景进入第一或第二分队");
         leader.Send(666);
         var started = AntonTcpProbe.Barrier(leader, "双人开战");
         var memberStarted = AntonTcpProbe.Barrier(member, "双人开战队员");
@@ -204,6 +205,20 @@ internal static partial class AntonRaidGapTcpTests
             memberStarted.Any(packet => packet is { Kind: 0, Opcode: 23 } && packet.Body.Length >= 4 && U16(packet.Body) == member.Id &&
                 packet.Body[2] == 19 && packet.Body[3] == 2),
             "两人开战成功并都落到 19/2");
+        if (mixed)
+        {
+            member.Send(13);
+            var left = AntonTcpProbe.Barrier(member, "退出原第二分队");
+            Bytes(left.Single(p => p is { Kind: 1, Opcode: 13 }).Body, [1], "退出原第二分队");
+            That(left.Any(p => p is { Kind: 0, Opcode: 9 }), "退队同步原队移除");
+            member.Send(10, Build(w => { w.Write(leader.Id); w.Write((byte)0); w.Write(0u); w.Write(new byte[6]); }));
+            Bytes(AntonTcpProbe.Barrier(member, "跨原分队申请").Single(p => p is { Kind: 1, Opcode: 10 }).Body, [1], "跨原分队申请");
+            That(AntonTcpProbe.Barrier(leader, "收到申请").Any(p => p is { Kind: 0, Opcode: 7 }), "第一分队确认申请");
+            leader.Send(11, Build(w => { w.Write(member.Id); w.Write((byte)0); w.Write(0u); }));
+            var joined = AntonTcpProbe.Barrier(leader, "混编队长");
+            Bytes(joined.Single(p => p is { Kind: 1, Opcode: 11 }).Body, Build(w => { w.Write((byte)1); w.Write(member.Id); w.Write((byte)0); }), "接受混编");
+            That(AntonTcpProbe.Barrier(member, "混编队员").Any(p => p is { Kind: 0, Opcode: 9 }), "混编同步名册");
+        }
         AntonTcpProbe.RejectClosed(leader, member, 216);
         AntonTcpProbe.RejectClosed(leader, member, 999);
         leader.Send(15, BitConverter.GetBytes(210u));
@@ -299,8 +314,8 @@ internal static partial class AntonRaidGapTcpTests
         var leadCards = AntonTcpProbe.Barrier(leader, "同队竞争第四张");
         var mateCards = AntonTcpProbe.Barrier(member, "同队竞争第四张队员");
         var picked = fixture.Query("SELECT card FROM character_raid_reward_receipts WHERE kind=1 ORDER BY card").Select(row => Convert.ToByte(row[0])).ToArray();
-        That(picked.SequenceEqual(new byte[] { 0, 3 }) &&
-            fixture.Query("SELECT count(*) FROM character_raid_reward_receipts") is [[4L]], "两成员同牌竞争只占不同团队位置，各自自动提交小队3");
+        That(picked.SequenceEqual(mixed ? new byte[] { 3, 3 } : new byte[] { 0, 3 }) &&
+            fixture.Query("SELECT count(*) FROM character_raid_reward_receipts") is [[4L]], "同原分队竞争改位，跨原分队各取自己的第四张，各自自动提交小队3");
         leader.Send(660, [1, 3]); member.Send(660, [1, 3]);
         AntonTcpProbe.Barrier(leader, "队长重复点击"); AntonTcpProbe.Barrier(member, "队员重复点击");
         That(fixture.Query("SELECT count(*) FROM character_raid_reward_receipts") is [[4L]], "竞争后重复点击不重复发奖");

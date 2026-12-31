@@ -6,7 +6,7 @@ namespace DfoServer.Game.Raids;
 
 internal sealed partial class AntonRaidBattle
 {
-    // 预留与活跃Run共用原团本分队上限；已退出Run仅由原成员绑定引用，不保留无限游玩历史。
+    // 预留与活跃Run共用本次战斗身份；已退出Run仅由原成员绑定引用，不保留无限游玩历史。
     sealed class RaidDungeonRun(Guid id, int phase, uint dungeon, byte squad, long generation,
         (RaidActor Actor, DungeonRunIdentity Identity)[] actors)
     {
@@ -14,6 +14,11 @@ internal sealed partial class AntonRaidBattle
         public int Phase { get; } = phase;
         public uint Dungeon { get; } = dungeon;
         public byte Squad { get; } = squad;
+        public RaidRunGroup? Group { get; init; }
+        internal bool SameParty(RaidDungeonIdentity identity) => identity.Kind is RaidKind.Anton or RaidKind.Luke
+            ? identity.Group is { } group && Group?.Id == group.Id && ReferenceEquals(Group.Commands, group.Commands)
+            : identity.PreyPartyId is { } party ? PreyPartyId == party :
+                identity.PreySoloCharacter is { } character ? PreySoloCharacter == character : Squad == identity.Squad;
         public ushort? PreyPartyId { get; init; }
         public ushort? PreySoloCharacter { get; init; }
         public int? PreyArea { get; init; }
@@ -97,6 +102,7 @@ internal sealed partial class AntonRaidBattle
                     (battle.Kind != RaidKind.Anton || identity.Phase != 1 || dungeon is < 221 or > 224 ||
                      !battle.dungeonRuns.TryGetValue(previous, out replacing) || !replacing.Installed || replacing.Cleared ||
                      replacing.Dungeon != 218 || replacing.Phase != identity.Phase || replacing.Squad != identity.Squad ||
+                     !ReferenceEquals(replacing.Group, identity.Group) ||
                      !battle.CurrentObjective(replacing) || !replacing.Active.SetEquals(actors.Select(row => row.Actor)))) return null;
                 if (landing is not null && (landing.Dungeon != dungeon || !battle.IsPreyLandingCurrent(landing)) ||
                     objects is not null && (battle.Kind != RaidKind.Luke || objects.Dungeon != dungeon || actors.Length == 0 || objects.Run != actors[0].Identity.InstanceId) ||
@@ -120,21 +126,30 @@ internal sealed partial class AntonRaidBattle
                     actors.Select(actor => actor.Identity.InstanceId).Distinct().Count() != 1 ||
                     battle.lukeEnergyObjects && dungeon is 5063 or 5066 &&
                         (identity.Phase != 1 || objects?.Energy is null || objects.MazeOrdinal != mazeOrdinal) ||
-                    battle.dungeonRuns.Count - (replacing is null ? 0 : 1) >= (battle.Kind == RaidKind.Prey ? battle.PreyGuide ? 1 : 12 : battle.Kind == RaidKind.Fiendwar ? 8 : battle.Kind == RaidKind.Luke ? 2 : 5) || battle.lukeRevivalReservations.Any(row => row.BlocksEntry(identity)) ||
-                    battle.dungeonRuns.Values.Any(run => !ReferenceEquals(run, replacing) && (identity.PreyPartyId is { } party ? run.PreyPartyId == party :
-                        identity.PreySoloCharacter is { } character ? run.PreySoloCharacter == character : run.Squad == identity.Squad)) ||
+                    battle.dungeonRuns.Count - (replacing is null ? 0 : 1) >= (battle.Kind == RaidKind.Prey ? battle.PreyGuide ? 1 : 12 : battle.Kind == RaidKind.Fiendwar ? 8 : battle.members.Count) ||
+                    battle.lukeRevivalReservations.Any(row => row.BlocksEntry(identity, actors)) ||
+                    battle.dungeonRuns.Values.Any(run => !ReferenceEquals(run, replacing) && run.SameParty(identity)) ||
                     battle.Kind == RaidKind.Luke && battle.dungeonRuns.Values.Any(run => run.Phase == identity.Phase &&
                         run.Dungeon == dungeon && run.Generation != battle.current.DungeonGenerations.GetValueOrDefault(checked((int)dungeon))) ||
-                    battle.Kind is RaidKind.Luke or RaidKind.Prey && battle.dungeonRuns.Values.Count(run => run.Phase == identity.Phase && run.Dungeon == dungeon &&
+                    battle.Kind is RaidKind.Anton or RaidKind.Luke or RaidKind.Prey && battle.dungeonRuns.Values.Count(run => run.Phase == identity.Phase && run.Dungeon == dungeon &&
                         (landing is null || run.PreyArea is null || run.PreyArea == landing.Arrival.FromArea)) >=
                         battle.script.Phases[identity.Phase].Dungeons.Single(row => row.Id == dungeon).PartyMax ||
                     actors.Any(actor => battle.dungeonRuns.Values.Any(run => !ReferenceEquals(run, replacing) && run.Active.Contains(actor.Actor)))) return null;
                 if (battle.UsesLukeRoute(identity.Phase)
                     ? route is null || route.Dungeon != dungeon || route.Phase != identity.Phase || route.MazeOrdinal != mazeOrdinal || !battle.IsLukeRouteCurrent(route)
                     : route is not null) return null;
+                // 在同一把预留锁内处理并发选图；218 → 孵化沿用原槽。满槽不限制合法拆队。
+                if (replacing is null && identity.Group is { } group)
+                {
+                    byte slot = group.Preferred;
+                    if (battle.dungeonRuns.Values.Any(r => r.Squad == slot))
+                        for (byte i = 1; i <= (battle.Kind == RaidKind.Luke ? 2 : 5); i++)
+                            if (!battle.dungeonRuns.Values.Any(r => r.Squad == i)) { slot = i; break; }
+                    group.Squad = slot;
+                }
                 var run = new RaidDungeonRun(actors[0].Identity.InstanceId, identity.Phase, dungeon, identity.Squad,
                     battle.current.DungeonGenerations.GetValueOrDefault(checked((int)dungeon)), actors)
-                    { Objects = objects, Route = route, RevivalLimit = coinLimit, MazeOrdinal = mazeOrdinal, FiendwarTarget = identity.FiendwarTarget,
+                    { Group = identity.Group, Objects = objects, Route = route, RevivalLimit = coinLimit, MazeOrdinal = mazeOrdinal, FiendwarTarget = identity.FiendwarTarget,
                         PreyTimeLimitSeconds = battle.Kind == RaidKind.Prey && !battle.PreyGuide && timeLimitSeconds is > 0 ? timeLimitSeconds : null,
                         PreyPartyId = identity.PreyPartyId, PreySoloCharacter = identity.PreySoloCharacter,
                         PreyArea = landing?.Arrival.FromArea };

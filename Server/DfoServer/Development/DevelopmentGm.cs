@@ -206,8 +206,14 @@ internal static partial class DevelopmentGm
                 if (debugSettings is null) throw new InvalidOperationException("无限疲劳调试开关仅支持在线服务");
                 if (request.Primary >= 0)
                 {
+                    var session = find(request.Account);
+                    var before = session?.CaptureFatigueDisplay();
                     debugSettings.SetInfiniteFatigue(request.Account, request.Primary == 1);
                     refreshFatigue?.Invoke(request.Account);
+                    if (before is not null && session!.CaptureFatigueDisplay() is { } after &&
+                        before.Epoch == after.Epoch && before.CharacterId == after.CharacterId &&
+                        (before.State.Remaining, before.State.Maximum) != (after.State.Remaining, after.State.Maximum))
+                        session.FatiguePanelChanged();
                 }
                 return "OK " + JsonSerializer.Serialize(new { infiniteFatigue = debugSettings.InfiniteFatigueFor(request.Account) });
             }

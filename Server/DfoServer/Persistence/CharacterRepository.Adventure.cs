@@ -82,9 +82,13 @@ internal sealed partial class CharacterRepository
         return row;
     }
 
+    // 实例级自测屏障：首行读取后切换配置，验证同一名单不会混用两个版本。
+    internal Action? WeeklyFirstUsageRead { get; set; }
     public ImmutableArray<AdventureWeeklyCharacter> ReadAdventureWeeklyRoster(AccountOwners.Lease owner, DateTimeOffset now,
-        DungeonIncountCatalog? incounts = null, RaidWeeklyCycle? lukeCycle = null) => owner.Execute(() =>
+        DungeonIncountCatalog? incounts = null, RaidWeeklyCycle? lukeCycle = null, RaidLimitSnapshot? frozenLimits = null) => owner.Execute(() =>
     {
+        var limits = frozenLimits ?? RaidLimits.Current;
+        var firstUsage = WeeklyFirstUsageRead;
         using var db = database.Open();
         using var tx = AccountDatabase.ReadSnapshot(db);
         using var query = db.CreateCommand();
@@ -124,7 +128,7 @@ internal sealed partial class CharacterRepository
             while (reader.Read())
                 if (usage.TryGetValue(checked((ushort)reader.GetInt64(0)), out var row))
                 {
-                    if (RaidLimits.Unlimited((RaidKind)reader.GetInt32(1))) continue;
+                    if (limits.Unlimited((RaidKind)reader.GetInt32(1))) continue;
                     int slot = 3 - reader.GetInt32(1);
                     row.Day[slot] = checked(Convert.ToInt32(reader.GetValue(2)));
                     row.Week[slot] = checked(Convert.ToInt32(reader.GetValue(3)));
@@ -150,10 +154,12 @@ internal sealed partial class CharacterRepository
             {
                 if (!usage.TryGetValue(checked((ushort)reader.GetInt64(0)), out var row)) continue;
                 int dungeon = reader.GetInt32(1);
+                if (limits.DungeonUnlimited(dungeon)) continue;
                 var (slot, fallback) = tracked[dungeon];
                 var period = DungeonIncountPolicy.Period(now, incounts?.WeeklyResetDay(dungeon) ?? fallback);
                 row.Day[slot] = Math.Max(0, CountAt(2, period.Day) - CountAt(6, period.Day));
                 row.Week[slot] = Math.Max(0, CountAt(4, period.Week) - CountAt(8, period.Week));
+                if (firstUsage is { } probe) { firstUsage = WeeklyFirstUsageRead = null; probe(); }
                 int CountAt(int at, int key) => reader.GetInt32(at) == key ? reader.GetInt32(at + 1) : 0;
             }
 

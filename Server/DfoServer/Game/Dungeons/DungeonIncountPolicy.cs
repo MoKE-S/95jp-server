@@ -92,11 +92,10 @@ internal static class DungeonIncountPolicy
     public static IEnumerable<DungeonEnterCount> EntryViews(DungeonIncountRow row, DungeonIncountUsage usage, bool preEntryForHopeHud)
     {
         if (!preEntryForHopeHud) return Views(row, usage);
-        var preEntry = usage with { DailyUsed = Math.Max(0, usage.DailyUsed - 1), WeeklyUsed = Math.Max(0, usage.WeeklyUsed - 1) };
-        int daily = DailyRemaining(row, preEntry);
-        int weekly = WeeklyRemaining(row, preEntry);
-        if (row.WeeklyLimit > 0) daily = Math.Min(daily, weekly);
-        byte clampedDaily = (byte)Math.Min(daily, byte.MaxValue);
+        // 跨周后已用可以是零，不能用倒扣已用模拟客户端补偿。第二字节仍是原入场前周值。
+        int available = Math.Min(DailyRemaining(row, usage), WeeklyRemaining(row, usage));
+        byte clampedDaily = (byte)(Math.Min(available, byte.MaxValue - 1) + 1);
+        int weekly = WeeklyRemaining(row, usage with { WeeklyUsed = Math.Max(0, usage.WeeklyUsed - 1) });
         byte clampedWeekly = (byte)Math.Min(weekly, byte.MaxValue);
         return row.Dungeons.Where(dungeon => row.HasCountNotification && dungeon > 0)
             .Select(dungeon => new DungeonEnterCount(checked((uint)dungeon), clampedDaily, clampedWeekly));

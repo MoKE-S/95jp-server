@@ -562,6 +562,8 @@ internal sealed partial class TcpPeer : IDisposable
             TestCheck.That(packet is { Kind: 0, Opcode: 550 }, "首次团本限次刷新必须连续且完整");
             TestCheck.Bytes(packet.Body, EnterCounts[index], "首次团本限次刷新与本人初始化一致");
         }
+        if (LoginEndpoint.Length > 3 && LoginEndpoint[3] == 40)
+            Expect(0, 1444, [0,0,0,0,0,0,0,0,2,4,2,4]);
         return true;
     }
     bool initialRaidLimitsRead;

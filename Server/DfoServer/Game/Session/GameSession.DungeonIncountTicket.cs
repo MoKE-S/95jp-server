@@ -51,6 +51,7 @@ internal sealed partial class GameSession
             }
             pendingConsumableUse = null;
             Selected = committed.Character;
+            Interlocked.Increment(ref panelEntryRevision);
             var inventory = new InventoryResult(true, 0, plan.Inventory)
             {
                 Receipt = new(committed.Character, owner.Generation, SelectionEpoch)
