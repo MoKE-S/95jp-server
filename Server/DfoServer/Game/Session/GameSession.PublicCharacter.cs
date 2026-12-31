@@ -7,10 +7,19 @@ using DfoServer.GameWorld.Adventure;
 
 namespace DfoServer.Game.Session;
 
+// 只比较外部 Actor 直接使用的公会字段与身份标志，不把公告、会员数或位置当成外观变化。
+internal readonly record struct SocialAppearance(uint Guild, string? Name, uint Mark, ushort Returning, bool PcRoom)
+{
+    public static SocialAppearance Of(Character c, ushort returning, bool pcRoom) =>
+        new(c.Guild?.Id ?? 0, c.Guild?.Name, c.Guild?.Appearance.Mark ?? 0, returning, pcRoom);
+}
+
 internal sealed record PublicCharacterSnapshot(Character Character, ChannelIdentity Channel, SessionPhase Phase,
     int AdventureLevel, string AdventureName, bool PremiumPcRoom, Func<bool> IsCurrent, Func<bool> IsUnchanged)
 {
     public DfoServer.Game.Pvp.PvpDisplayGrade PvpGrade { get; init; }
+    internal Func<bool> Online { get; init; } = IsCurrent;
+    internal SocialAppearance Appearance => SocialAppearance.Of(Character, ReturningAdventurerType, PremiumPcRoom);
     public bool ArenaSkills { get; init; }
     public ushort ReturningAdventurerType { get; init; }
     public System.Collections.Immutable.ImmutableArray<Guild.GuildBenefit> GuildBenefits { get; init; } = [];
@@ -93,12 +102,12 @@ internal sealed partial class GameSession
                 long guildVersion = guildBuffProjectionVersion;
                 ushort returningType = ReturningAdventurerType;
                 // 发布在请求者账号锁内检查：只读目标的失效标记，不再获取目标账号锁。
-                bool Current() => owner.IsCurrent && Ready && SelectionEpoch == epoch && Selected?.Id == characterId &&
-                    ReturningAdventurerType == returningType;
+                bool Online() => owner.IsCurrent && Ready && SelectionEpoch == epoch && Selected?.Id == characterId;
+                bool Current() => Online() && ReturningAdventurerType == returningType;
                 bool Unchanged() => Current() && displayVersion == owner.Display.Version && Phase == phase && ReferenceEquals(Selected, character);
                 return new PublicCharacterSnapshot(character, ChannelEntry?.Identity ?? default, Phase,
                     DisplayAdventureLevel(), DisplayAdventureName(), pcRoom, Current, Unchanged)
-                    {PvpGrade=ReadPvpGrade(character), ReturningAdventurerType=returningType,
+                    {Online = Online, PvpGrade=ReadPvpGrade(character), ReturningAdventurerType=returningType,
                         GuildBenefits = projectedGuildCharacter == characterId && projectedGuildEpoch == epoch ? [.. projectedGuildBenefits] : [],
                         PcRoomBuffId = pcRoom ? PcRoomBuffId : 0,
                         ProfileCurrent = () => displayVersion == owner.Display.Version && guildVersion == Volatile.Read(ref guildBuffProjectionVersion) && PremiumPcRoom == pcRoom,

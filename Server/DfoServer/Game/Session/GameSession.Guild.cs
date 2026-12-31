@@ -10,7 +10,8 @@ internal sealed partial class GameSession
     {
         if (!Ready || Selected is not { } character) return null;
         long epoch = SelectionEpoch;
-        return new GuildPanelQuery(character.Id, () => owner.IsCurrent && Ready &&
+        long membership = GuildMembershipEpoch;
+        return new GuildPanelQuery(character.Id, () => owner.IsCurrent && Ready && GuildMembershipEpoch == membership &&
             SelectionEpoch == epoch && Selected?.Id == character.Id);
     });
 

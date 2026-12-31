@@ -85,26 +85,49 @@ internal sealed class GameCommandRegistry(ItemCatalog? items = null)
             request = request with { MoveOrigin = context.Session.CapturePartyMoveOrigin() };
         CommandResult result = CommandResult.Unhandled;
         Func<Task>? after = null;
-        using (var gates = await DispatchGateScope.EnterAsync(context, request, command?.SharedGate))
+        Action? committed = null;
+        try
         {
+            using var gates = await DispatchGateScope.EnterAsync(context, request, command?.SharedGate);
             context.DispatchGates = gates;
             context.AfterDispatch = null;
-            // 共享门禁协调所有成员命令；本人应答也只能入队，不能等慢连接拖住整组。
-            using var publication = !gates.HasShared ? null : context.Sender.QueuePublication(() =>
+            try
             {
-                long epoch = context.Session.SelectionEpoch;
-                return () => context.Owner.IsCurrent && context.Session.SelectionEpoch == epoch && !context.Stop.IsCancellationRequested;
-            });
-            if (command is not null && context.Session.CheckState(command.MinimumState))
-            {
-                if (context.Creatures is { } creatures) await creatures.BeforeCommandAsync(request);
-                result = items is not null && await StackableUseGate.RejectAsync(items, context, request)
-                    ? CommandResult.Handled : await command.Handler(context, request);
+                // 共享门禁协调所有成员命令；本人应答也只能入队，不能等慢连接拖住整组。
+                using var publication = !gates.HasShared ? null : context.Sender.QueuePublication(() =>
+                {
+                    long epoch = context.Session.SelectionEpoch;
+                    return () => context.Owner.IsCurrent && context.Session.SelectionEpoch == epoch && !context.Stop.IsCancellationRequested;
+                });
+                if (command is not null && context.Session.CheckState(command.MinimumState))
+                {
+                    if (context.Creatures is { } creatures) await creatures.BeforeCommandAsync(request);
+                    result = items is not null && await StackableUseGate.RejectAsync(items, context, request)
+                        ? CommandResult.Handled : await command.Handler(context, request);
+                }
+                // 异步处理结束后仍须属于当前账号；旧连接不能继续下一条业务。
+                context.Owner.Execute(() => true);
+                after = context.AfterDispatch;
             }
-            // 异步处理结束后仍须属于当前账号；旧连接不能继续下一条业务。
-            context.Owner.Execute(() => true);
-            after = context.AfterDispatch;
-            context.AfterDispatch = null;
+            catch (Exception error) when (context.CommittedPublication is not null && Persistence.SqliteBusyRetry.IsBusy(error))
+            {
+                // 提交后的名册读取失败不能让外层忙锁重试重放写命令。
+                context.LogPublicationError(error);
+                context.Owner.Execute(() => true);
+                result = CommandResult.Handled;
+            }
+            finally
+            {
+                committed = context.CommittedPublication;
+                context.CommittedPublication = null;
+                context.AfterDispatch = null;
+            }
+        }
+        finally
+        {
+            // 先交还连接门与共享门，即使应答失败、接管或后续读取抛异常也要发布。
+            try { committed?.Invoke(); }
+            catch (Exception error) when (error is not OutOfMemoryException) { context.LogPublicationError(error); }
         }
         if (after is not null) await after();
         if (result == CommandResult.CloseConnection &&

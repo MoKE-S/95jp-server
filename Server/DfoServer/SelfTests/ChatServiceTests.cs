@@ -1552,6 +1552,8 @@ internal static class ChatServiceTests
 
             // GM notice：复用在线连接目录（真实 GameSession），按 all/角色名 定向投 0x06AD 公告弹框。
             var online = new OnlineSessionDirectory();
+            online.Register(owner, session);
+            online.Register(second, fallbackSession);
             online.RegisterConnection(7, session, (opcode, body, action) => posted.Add((opcode, body, action)));
             var postedAlt = new List<(ushort Opcode, byte[] Body, string Action)>();
             online.RegisterConnection(8, fallbackSession, (opcode, body, action) => postedAlt.Add((opcode, body, action)));

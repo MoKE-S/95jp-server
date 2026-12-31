@@ -68,7 +68,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         using var tx = write.Transaction;
 
         var participantResult = ReserveDungeonEntryInTransaction(db, tx, out bool commit, owner, expected, nextObjectKey, weekly);
-        if (commit) tx.Commit();
+        if (commit) { DungeonEntryAttempt.BeginCommit(); tx.Commit(); }
         return participantResult;
     });
 
@@ -96,6 +96,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
         var committed = CommitDungeonEntryInTransaction(db, tx, owner, expected, nextObjectKey, charge, out var cachedFatigue);
         // SQL等待也可能跨06:00，真正提交前再次检查，旧日整笔回滚。
         charge.Practice?.RequireCurrentDay();
+        DungeonEntryAttempt.BeginCommit();
         tx.Commit();
         InstallEntryFatigue(owner, charge, cachedFatigue);
         return committed;
@@ -245,6 +246,7 @@ internal sealed partial class CharacterRepository : IPartyDungeonStore
             using var write = database.BeginWrite(db, "CharacterRepository.CommitPartyDungeonEntry");
             using var tx = write.Transaction;
             var result = CommitPartyDungeonEntryInTransaction(db, tx, reservations, out var fatigue);
+            DungeonEntryAttempt.BeginCommit();
             if (fiendwarCommit is null) tx.Commit();
             else fiendwarCommit(reservations[0].Charge.Identity.InstanceId, fiendwarTarget!, tx.Commit);
             for (int i = 0; i < reservations.Count; i++)

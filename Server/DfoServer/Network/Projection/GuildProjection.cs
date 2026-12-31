@@ -46,6 +46,7 @@ internal sealed class GuildProjection(InventoryProjection inventory, TownPresenc
         await context.Notify(NotiPacketType.GUILD_MEMBER_INFO, [guild.Grade], "guild_member_grade", CanSend);
         await context.Notify(NotiPacketType.GUILD_INFO, GuildPackets.Information(guild, context.Channel.ServerIndex,
             panels?.Read(context.Owner, character.Id, context.Channel.ServerIndex)), "guild_information", CanSend);
+        if (CanSend()) context.GuildActors?.Update(context);
         context.Owner.Execute(() =>
         {
             if (CanSend()) presence?.Refresh(context.Owner, context.Sender, character, display.Name, pvpGrade: display.Grade);

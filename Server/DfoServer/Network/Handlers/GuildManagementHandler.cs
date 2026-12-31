@@ -37,12 +37,12 @@ internal sealed class GuildManagementHandler(GuildManagementService service) : I
             return CommandResult.Handled;
         }
         bool accept = request.Body[0] == 1;
-        var result = service.Answer(actor with { Channel = context.Channel }, accept);
+        var result = service.Answer(actor with { Channel = context.Channel }, accept,
+            commit => context.CommittedPublication = () => service.Publish(commit));
         // 原生成功152会提示“已加入公会”，拒绝与窗口超时不能发送成功确认。
         if (accept)
             await context.Reply(CmdPacketType.REPLY_GUILD_INVITE, result.Success ? [1] : GuildManagementPackets.Error(result.Error),
                 "guild_invitation_decision", actor.IsCurrent);
-        if (accept && result.Success) service.Publish(result);
         return CommandResult.Handled;
     }
 
@@ -78,10 +78,10 @@ internal sealed class GuildManagementHandler(GuildManagementService service) : I
                 change = new(notice ? GuildManagementAction.Notice : GuildManagementAction.Memo, null, text);
         }
         var result = change is null ? new GuildManagementCommit(invalid) : service.Change(actor, change);
+        if (result.Success) context.CommittedPublication = () => service.Publish(result);
         byte[] body = !result.Success ? GuildManagementPackets.Error(result.Error) :
             opcode == CmdPacketType.REQ_GUILD_SECEDE ? GuildManagementPackets.Departed(result) : [1];
         await context.Reply(opcode, body, "guild_management_change", actor.IsCurrent);
-        service.Publish(result);
         return CommandResult.Handled;
     }
 }

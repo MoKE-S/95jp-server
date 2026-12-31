@@ -156,15 +156,20 @@ internal static partial class PartyDungeonTcpTests
         }
     }
 
+    internal static Task RunEntryFailureAsync(ServerOptions source, string root, TcpTestResources resources) =>
+        RunPartyAsync(source, root, resources, 2, rollback: true);
+
     static async Task RunPartyAsync(ServerOptions source, string root, TcpTestResources resources, int count, bool rollback = false,
         bool rejectRetry = false)
     {
         bool checkFatigue = count == 2 && !rollback;
         bool checkFrames = count == 2 && !rollback && !rejectRetry;
         var frameClock = checkFrames ? new FrameClock() : null;
+        var entryClock = rollback ? new FormalDungeonTcpTests.EntryClock() : null;
         await using var fixture = new TcpTestFixture(source with { DevelopmentDungeonEntryProbe = DungeonEntryProbeMode.Disabled },
             Path.Combine(root, "party-dungeon-" + count + (rollback ? "-rollback" : rejectRetry ? "-retry-rejected" : "")),
-            gm: checkFatigue, resources: resources, clock: frameClock);
+            gm: checkFatigue, resources: resources, clock: (TimeProvider?)entryClock ?? frameClock);
+        if (entryClock is not null) entryClock.Repository = new(fixture.Database);
         await fixture.StartAsync();
         string[] accounts = count == 4 ? ["partyalpha", "partybeta", "partygamma", "partydelta"] : ["partyalpha", "partybeta"];
         if (checkFatigue)
@@ -288,12 +293,14 @@ internal static partial class PartyDungeonTcpTests
             fixture.Sql("CREATE TRIGGER reject_party_member BEFORE UPDATE ON character_dungeon_state WHEN NEW.character_id=" + beta.Id +
                 " BEGIN SELECT RAISE(ABORT,'party entry rollback'); END");
             alpha.Send(16, selection);
-            alpha.ClosedAfterOptionalPartyRemoval();
-            That(!Drain(beta).Any(p => p is { Kind: 0, Opcode: 28 or 29 }),
-                "入场事务失败不向另一成员安装副本或发送入场成功");
+            FormalDungeonTcpTests.CheckEntryFailure(fixture, alpha, selection, beta);
+            That(entryClock!.Replaced == 1, "组队拒入只经过一次资料替换屏障");
             That(fixture.Snapshot() == before && fixture.Snapshot("SELECT * FROM character_dungeon_state ORDER BY character_id") == objects &&
                 fixture.Query("SELECT count(*) FROM character_dungeon_fatigue_receipts") is [[0L]],
                 "后续成员预留失败时，全员revision、尝试号、对象高水位及疲劳整笔回滚");
+            fixture.Sql("DROP TRIGGER reject_party_member");
+            alpha.Send(16, selection);
+            That(All(alpha).Values.All(rows => rows.Count(row => row.Opcode == 29) == 1), "同队原选图立即重试，全员各收到一次入图");
             return;
         }
         if (checkFatigue)

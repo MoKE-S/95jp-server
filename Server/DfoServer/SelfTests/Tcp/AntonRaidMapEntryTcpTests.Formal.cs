@@ -108,16 +108,14 @@ internal static partial class AntonRaidMapEntryTcpTests
                 Read(peers[1]).All(p => p.Opcode != 27), "选图内非零15不补27");
             // 末成员SQL失败不能留下首成员尝试号；另一分队随后可独立进入。
             fixture.Sql($"CREATE TRIGGER fail_formal_anton BEFORE UPDATE ON character_dungeon_state WHEN NEW.character_id={actors[1].Character} BEGIN SELECT RAISE(ABORT,'formal Anton rollback'); END");
-            peers[0].Send(16, request); peers[0].Closed(); await workers[0].WaitAsync(TimeSpan.FromSeconds(5));
+            peers[0].Send(16, request);
+            FormalDungeonTcpTests.ExpectEntryRefusal(peers[0]);
+            FormalDungeonTcpTests.ExpectEntryRefusal(peers[1], leader: false);
             That(fixture.Snapshot("SELECT * FROM character_dungeon_state ORDER BY character_id") == initial &&
                 sessions.Take(2).All(session => session.PartyDungeon is null && session.DungeonSnapshot is null),
                 "全员SQL回滚、Run预留撤销，无部分28/29");
             fixture.Sql("DROP TRIGGER fail_formal_anton");
-            // 在同一角色状态重连测试传输，不清除原Battle；验证失败预留没有残留。
-            listener.Start();
-            var reconnect = listener.AcceptTcpClientAsync(stop.Token);
-            peers[0].Dispose(); peers[0] = new TcpPeer(((IPEndPoint)listener.LocalEndpoint).Port, channelNumber: 19);
-            workers.Add(ServeAsync(await reconnect, leases[0], sessions[0])); listener.Stop();
+            // 无须换连接；原队原地重试证明失败预留已释放。
             peers[0].Send(16, request);
             var first = Read(peers[0]); var other = Read(peers[1]);
             var scene = sessions[0].CurrentFormalDungeonScene()!;

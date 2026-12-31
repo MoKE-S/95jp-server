@@ -70,6 +70,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
     DfoServer.Game.Guild.GuildEconomyService? accountSupportGuildEconomy = null,
     DfoServer.Game.Guild.GuildNpcService? accountSupportGuildNpcs = null, Relay.PartyUdpRelay? partyRelay = null) : IConnectionProtocol
 {
+    readonly GuildActorDirectory guildActors = new(online, social);
     DfoServer.Game.Dungeons.HostedDungeonEligibilityCoordinator? hostedDungeonEligibility;
 
     internal void AttachHostedDungeonEligibility(DfoServer.Game.Dungeons.HostedDungeonEligibilityCoordinator? coordinator) =>
@@ -235,7 +236,14 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                     ExpertJobPackets.CloseStoreNotice(id), "expert_job_store_invalidated");
         };
         session.SocialNoticeArrived = view => SocialProjection.Notice(context, view);
-        session.SocialEndpointsArrived = (peers, current) => SocialProjection.Endpoints(context, peers, current);
+        context.GuildActors = guildActors;
+        session.SocialDisplayChanged = context.ExternalActors.RecheckSource;
+        sender.TownActorSelection = () => session.SelectionEpoch;
+        sender.CaptureTownDeparture = context.ExternalActors.CaptureDeparture;
+        sender.CaptureTownPreserve = context.ExternalActors.CapturePreserve;
+        sender.TownActorPreserved = context.ExternalActors.TownPreserved;
+        sender.TownActorRemoved = context.ExternalActors.TownRemoved;
+        session.SocialEndpointsArrived = (peers, current, replace) => SocialProjection.Endpoints(context, peers, current, replace);
         context.SharesTownScene = presence is null ? null : presence.SharesScene;
         session.PvpArenaNoticeArrived = notice => PvpArenaProjection.Notice(context, notice, stats);
         session.PvpArenaResultArrived = delivery =>
@@ -250,7 +258,12 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
         session.SocialAccountDeleted = (name, guard) => sender.Post(0, (ushort)NotiPacketType.ACCOUNT_FRIEND_DELETE,
             SocialPackets.Name(name), "account_friend_deleted", guard);
         ushort socialCharacter = 0;
-        session.PartyNoticeArrived = notice => PartyProjection.Notice(context, notice, projection);
+        session.PartyNoticeArrived = notice =>
+        {
+            PartyProjection.Notice(context, notice, projection);
+            if (notice.Kind is DfoServer.Game.Party.PartyNoticeKind.Removed or DfoServer.Game.Party.PartyNoticeKind.Updated)
+                context.ExternalActors.Refresh();
+        };
         session.RaidNoticeArrived = (change, actor) => RaidProjection.Notice(context, change, actor, enableLukeRaidStart, projection);
         session.PreyWaitingLocationsArrived = (budget, prepare) => sender.PostPrepared(1, (ushort)CmdPacketType.REQUEST_RAID_INFO,
             budget, prepare, "prey_waiting_locations", () => session.Ready, allowShorter: true);
@@ -403,6 +416,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             await PartyDungeonProjection.DetachAsync(context);
             parties?.Detach(session, session.Ready ? session.SelectionEpoch : null);
             if (arena is not null) arena.Publish(await arena.DetachAsync(session));
+            guildActors.Update(context);
             if (departedSocial != 0) social?.PresenceChanged(departedSocial, login.Owner.Account, departed: true);
             partyDirectory?.PresenceChanged();
             arenaDirectory?.Request();
@@ -561,7 +575,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                 }
                 if (!session.Ready || session.SelectionEpoch != partyEpoch)
                 {
-                    if (tradeParticipant is { } previous && beforeTradeView is { } previousView) trade?.Release(previous, previousView);
+                    if (tradeParticipant is { } previous) trade?.Release(previous, beforeTradeView);
                     tradeParticipant = null;
                     if (strongwayMatching?.MatchFor(session) is { } previousStrongway && strongwayProjection is not null)
                         await strongwayProjection.TerminalAsync(previousStrongway);
@@ -573,7 +587,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                 }
                 else if (session.Phase != SessionPhase.Town && tradeParticipant is { } previousTrade)
                 {
-                    if (beforeTradeView is { } previousView) trade?.Release(previousTrade, previousView);
+                    trade?.Release(previousTrade, beforeTradeView);
                     tradeParticipant = null;
                 }
                 partyEpoch = session.SelectionEpoch;
@@ -587,12 +601,16 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                 }
                 if (directoryChanged)
                 {
+                    guildActors.Update(context);
+                    context.ExternalActors.Refresh();
                     directoryEpoch = sender.Epoch;
                     directoryPhase = session.Phase;
                     // 选图会移除城镇实体，也必须让其他观察者移除招募行；不能只刷新本人列表。
                     partyDirectory?.PresenceChanged();
                     arenaDirectory?.Request();
                 }
+                else if (session.SocialIdentity is { } profile && !session.DisplayMatches(profile))
+                    guildActors.Update(context);
                 // 提交后的自动刷新单独重试，不与已完成的命令一起重放。
                 var (refreshed, _) = await SqliteBusyRetry.TryExecuteAsync(async () =>
                 {
@@ -689,6 +707,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
             }
             try
             {
+                context.ExternalActors.Close();
                 if (session.InFormalKillWaveContext)
                 {
                     // 收包断开也先与原命令门禁会合。队友的已受理波次必须完成提交或回滚。
@@ -726,6 +745,7 @@ internal sealed class GameProtocolHandler(ServerOptions options, LoginHandler lo
                 RunCleanup("party_detach", () => parties?.Detach(session));
                 if (arena is not null) await RunCleanupAsync("arena_detach", async () => arena.Publish(await arena.DetachAsync(session)));
                 RunCleanup("online_remove", () => online.Remove(login.Owner.Account, session));
+                RunCleanup("guild_actors", () => guildActors.Update(context, closing: true));
                 if (socialCharacter != 0) RunCleanup("social_presence", () => social?.PresenceChanged(socialCharacter, login.Owner.Account, departed: true));
                 RunCleanup("projection_remove", () => projection.Remove(context));
                 RunCleanup("activity_reset", () => context.Activity?.Reset());

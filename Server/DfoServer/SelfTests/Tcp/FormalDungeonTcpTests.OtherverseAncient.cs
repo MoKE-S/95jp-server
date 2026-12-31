@@ -66,7 +66,7 @@ internal static partial class FormalDungeonTcpTests
             SelectEntrance(peer);
             var entry = Entry(7165, 0);
             fixture.Sql("CREATE TRIGGER otherverse_tcp_fail AFTER UPDATE ON character_dungeon_state BEGIN SELECT RAISE(ABORT,'entry rollback'); END");
-            peer.Send(16, entry); peer.Closed();
+            peer.Send(16, entry); ExpectEntryRefusal(peer);
             That(State(modern) == stable, "真实16晚期SQL失败不扣次数、门票、疲劳或尝试号");
             fixture.Sql("DROP TRIGGER otherverse_tcp_fail");
         }

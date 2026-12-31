@@ -11,7 +11,10 @@ internal static class TradeTcpTests
 {
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
-        await using var fixture = new TcpTestFixture(source, Path.Combine(root, "trade"), resources: resources);
+        TradeRegistryTests.RunCore();
+        await TradePublicationTests.RunAsync(root, resources);
+        var clock = new LukeRaidClockTests.Clock(DateTimeOffset.UtcNow);
+        await using var fixture = new TcpTestFixture(source, Path.Combine(root, "trade"), resources: resources, clock: clock);
         await fixture.StartAsync(startupTimeout: TimeSpan.FromMinutes(3));
         using var inviter = Open(fixture, "tradea");
         using var invitee = Open(fixture, "tradeb");
@@ -28,6 +31,34 @@ internal static class TradeTcpTests
         inviter.Barrier();
         invitee.Barrier();
         const uint token = 0x12345678;
+        void Request(ushort id) => inviter.Send(10, Build(w => { w.Write(id); w.Write((byte)1); w.Write(token); w.Write(0); }));
+        void Rejected(ushort id, byte error)
+        {
+            Request(id);
+            inviter.Expect(1, 10, [0, error, 0, 1]);
+        }
+        Rejected(ushort.MaxValue, 3);
+        Rejected(inviter.Id, 19);
+        var channels = ChannelTcpTests.Endpoints(fixture);
+        var other = channels.Keys.First(n => n != 10);
+        using (var remote = Open(fixture, "tradeother", gamePort: channels[other], channelNumber: other))
+        {
+            remote.Create("RemoteTrade");
+            Rejected(remote.Id, 3);
+            remote.Select();
+            Rejected(remote.Id, 3);
+        }
+        Request(invitee.Id); inviter.Expect(1, 10, [1]); invitee.Expect(0, 7);
+        Rejected(invitee.Id, 18);
+        inviter.Send(24, [0]); inviter.Expect(1, 24, [1]); inviter.Expect(0, 16); invitee.Expect(0, 16);
+        Request(invitee.Id); inviter.Expect(1, 10, [1]); invitee.Expect(0, 7);
+        clock.Advance(29);
+        Rejected(invitee.Id, 18);
+        clock.Advance(1);
+        inviter.Expect(0, 16); invitee.Expect(0, 16);
+        That(SpinWait.SpinUntil(() => fixture.Events().Count(row => row.GetProperty("Kind").GetString() == "trade_invite_rejected" &&
+            row.GetProperty("Detail").GetProperty("Reason").GetString() is { Length: > 0 }) >= 5, TimeSpan.FromSeconds(5)),
+            "交易邀请失败日志逐项携带归因");
         inviter.Send(10, Build(writer =>
         {
             writer.Write(invitee.Id);
@@ -67,6 +98,7 @@ internal static class TradeTcpTests
         var accepted = inviter.Expect(0, 8).Body;
         That(accepted.Length == 12 && BitConverter.ToUInt16(accepted, 0) == invitee.Id && accepted[2] == 1 &&
             BitConverter.ToUInt32(accepted, 3) == token, "交易接受使用邀请方令牌");
+        Rejected(invitee.Id, 18);
         inviter.Send(24, [0]);
         inviter.Expect(1, 24, [1]);
         inviter.Expect(0, 16);
@@ -92,6 +124,14 @@ internal static class TradeTcpTests
         var partyNotice = invitee.Expect(0, 7).Body;
         That(partyNotice.Length == 17 && BitConverter.ToUInt16(partyNotice, 0) == inviter.Id && partyNotice[2] == 0,
             "组队邀请保留原有分支和包格式");
+        using (var pending = Open(fixture, "pendingtrade"))
+        {
+            pending.Create("PendingTrade"); pending.Select(); pending.Barrier();
+            Request(pending.Id); inviter.Expect(1, 10, [1]); pending.Expect(0, 7);
+        }
+        inviter.Expect(0, 16);
+        Request(invitee.Id); inviter.Expect(1, 10, [1]); invitee.Expect(0, 7);
+        invitee.Send(24, [0]); invitee.Expect(1, 24, [1]); inviter.Expect(0, 16); invitee.Expect(0, 16);
         Disconnect(fixture);
         ReturnToSelection(fixture);
         ChangeArea(fixture);

@@ -119,7 +119,11 @@ internal sealed class TownPresence(TownCatalog towns, ChannelIdentity channel = 
     }
     RemoteTownActor Projection(Member source, Member target, Bodies bodies) =>
         new(source.Character.Id, source.Serial, bodies.Actor, bodies.State, bodies.Position, CaptureVisibility(source, target))
-        { Area = bodies.Area, GuildAura = bodies.GuildAura, EchonSets = bodies.EchonSets };
+        {
+            Area = bodies.Area, GuildAura = bodies.GuildAura, EchonSets = bodies.EchonSets,
+            Stamp = new(source.Owner.Generation, source.Sender.TownActorSelection?.Invoke() ?? -1,
+                Game.Session.SocialAppearance.Of(source.Character, source.AppearanceReturning, source.AppearancePcRoom))
+        };
 
     void PublishMarriage(Member source, Member target, bool clear = false)
     {

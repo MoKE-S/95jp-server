@@ -114,12 +114,12 @@ internal sealed class GuildGovernanceHandler(GuildGovernanceService service, Ser
     {
         if (service.Capture(context.Session) is not { } actor) return CommandResult.Handled;
         var commit = service.Change(actor, change);
+        if (commit.Success) context.CommittedPublication = () => service.Publish(commit);
         byte[] body = commit.Success
             ? change.Action == GuildGovernanceAction.MemberGrade
                 ? GuildGovernancePackets.MemberGrade(change.Region, change.Target!.Name, change.Grade) : [1]
             : [0, (byte)commit.Error, (byte)(commit.Error >> 8)];
         await context.Reply((CmdPacketType)request.Opcode, body, "guild_governance", actor.IsCurrent);
-        if (commit.Success) service.Publish(commit);
         log.Write("guild_governance", new { Connection = context.Id, Character = actor.CharacterId,
             Guild = commit.GuildId, Action = change.Action.ToString(), Error = commit.Error, commit.Revision });
         return CommandResult.Handled;

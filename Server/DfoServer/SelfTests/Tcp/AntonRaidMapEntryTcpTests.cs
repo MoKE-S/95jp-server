@@ -132,8 +132,7 @@ internal static partial class AntonRaidMapEntryTcpTests
                     map[at + 12] == monster.CandidateLevel && map[at + 13] == monster.SpawnType,
                     "每只演员key/模板/等级/类型来自本次实际资源准备");
             }
-            clients[1].Closed();
-            await workers[1].WaitAsync(TimeSpan.FromSeconds(5));
+            FormalDungeonTcpTests.ExpectEntryRefusal(clients[1]);
             That(sessions[1].Phase == SessionPhase.MapSelect && sessions[1].DungeonSnapshot is null &&
                 repository.LoadCharacter(leases[1], sessions[1].Selected!.Slot).Revision == sessions[1].Selected!.Revision,
                 "SQL失败保持原选图、revision及无实例，不向第二分队发布28/29");

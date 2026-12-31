@@ -60,6 +60,7 @@ internal enum GuildManagementNoticeKind { Refresh, Invite, InvitationResult, Acc
 internal sealed record GuildManagementNotice(GuildManagementNoticeKind Kind, uint GuildId = 0,
     GuildInvitation? Invitation = null, byte Result = 0, string Name = "")
 {
+    internal (ushort Id, long Epoch)? Recipient { get; init; }
     public bool NpcsChanged { get; init; }
 }
 
@@ -109,7 +110,7 @@ internal sealed class GuildManagementService(IGuildManagementStore store, Online
         return 0;
     }
 
-    public GuildManagementCommit Answer(GuildManagementIdentity target, bool accept)
+    public GuildManagementCommit Answer(GuildManagementIdentity target, bool accept, Action<GuildManagementCommit>? committed = null)
     {
         var invite = invitations.Take(target.Session);
         if (invite is null) return new(103);
@@ -122,6 +123,7 @@ internal sealed class GuildManagementService(IGuildManagementStore store, Online
         if (!accept) { invite.DeliverResult(0); return new(0); }
         var result = store.JoinGuildInvitation(invite.Inviter, target, invite.Guild.Guild.Id, invite.Deadline,
             invite.Capacity, () => NowMillis);
+        if (result.Success) committed?.Invoke(result);
         invite.DeliverResult(result.Success ? (byte)1 : (byte)0);
         return result;
     }
@@ -144,14 +146,21 @@ internal sealed class GuildManagementService(IGuildManagementStore store, Online
     public void Publish(GuildManagementCommit commit)
     {
         if (!commit.Success) return;
-        foreach (var member in commit.Members ?? [])
-            online.Find(member.Account)?.TryDeliverGuildManagement(member.Id,
-                new(GuildManagementNoticeKind.Refresh, commit.GuildId) { NpcsChanged = commit.NpcsChanged });
-        if (commit.Removed is { } removed)
+        List<Exception>? errors = null;
+        foreach (var member in commit.Members ?? []) Deliver(member, false);
+        if (commit.Removed is { } removed) Deliver(removed, true);
+        if (errors is not null) throw new AggregateException(errors);
+
+        void Deliver(GuildManagementTarget member, bool removed)
         {
-            if (online.Find(removed.Account) is not { } session) return;
-            invitations.Close(session);
-            session.TryDeliverGuildManagement(removed.Id, new(GuildManagementNoticeKind.Refresh, commit.GuildId));
+            try
+            {
+                if (online.Find(member.Account) is not { } session) return;
+                if (removed) invitations.Close(session);
+                session.TryDeliverGuildManagement(member.Id,
+                    new(GuildManagementNoticeKind.Refresh, commit.GuildId) { NpcsChanged = !removed && commit.NpcsChanged });
+            }
+            catch (Exception error) when (error is not OutOfMemoryException) { (errors ??= []).Add(error); }
         }
     }
 }

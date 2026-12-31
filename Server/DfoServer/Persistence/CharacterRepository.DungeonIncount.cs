@@ -141,7 +141,7 @@ internal sealed partial class CharacterRepository
         using var tx = write.Transaction;
 
         var participantResult = CommitDungeonIncountEntryInTransaction(db, tx, out bool commit, owner, expected, dungeon, now, row, consumption, account, increment, check);
-        if (commit) tx.Commit();
+        if (commit) { Game.Dungeons.DungeonEntryAttempt.BeginCommit(); tx.Commit(); }
         return participantResult;
     });
 

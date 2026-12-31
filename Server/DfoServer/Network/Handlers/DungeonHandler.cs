@@ -21,6 +21,12 @@ using DfoServer.Network.Builders.Inventory;
 
 namespace DfoServer.Network.Handlers;
 
+// 本地回归时钟在发送泵复验之前模拟并发公开资料更新；正常连接不安装观察器。
+internal interface IEntryRejectionObserver
+{
+    void Queued(GameSession session);
+}
+
 internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dungeons, DungeonRoomCatalog rooms,
     CharacterGrowthCatalog growth, DungeonKillExperienceCatalog rewards, TownProjection town, CharacterLevelProjection levelProjection,
     DungeonMonsterDropCatalog? drops = null, ItemCatalog? items = null, EpicPieceCatalog? pieces = null,
@@ -328,6 +334,55 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         catch (Exception error) when (error is InvalidDataException or NotSupportedException or FileNotFoundException or OverflowException) { return 0; }
     }
 
+    T AttemptEntry<T>(GameConnectionContext context, Packet request, DungeonSelectionRequest selection, bool party,
+        Func<T> enter, T rejected, out bool failed)
+    {
+        bool caught = false;
+        var result = DungeonEntryAttempt.Run(enter, error => altarProjectionBusy?.Invoke(error) == true, (error, committing) =>
+        {
+            caught = true;
+            log.Write("formal_dungeon_entry_exception", new { Connection = context.Id, Dungeon = selection.DungeonIndex,
+                Request = selection, Body = Convert.ToHexString(request.Body), Party = party, CommitStarted = committing,
+                Error = error.GetType().FullName, error.Message, error.StackTrace });
+        }, rejected);
+        failed = caught;
+        return result;
+    }
+
+    // 共享分派的普通 Reply 只在准入时验证场景。异常拒入及提示在实际写出前仍要验证本次选择。
+    static void EntryExceptionNotice(GameConnectionContext context, Func<bool> current, bool party)
+    {
+        byte[] body = ServerNoticePackets.Build("地下城入场", "当前副本入场异常，请核对入场条件或稍后重试。");
+        context.Sender.Post(0, (ushort)NotiPacketType.AAS_TIPS, body, "formal_entry_notice", current);
+        if (!party || context.Session.CurrentParty?.Invoke() is not { } roster) return;
+        foreach (var member in roster.Members)
+        {
+            var session = member.Actor.Session;
+            if (ReferenceEquals(session, context.Session) || !member.IsCurrent()) continue;
+            var phase = session.Phase;
+            var selection = session.CurrentDungeonSelection;
+            // 队员未发送16，不伪造ACK；保留全员原选图层，只有发起者需要解除请求等待。
+            long epoch = session.SelectionEpoch;
+            session.PartyEntryFailure?.Invoke(body, () => member.IsCurrent() &&
+                session.EntryRejectionCurrent(member.Actor.Character.Id, epoch, phase, selection) &&
+                ReferenceEquals(session.CurrentParty?.Invoke()?.Commands, roster.Commands));
+        }
+    }
+
+    // 团本在原 finally 撤销尚未安装的 Run 后才固定拒绝场景，不能沿用入场前的旧选择守卫。
+    static void RejectRaidEntryException(GameConnectionContext context)
+    {
+        var session = context.Session;
+        var scene = context.Owner.Execute(() => (session.Selected, session.SelectionEpoch, session.Phase,
+            session.CurrentDungeonSelection, session.StartedRaid));
+        bool Current() => scene.Selected is { } character && session.EntryRejectionCurrent(character.Id,
+            scene.SelectionEpoch, scene.Phase, scene.CurrentDungeonSelection) &&
+            ReferenceEquals(scene.StartedRaid, session.StartedRaid);
+        context.Sender.Post(1, (ushort)CmdPacketType.SELECT_DUNGEON, DungeonPackets.SelectionRejected(),
+            "formal_dungeon_rejected", Current);
+        EntryExceptionNotice(context, Current, true);
+    }
+
     async Task<CommandResult> SelectAsync(GameConnectionContext context, Packet request)
     {
         if (!DungeonRequests.TryParseSelection(request.Body, out var selection)) return CommandResult.Unhandled;
@@ -336,7 +391,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         var character = before.Selected;
         if (character is not null && before.Ready && before.Phase == SessionPhase.Dungeon &&
             context.Session.ChannelEntry?.Type == 23 && antonRaid is { Enabled: true })
-            return await SelectAntonAsync(context, selection);
+            return await SelectAntonAsync(context, request, selection);
         if (character is not null && before.Ready && !context.BlocksTownActions &&
             before.Phase is SessionPhase.Town or SessionPhase.MapSelect or SessionPhase.Loading &&
             context.Session.ChannelEntry?.Type == 45 && fiendwarRaid is not null)
@@ -344,13 +399,13 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
         if (character is not null && before.Ready && before.Phase == SessionPhase.Loading &&
             context.Session.ChannelEntry?.Type is 23 or 50 && (context.Session.ChannelEntry.Type == 50 ? preyRaid : antonRaid) is { Enabled: true } &&
             (context.Session.StartedRaid is not null || selection.DungeonIndex <= int.MaxValue && (context.Session.ChannelEntry.Type == 50 ? preyRaid : antonRaid)?.Contains((int)selection.DungeonIndex) == true))
-            return await SelectAntonAsync(context, selection);
+            return await SelectAntonAsync(context, request, selection);
         if (character is null || !before.Ready || before.Phase is not (SessionPhase.Town or SessionPhase.MapSelect) ||
             context.BlocksTownActions)
             return CommandResult.Unhandled;
         if (context.Session.ChannelEntry?.Type is 23 or 50 && (context.Session.StartedRaid is not null ||
             selection.DungeonIndex <= int.MaxValue && (context.Session.ChannelEntry.Type == 50 ? preyRaid : antonRaid)?.Contains((int)selection.DungeonIndex) == true))
-            return await SelectAntonAsync(context, selection);
+            return await SelectAntonAsync(context, request, selection);
         if (context.Session.ChannelEntry?.Type == 32)
         {
             var selectedParty = context.Session.CurrentParty?.Invoke();
@@ -367,6 +422,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 selection.Unknown9 == ushort.MaxValue && selection.Unknown11 == 0 && selection.Unknown15 == 0 &&
                 selection.Unknown16 == 0 && selection.Unknown20 == 0 && selection.Unknown21 is 0 or uint.MaxValue;
             PartyDungeonNotice[] entered = [];
+            bool raidFailed = false;
             try
             {
                 // 原生候战室先发15=0，目标图只在16确定；沿同一领域准入安装选择，不提前占图。
@@ -378,8 +434,8 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                     // 选择回执仅在MapSelect有效，必须在安装Loading之前发布，不能丢弃场景与队员通知。
                     if (valid) await PartyDungeonProjection.PublishAsync(selected);
                 }
-                if (valid) entered = partyDungeons!.Enter(context.Session, selection.DungeonIndex, selection.Parameter,
-                    dungeons, rooms, null, null, null, null);
+                if (valid) entered = AttemptEntry(context, request, selection, true, () => partyDungeons!.Enter(
+                    context.Session, selection.DungeonIndex, selection.Parameter, dungeons, rooms, null, null, null, null), [], out raidFailed);
             }
             finally
             {
@@ -391,7 +447,8 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 RaidInstance = context.Session.StartedRaid?.InstanceId,
                 Runs = entered.Select(notice => notice.Scene?.Snapshot.Identity.InstanceId).Distinct().ToArray(),
                 RejectReason = entered.Length == 0 ? context.Session.LastFormalDungeonRejection ?? "luke-entry-unavailable" : null });
-            if (entered.Length == 0)
+            if (raidFailed) RejectRaidEntryException(context);
+            else if (entered.Length == 0)
             {
                 var rejected = context.Owner.Execute(() => (context.Session.Selected, context.Session.SelectionEpoch, context.Session.Phase));
                 await context.Reply(CmdPacketType.SELECT_DUNGEON, DungeonPackets.SelectionRejected(), "luke_entry_rejected", () =>
@@ -461,11 +518,12 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 return await RejectAsync();
             using var peers = await PartyDungeonProjection.AcquirePeersAsync(context, context.Session.CurrentParty?.Invoke()?.Members ?? []);
             (string Reason, byte MemberSlot)? partyRejection = null;
-            var entered = partyDungeons.Enter(context.Session, selection.DungeonIndex, selection.Parameter,
+            var entered = AttemptEntry(context, request, selection, true, () => partyDungeons.Enter(context.Session, selection.DungeonIndex, selection.Parameter,
                 dungeons, rooms, drops, items, pieces, prepareDrops,
                 questId: hell ? 0u : selection.Unknown16, hellParty: hell, hellLegend: legend,
                 crackRewards: crackRewards, beastMode: revisedBeast,
-                onRejected: (reason, slot) => partyRejection = (reason, slot));
+                onRejected: (reason, slot) => partyRejection = (reason, slot)), [], out bool failed);
+            if (failed) return await RejectAsync("formal-entry-exception", party: true);
             log.Write("formal_dungeon_entry", new { Connection = context.Id, Accepted = entered.Length > 0, Party = true,
                 Members = entered.Count(notice => notice.Kind == PartyDungeonNoticeKind.Entry), Dungeon = selection.DungeonIndex, Quest = selection.Unknown16, HellParty = hell, HellLegend = legend,
                 Request = selection,
@@ -475,10 +533,7 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
             await PartyDungeonProjection.PublishAsync(entered);
             return CommandResult.Handled;
         }
-        FormalDungeonReceipt? receipt;
-        try
-        {
-            receipt = mockBattle ? context.MonsterMockBattle!.Enter(selection, dungeons, rooms) :
+        var receipt = AttemptEntry(context, request, selection, false, () => mockBattle ? context.MonsterMockBattle!.Enter(selection, dungeons, rooms) :
                 continuation ? context.Session.EnterFormalDungeonContinuation(selection.DungeonIndex,selection.Unknown16,selection.Parameter) :
                 replay ? context.Session.EnterQuestReplay(selection.DungeonIndex,selection.Unknown16,selection.Parameter) :
                 (sealDoor ? context.Session.EnterFormalDungeon(selection.DungeonIndex, 0, selection.Parameter, dungeons, rooms,
@@ -486,14 +541,8 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                     hellParty: true, sealDoor: true, crackRewards: crackRewards) : null) ??
                 context.Session.EnterFormalDungeon(selection.DungeonIndex, hell || legend ? 0u : selection.Unknown16, selection.Parameter, dungeons, rooms,
                     drops, items, pieces: pieces, prepareDrops: prepareDrops,tutorials: tutorials,tutorialScenes: tutorialScenes,
-                    classExperience: experience, hellParty: hell || legend, hellLegend: legend, practice: practice, crackRewards: crackRewards, revisedBeast: revisedBeast);
-        }
-        catch (Exception error) when (selection.DungeonIndex == 530)
-        {
-            log.Write("formal_dungeon_entry_exception", new { Connection = context.Id, Dungeon = selection.DungeonIndex,
-                Request = selection, Error = error.GetType().Name, Message = error.Message, Stack = error.StackTrace });
-            return await RejectAsync("formal-entry-exception");
-        }
+                    classExperience: experience, hellParty: hell || legend, hellLegend: legend, practice: practice, crackRewards: crackRewards, revisedBeast: revisedBeast), null, out bool entryFailed);
+        if (entryFailed) return await RejectAsync("formal-entry-exception");
         log.Write("formal_dungeon_entry", new { Connection = context.Id, Accepted = receipt is not null, Replay = replay, Continuation = continuation,
             RevisedBeast = revisedBeast, Training = training, ClassExperience = experience, Practice = practice, HellParty = hell, HellLegend = legend,
             SealDoor = sealDoor && receipt?.Entry.HellParty is not null, Request = selection, receipt?.Snapshot.Identity,
@@ -603,6 +652,20 @@ internal sealed partial class DungeonHandler(ServerLog log, DungeonCatalog dunge
                 ? DungeonPackets.HellPartyRejected(why.StartsWith("hell-party-quest-required:", StringComparison.Ordinal) ? DungeonSelectionError.Silent :
                     why == "hell-party-item-required" ? DungeonSelectionError.GroupMaterials : DungeonSelectionError.NoAvailableDifficulty)
                 : DungeonPackets.SelectionRejected(SelectionErrorForReason(entryReason, party), memberSlot ?? 0);
+            if (entryReason == "formal-entry-exception")
+            {
+                bool StillSelecting() => context.Session.EntryRejectionCurrent(character.Id, before.SelectionEpoch,
+                    before.Phase, before.CurrentDungeonSelection);
+                void Publish()
+                {
+                    context.Sender.Post(1, (ushort)CmdPacketType.SELECT_DUNGEON, rejection, "formal_dungeon_rejected", StillSelecting);
+                    EntryExceptionNotice(context, StillSelecting, party);
+                }
+                if (partyLoadingClock is IEntryRejectionObserver observer)
+                    context.Owner.Execute(() => { Publish(); observer.Queued(context.Session); return true; });
+                else Publish();
+                return CommandResult.Handled;
+            }
             await context.Reply(CmdPacketType.SELECT_DUNGEON, rejection, hell ? "formal_hell_party_rejected" : "formal_dungeon_rejected", CanSend);
             if (!party && selection.DungeonIndex is 5359 or 5363 &&
                 entryReason?.StartsWith("strongway2019-", StringComparison.Ordinal) == true)

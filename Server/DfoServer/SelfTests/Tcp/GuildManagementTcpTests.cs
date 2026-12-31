@@ -12,6 +12,7 @@ internal static class GuildManagementTcpTests
     public static async Task RunAsync(ServerOptions source, string root, TcpTestResources resources)
     {
         GuildManagementTests.RunCore();
+        await GuildCommitPublicationTests.RunAsync(root);
         int before = Count;
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "guild-management"), resources: resources);
         var repository = new CharacterRepository(fixture.Database);
@@ -68,6 +69,21 @@ internal static class GuildManagementTcpTests
             That(joined.Contains((0, 58)) && joined.Contains((0, 127)) && joined.Contains((0, 70)) && joined.Contains((0, 1771)) &&
                 fixture.Query("SELECT grade FROM guild_members WHERE character_id=$p0", targetId) is [[4L]],
                 "接受入会事务落普通职位4，原连接接收归属、职级和管理页刷新");
+            void Friend(bool add)
+            {
+                master.Send(add ? (ushort)290 : (ushort)291, Build(w =>
+                {
+                    if (add) w.Write(targetId);
+                    w.Write((byte)2); w.Write(Dstr("BWireTarget"));
+                }));
+                master.Expect(1, add ? (ushort)290 : (ushort)291, [1]);
+                master.Expect(0, 273); master.Expect(0, 1376); master.Expect(0, 1377);
+            }
+            // 152由受邀连接发布；其后继查重完成后再收齐会长连接的管理页。
+            Barrier(master);
+            Friend(true); master.Barrier();
+            Friend(false); master.Barrier(); // 公会仍持有，不重复安装，也不删除。
+            Friend(true); master.Barrier();
             master.Send(154, Dstr("公会新公告"));
             ExpectAfterGuildRefresh(master, 154, [1]);
             var masterRefresh = Barrier(master); var targetRefresh = Barrier(target);
@@ -87,8 +103,10 @@ internal static class GuildManagementTcpTests
                 """, targetId);
             master.Send(153, Target(2, "BWireTarget"));
             master.Expect(1, 153, [1, 2, .. Dstr("管理测试"), 0, .. Dstr("BWireTarget")]);
-            Barrier(master);
+            That(!Barrier(master).Contains((0, 6)), "踢出公会但仍是好友时不删除目标Actor");
             var cleared = Barrier(target);
+            Friend(false);
+            master.Expect(0, 6, Build(w => w.Write(targetId))); master.Barrier();
             That(cleared.Contains((0, 151)) && cleared.Contains((0, 1773)) &&
                 fixture.Query("SELECT count(*) FROM guild_membership_cooldowns") is [[0L]],
                 "踢人确认完整且目标即时收到清会籍通知，被踢不增加主动退会限制");
@@ -104,7 +122,7 @@ internal static class GuildManagementTcpTests
             Barrier(master); Barrier(target);
             target.Send(153, Target(0, ""));
             target.Expect(1, 153, [1, 1, .. Dstr("管理测试"), 0, .. Dstr("BWireTarget")]);
-            Barrier(target); Barrier(master);
+            That(Barrier(target).Contains((0, 6)) && Barrier(master).Contains((0, 6)), "无好友关系主动退会时双方移除异区Actor");
             That(fixture.Query("SELECT count(*) FROM guild_membership_cooldowns WHERE character_id=$p0", targetId) is [[1L]],
                 "主动退出写本角色次日06点限制并清除成员行");
             master.Send(303, []);

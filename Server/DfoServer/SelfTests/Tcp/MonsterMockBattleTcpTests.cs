@@ -30,12 +30,16 @@ internal static class MonsterMockBattleTcpTests
         foreach (var world in catalog.Worlds.Values)
             That(catalog.Battlefield(dungeons.Get(world.DungeonId)).Mazes is [{ StaticTopology.Supported: true }],
                 "全部活动关卡的原清图目标与单战场资源完整");
-        var clock = new DailyBoosterTestClock(DateTimeOffset.Parse("2026-11-05T04:00:00Z"));
+        // 活动发信走夹具时钟，CMD95领取按系统UTC判过期。取最近已过的北京时间中午，
+        // 保持测试相对日历与06:00边界，不把固定旧日期的15天邮件拿到数月后领取。
+        var noon = new DateTimeOffset(DateTime.UtcNow.Date.AddHours(4));
+        if (noon > DateTimeOffset.UtcNow) noon = noon.AddDays(-1);
+        var clock = new DailyBoosterTestClock(noon);
         await using var fixture = new TcpTestFixture(source, Path.Combine(root, "monster-mock-battle"), resources: resources, clock: clock,
             monsterMockBattle: true);
         string settings = Path.Combine(fixture.Options.DataDirectory, "MonsterMockBattle");
         Directory.CreateDirectory(settings);
-        var configuration = new MockBattleSettings { SpecialCalendarStart = new(2026, 11, 5) };
+        var configuration = new MockBattleSettings { SpecialCalendarStart = DateOnly.FromDateTime(noon.Date) };
         File.WriteAllText(Path.Combine(settings, "settings.json"), JsonSerializer.Serialize(configuration));
         var repository = new CharacterRepository(fixture.Database);
         var owners = new AccountOwners();
@@ -342,7 +346,7 @@ internal static class MonsterMockBattleTcpTests
             Request(peer, 15, Build(writer => writer.Write(dungeon)));
             fixture.Sql("CREATE TRIGGER mock_entry_failure BEFORE INSERT ON account_monster_mock_battle_runs BEGIN SELECT RAISE(ABORT,'mock entry failure'); END");
             peer.Send(16, Selection(dungeon, uint.MaxValue));
-            peer.Closed();
+            FormalDungeonTcpTests.ExpectEntryRefusal(peer);
             That(EntryState() == beforeFailedEntry, "卡册扣体力与尝试号真实写后SQL失败，入场回执和全部资产一起回滚");
         }
         fixture.Sql("DROP TRIGGER mock_entry_failure");
@@ -372,7 +376,7 @@ internal static class MonsterMockBattleTcpTests
             var fallbackSpecial = Enter(fresh, checked((uint)catalog.Worlds[20].DungeonId), uint.MaxValue);
             That(fallbackSpecial.Any(row => row.Opcode == 28) && fallbackSpecial.Any(row => row.Opcode == 29) &&
                 fallbackSpecial.Any(row => row.Opcode == 1767) && U32(stateBody, 4) == 20,
-                "无settings.json且处于2026年时，剧情模式最后一项异次元裂缝直接进入谋略战战场而非停在选图");
+                "无settings.json且不在原始活动日历时，剧情模式最后一项异次元裂缝直接进入谋略战战场而非停在选图");
             Request(fresh, 37, new byte[8]);
             Request(fresh, 42, []);
         }

@@ -45,8 +45,8 @@ internal static class GuildGovernanceTcpTests
                 master.Expect(1, 832, [0, 7, 0]);
                 master.Send(832, []);
                 master.Expect(1, 832, [1]);
-                Refresh(master, 1, 4, 0, "普通会员", recommended: (region, 10));
-                Refresh(member, 4, 4, 0, "普通会员", recommended: (region, 10));
+                Refresh(master, 1, 4, 0, "普通会员", recommended: (region, 10), install: memberId);
+                Refresh(member, 4, 4, 0, "普通会员", recommended: (region, 10), install: masterId);
                 string recommendation = fixture.Snapshot("SELECT * FROM guild_recommended_channels");
                 string revision = fixture.Snapshot("SELECT revision FROM guild_settings WHERE guild_id=81");
                 master.Send(832, []);
@@ -109,6 +109,7 @@ internal static class GuildGovernanceTcpTests
             CheckRole(reconnected.Expect(0, 70).Body, 4, GuildGovernanceRules.Promotion, "见习成员");
             reconnected.ReadGuildNpcs();
             reconnected.ReadGuildDungeon();
+            reconnected.ExpectOtherPlayerActor(masterId, 10);
             That(fixture.Query("SELECT count(*) FROM pragma_foreign_key_check") is [[0L]],
                 "职位编辑与重新登录后的公会关系外键完整");
         }
@@ -150,7 +151,7 @@ internal static class GuildGovernanceTcpTests
     }
 
     static void Refresh(TcpPeer peer, byte selfGrade, byte role, uint permissions, string name, bool gradeChanged = false,
-        (byte Region, byte Channel)? recommended = null)
+        (byte Region, byte Channel)? recommended = null, ushort? install = null)
     {
         if (gradeChanged) peer.Expect(0, 127, [selfGrade]);
         CheckRole(peer.Expect(0, 70).Body, role, permissions, name, recommended);
@@ -160,6 +161,7 @@ internal static class GuildGovernanceTcpTests
         peer.Expect(1, 1454);
         peer.Expect(1, 744);
         peer.ReadGuildDungeon();
+        if (install is { } id) peer.ExpectOtherPlayerActor(id, 10);
         peer.Expect(0, 488, Convert.FromHexString("01FC040000"));
         peer.CheckGuildPassiveBuffs(peer.Expect(0, 487));
     }

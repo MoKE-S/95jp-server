@@ -21,6 +21,7 @@ internal sealed partial class GameSession
     Guid? partyDungeonRun;
     internal DungeonRunIdentity? CapturePartyMoveOrigin() => owner.Execute(() =>
         formalDungeon is { Entry.IndividualMapMovement: true } dungeon ? dungeon.Run.Snapshot.Identity : null);
+    internal Action<byte[], Func<bool>>? PartyEntryFailure { get; set; }
     public Func<PartyDungeonNotice, Task>? PartyDungeonNoticeArrived { get; set; }
     internal Func<DungeonPlayReport, Task<FormalDungeonSettlementResult?>>? PartyResultPreparing { get; set; }
     internal Func<FormalDungeonSettlementResult, DungeonCardView?[], IReadOnlyDictionary<ushort, DungeonPlayResultMember>?, Task<Action<HashSet<uint>>>>? PartyResultPublishing { get; set; }

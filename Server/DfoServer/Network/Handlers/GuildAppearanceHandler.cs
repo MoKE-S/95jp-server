@@ -25,11 +25,11 @@ internal sealed class GuildAppearanceHandler(GuildAppearanceService service, Ser
             result = context.BlocksTownActions ? new(34) : service.Change(actor, change);
         }
         catch (InvalidDataException) { result = new(34); }
+        if (result.Success) context.CommittedPublication = () => service.Publish(result);
         // 装饰请求没有同号CMD回调，保存后由权威公会信息通知更新。
         if (!aura)
             await context.Reply(CmdPacketType.CHANGE_GUILD_MARK, GuildAppearancePackets.MarkResult(result.Error),
                 "guild_mark", actor.IsCurrent);
-        if (result.Success) service.Publish(result);
         log.Write("guild_appearance", new { Connection = context.Id, Character = actor.CharacterId,
             Guild = result.Refresh?.GuildId, Aura = aura, result.Error, Mark = result.Appearance?.Mark,
             AuraMark = result.Appearance?.AuraMark, AuraFrame = result.Appearance?.AuraFrame });

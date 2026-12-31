@@ -60,6 +60,8 @@ internal static class GuildPanelTcpTests
             Enter(master, 1);
             Enter(peer, 4);
             Enter(outsider, 100);
+            // 一人留在私人房间，一人实际进入街道，组队前不共享任何同屏投影。
+            peer.Send(1426); peer.Batch((0, 23), (0, 24)); peer.Barrier(); master.Barrier();
             string membersBefore = fixture.Snapshot("SELECT * FROM guild_members ORDER BY guild_id,character_id");
             string assetsBefore = fixture.Snapshot("SELECT id,revision,gold FROM characters ORDER BY id");
             master.Send(1302, []);
@@ -77,11 +79,26 @@ internal static class GuildPanelTcpTests
             master.Expect(1, 1306, new byte[3]);
 
             // 先刷新信息，随后完整列表必须独立完成，不能等待不存在的同号339 ACK。
+            using var udp = PartyUdpRelayTests.OpenClient();
+            PartyUdpRelayTests.Report(peer, udp);
             master.Send(339, []);
             CheckRanking(master);
             CheckInformation(master.Expect(0, 70).Body, 132, 2);
             master.ReadGuildNpcs();
             master.ReadGuildDungeon();
+            master.ExpectOtherPlayerActor(peer.Id, 10);
+            void Endpoint(ushort port)
+            {
+                var endpoint = master.Expect(0, 11).Body;
+                That(endpoint.Length == 23 && endpoint[0] == 1 && U16(endpoint, 1) == peer.Id &&
+                    System.Buffers.Binary.BinaryPrimitives.ReadUInt16BigEndian(endpoint.AsSpan(11)) == port,
+                    "同频道异区非好友公会成员投影唯一真实上报端点");
+            }
+            Endpoint(PartyUdpRelayTests.ClientPort(udp));
+            using var changed = PartyUdpRelayTests.OpenClient();
+            PartyUdpRelayTests.Report(peer, changed);
+            Endpoint(PartyUdpRelayTests.ClientPort(changed));
+            master.Barrier();
             master.Send(140, Build(writer => writer.Write(72u)));
             CheckRanking(master);
             CheckInformation(master.Expect(0, 70).Body, 132, 2);
@@ -143,6 +160,25 @@ internal static class GuildPanelTcpTests
             That(fixture.Snapshot("SELECT * FROM guild_members ORDER BY guild_id,character_id") == membersBefore &&
                 fixture.Snapshot("SELECT id,revision,gold FROM characters ORDER BY id") == assetsBefore,
                 "刷新、成员查询、畸形请求和无公会拒绝均不改写成员及角色资产");
+            master.Send(10, Build(w => { w.Write(peer.Id); w.Write((byte)15); w.Write(new byte[10]); }));
+            master.Expect(0, 7, Build(w => { w.Write(peer.Id); w.Write((byte)15); w.Write(0u); w.Write(ushort.MaxValue); }));
+            using var lead = PartyUdpRelayTests.OpenClient();
+            PartyUdpRelayTests.Report(master, lead);
+            master.Send(10, Build(w => { w.Write(peer.Id); w.Write(new byte[11]); }));
+            master.Expect(1, 10, [1]); peer.ExpectOtherPlayerActor(master.Id, 10); peer.Expect(0, 7);
+            peer.Send(11, Build(w => { w.Write(master.Id); w.Write(new byte[5]); }));
+            peer.Expect(1, 11, [1, ..Build(w => w.Write(master.Id)), 0]);
+            // 受邀方ACK可先于跨连接发布；按实际名册顺序分别读至队长包，不用另一连接的屏障抢跑。
+            byte[] Roster(TcpPeer viewer)
+            {
+                viewer.Batch((0, 2), (0, 2), (0, 153), (0, 11));
+                var body = viewer.Expect(0, 9).Body;
+                viewer.Batch((0, 11), (0, 153), (0, 26));
+                return body;
+            }
+            Bytes(Roster(master), Roster(peer), "非好友同会异区邀请，双方取得同一正式名册");
+            master.Batch((0, 2), (0, 8));
+            peer.Barrier(); master.Barrier();
         }
         using (var rankingPeer = TcpPeer.Open(fixture))
         {

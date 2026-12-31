@@ -214,7 +214,7 @@ internal static partial class FormalDungeonTcpTests
         string initialCounts = CountState();
         string initialAttempt = f.Snapshot("SELECT * FROM character_dungeon_state WHERE character_id=$p0",created.Id);
         f.Sql("CREATE TRIGGER hope_tcp_entry_fail AFTER INSERT ON character_active_main_quests WHEN NEW.quest_id BETWEEN 6171 AND 6179 BEGIN SELECT RAISE(ABORT,'hope entry rollback'); END");
-        peer.Send(16,entry); peer.Closed();
+        peer.Send(16,entry); ExpectEntryRefusal(peer);
         That(CountState() == initialCounts && f.Snapshot("SELECT * FROM character_dungeon_state WHERE character_id=$p0",created.Id) == initialAttempt &&
             (long)f.Query("SELECT remaining FROM character_fatigue WHERE character_id=$p0",created.Id)[0][0] == fatigueBefore &&
             (long)f.Query("SELECT count(*) FROM character_active_main_quests WHERE character_id=$p0",created.Id)[0][0] == activeBefore,

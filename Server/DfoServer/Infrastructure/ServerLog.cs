@@ -137,6 +137,7 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
             "fatigue_acceleration_rejected" => "Fatigue acceleration selection rejected",
             "resource_warning" => "Resource warning", "resource_note" => "Resource note", "exit" => "Exit request", "travel" => "Town travel",
             "room_exit" => "Room exit", "dungeon_entry" => "Dungeon selection",
+            "trade_invite_rejected" => "Trade invitation rejected", "formal_dungeon_entry_exception" => "Dungeon entry exception",
             "formal_dungeon_entry" => "Dungeon entry", "formal_dungeon_settlement" => "Dungeon settlement",
             "formal_tournament_reward_selected" => "Tournament card selection",
             "formal_tournament_reward_failed" => "Tournament card reward failed",
@@ -208,7 +209,7 @@ internal sealed class ServerLog(string directory, TextWriter? output = null, boo
         "startup_warmup_started" or "startup_warmup_completed" or
         "startup" or "server_failed" or "listener_failed" or "listening" or "server_ready" or "stopped" or "resource_warning" or "resource_note" or "client_telemetry" or "battle_pass_default_unavailable" or
         "connected" or "disconnected" or "closed" or "db_busy" or "db_slow" or "channel" or "authenticated" or "auth_rejected" or "owner_rejected" or
-        "selected" or "fatigue_daily_reset" or "pcroom_reward" or "daily_attendance_claimed" or "returning_adventurer_claim" or "pcroom_weapon" or "fatigue_acceleration" or "character_deleted" or "exit" or "travel" or "room_exit" or "dungeon_entry" or "formal_dungeon_entry" or
+        "selected" or "fatigue_daily_reset" or "pcroom_reward" or "daily_attendance_claimed" or "returning_adventurer_claim" or "pcroom_weapon" or "fatigue_acceleration" or "character_deleted" or "exit" or "travel" or "room_exit" or "dungeon_entry" or "formal_dungeon_entry" or "formal_dungeon_entry_exception" or
         "formal_dungeon_settlement" or "formal_tournament_reward_selected" or "formal_character_death" or "formal_character_revive" or "dungeon_selection_return" or "formal_dungeon_return" or
         "formal_quest_continuation" or "formal_quest_continuation_selection" or "dungeon_entry_probe" or "dungeon_probe_return" or
         "quest_lifecycle" or "quest_completion" or "consumable_use" or "consumable_disguise" or "class_change" or "growup_change" or "cube_contract_select" or "quest_quick_clear" or "quest_manual_complete" or "quest_hidden_open" or

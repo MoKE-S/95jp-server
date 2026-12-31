@@ -823,23 +823,6 @@ internal sealed partial class TcpPeer : IDisposable
         Closed();
     }
 
-    // 入场回滚用例既允许先收到队伍名册删除NOTI9再关闭，也允许事务失败后直接干净关闭：
-    // 生产关闭连接时会丢弃尚未冲刷的写队列，两种顺序都不改变回滚业务断言。
-    public void ClosedAfterOptionalPartyRemoval()
-    {
-        int first;
-        try { first = stream.ReadByte(); }
-        catch (IOException e) when (e.InnerException is SocketException { SocketErrorCode: SocketError.ConnectionReset or SocketError.ConnectionAborted })
-        {
-            TestCheck.That(true, "connection reset after rejection");
-            return;
-        }
-        if (first < 0) { Closed(); return; }
-        var packet = ReadCore(channelNumber, first);
-        TestCheck.That(packet is { Kind: 0, Opcode: 9 }, "回滚关闭前若仍有通知，只能是队伍名册NOTI9");
-        Closed();
-    }
-
     public void Closed()
     {
         int first;
@@ -935,6 +918,17 @@ internal sealed partial class TcpPeer : IDisposable
                 TestCheck.Bytes(packet.Body, [1, 0], "在线日切邮件提醒包体");
                 TestCheck.That(fixture!.Query("SELECT count(*) FROM mailbox_messages WHERE recipient_id=$p0 AND delivery_key LIKE 'server-daily-item:%'", Id) is [[long mails]] && mails > 0,
                     "邮件提醒对应当前角色已提交的每日补给");
+                break;
+            case 1545:
+                byte[] dawn = new byte[268];
+                dawn[0] = 2; dawn[4] = 4; dawn[5] = 1; dawn[12] = 0x12; dawn[13] = 2;
+                TestCheck.Bytes(packet.Body, dawn, "在线日切黎明裂缝用量清零，保留530映射及每日上限");
+                break;
+            case 550 when packet.Body.Length == 6 && U32(packet.Body) == 530:
+                TestCheck.Bytes(packet.Body, [0x12,2,0,0,2,0], "黎明日切每日剩余2、无周限");
+                break;
+            case 815:
+                TestCheck.Bytes(packet.Body, [0,0,0,0,0,0,0,0,2], "空白角色日界异界用量与追加次数清零、隐藏周余2");
                 break;
             case 550:
                 TestCheck.That(packet.Body.Length == 6 && U32(packet.Body) > 0 &&

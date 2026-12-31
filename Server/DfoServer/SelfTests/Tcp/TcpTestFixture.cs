@@ -353,20 +353,21 @@ internal sealed class TcpTestFixture : IAsyncDisposable
         return File.ReadAllText(prefix + ".stdout.txt").Trim();
     }
 
-    // 正式 Serve 强制 MariaDB。仅让商店、冒险团周常独立自测子进程重开本轮 SQLite，复用父进程预留的回环端口。
+    // 正式 Serve 强制 MariaDB。仅让下列指定组的独立自测子进程重开本轮 SQLite，复用父进程预留的回环端口。
     internal const string FixtureReopenRoot = "DFO_TCP_FIXTURE_REOPEN_ROOT";
 
     internal static async Task RunFixtureReopenAsync(ServerOptions options, string root, string selection)
     {
         if (!Path.GetFullPath(root).Equals(Directory.GetCurrentDirectory(), StringComparison.OrdinalIgnoreCase) ||
             (selection, Path.GetFileName(root)) is not (("shop", "shop-target-batch") or ("adventure-weekly", "adventure-weekly") or
-                ("fiendwar-recovery", "fiendwar-recovery-process")) || !File.Exists(Path.Combine(root, "Data", "game.db")))
+                ("fiendwar-recovery", "fiendwar-recovery-process") or ("formal-dungeon", "formal-dungeon")) || !File.Exists(Path.Combine(root, "Data", "game.db")))
             throw new InvalidOperationException("独立重启必须使用父夹具原目录和已有账本");
         using var resources = new TcpTestResources(options);
         await using var fixture = new TcpTestFixture(options, root, resources: resources);
         fixture.Options = fixture.Options with
         {
-            ChannelPort = options.ChannelPort, GamePort = options.GamePort, RechargeWebPort = options.RechargeWebPort
+            ChannelPort = options.ChannelPort, GamePort = options.GamePort, RechargeWebPort = options.RechargeWebPort,
+            GmPort = selection == "formal-dungeon" ? options.GmPort : 0
         };
         await fixture.StartAsync();
         string request = Path.Combine(fixture.Options.LogDirectory, "stop.request");
@@ -491,7 +492,7 @@ internal sealed class TcpTestFixture : IAsyncDisposable
             var start = StartInfo(packetCapture ? ["--packet-capture"] : []);
             if (reopenGroup is not null)
             {
-                if (reopenGroup is not ("shop" or "adventure-weekly" or "fiendwar-recovery")) throw new ArgumentOutOfRangeException(nameof(reopenGroup));
+                if (reopenGroup is not ("shop" or "adventure-weekly" or "fiendwar-recovery" or "formal-dungeon")) throw new ArgumentOutOfRangeException(nameof(reopenGroup));
                 start.ArgumentList.Add("--selftest-tcp");
                 start.ArgumentList.Add(reopenGroup);
                 start.Environment[FixtureReopenRoot] = Root;
